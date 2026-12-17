@@ -1,0 +1,127 @@
+//! Machina Visualis protocol v1 producer. No network, hardware sampling or ACK.
+use anyhow::{bail,Context,Result};
+use chrono::{SecondsFormat,Utc};
+use serde_json::{json,Value,Map};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::mpsc::{self,SyncSender},thread};
+use crate::policy::Method;
+pub fn now()->String{Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)}
+pub fn id()->String{use rand::RngCore;let mut b=[0u8;16];rand::rngs::OsRng.fill_bytes(&mut b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;b.iter().map(|b|format!("{b:02x}")).collect()}
+pub fn configured_spool()->Result<Option<PathBuf>>{
+    if let Some(p)=std::env::var_os("MV_SPOOL"){return Ok((!p.is_empty()).then(||PathBuf::from(p)));}
+    let Some(home)=std::env::var_os("HOME") else{return Ok(None)};
+    let p=PathBuf::from(home).join(".config/machina-visualis/source.env");
+    let mut text=String::new();
+    match fs::File::open(p){Ok(mut f)=>{f.read_to_string(&mut text)?;},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e.into())};
+    let mut root=None;
+    for line in text.lines(){if let Some(v)=line.strip_prefix("MV_SPOOL="){if root.is_some(){bail!("duplicate MV_SPOOL");}root=Some(PathBuf::from(v));}}
+    Ok(root)
+}
+fn immutable(path:&Path,v:&Value)->Result<()>{
+    let bytes=serde_json::to_vec(v)?;
+    if bytes.len()>mv_protocol::MAX_FILE_BYTES{bail!("MV document exceeds 1 MiB");}
+    let dir=path.parent().context("missing spool directory")?;
+    let tmp=dir.join(format!(".{}.tmp",id()));
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+    let result=(||->Result<()>{
+        f.write_all(&bytes)?;f.sync_all()?;
+        #[cfg(target_os="linux")]
+        {
+            use std::{ffi::CString,os::unix::ffi::OsStrExt};
+            let from=CString::new(tmp.as_os_str().as_bytes())?;
+            let to=CString::new(path.as_os_str().as_bytes())?;
+            let rc=unsafe{libc::renameat2(libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)};
+            if rc!=0{return Err(std::io::Error::last_os_error().into());}
+        }
+        #[cfg(not(target_os="linux"))]
+        {fs::hard_link(&tmp,path)?;fs::remove_file(&tmp)?;}
+        fs::File::open(dir)?.sync_all()?;Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result
+}
+fn dim(id:&str,t:&str)->Value{json!({"id":id,"type":t})}
+fn number(id:&str,unit:&str,nullable:bool)->Value{json!({"id":id,"type":"number","unit":unit,"nullable":nullable,"precision":3})}
+fn chart(id:&str,title:&str,sets:&[String],x:&str,y:&str,axis:&str,step:bool,methods:&[Method])->Value{
+    let series:Vec<Value>=sets.iter().enumerate().map(|(i,_)|{
+        let mut s=json!({"name":methods[i].name(),"type":"line","datasetIndex":i,"showSymbol":false,"encode":{"x":x,"y":y}});
+        if step{s["step"]=json!("end");}s
+    }).collect();
+    json!({"id":id,"title":title,"kind":"chart","datasets":sets,"option":{"xAxis":{"type":"value","name":axis},"yAxis":{"type":"value","scale":true,"minInterval":if step{1.0}else{0.0}},"series":series}})
+}
+pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
+    let sets:Vec<String>=methods.iter().map(|m|format!("progress-{}",m.name())).collect();
+    let mut datasets:Vec<Value>=sets.iter().map(|s|json!({"id":s,"mode":"append","dimensions":[
+        {"id":"time","type":"time","domain":"temporal"},number("elapsed_s","s",false),number("kernel_s","s",false),
+        {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1},
+        number("flips_per_s","flips/s",true),dim("flips_exact","string"),
+        number("plateau_s","s",false),number("training_ms","ms",false),number("auc","",true),number("brier","",true)
+    ]})).collect();
+    datasets.push(json!({"id":"arms","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),dim("selected","boolean")]}));
+    datasets.push(json!({"id":"summary","mode":"snapshot","dimensions":[dim("policy","string"),dim("start_rank","integer"),dim("best_rank","integer"),dim("target","integer"),dim("hit","boolean"),number("wall_s","s",false),number("kernel_s","s",false),number("time_to_target_s","s",true)]}));
+    datasets.push(json!({"id":"distribution","mode":"snapshot","dimensions":[dim("rank","integer"),dim("count","integer")]}));
+    let widgets=vec![
+        chart("rank-wall","Best verified rank vs trial wall time",&sets,"elapsed_s","rank","Wall time (s)",true,methods),
+        chart("rank-kernel","Best verified rank vs kernel time",&sets,"kernel_s","rank","Kernel time (s)",true,methods),
+        chart("throughput","Flip throughput",&sets,"elapsed_s","flips_per_s","Wall time (s)",false,methods),
+        chart("plateau","Time since last verified improvement",&sets,"elapsed_s","plateau_s","Wall time (s)",false,methods),
+        chart("auc","Chronological validation AUC",&sets,"elapsed_s","auc","Wall time (s)",false,methods),
+        chart("brier","Chronological validation Brier score",&sets,"elapsed_s","brier","Wall time (s)",false,methods),
+        chart("training","Cumulative training time",&sets,"elapsed_s","training_ms","Wall time (s)",false,methods),
+        json!({"id":"arms","title":"Current policy allocation and reward","kind":"table","datasets":["arms"]}),
+        json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
+        json!({"id":"distribution","title":"Latest sampled population best-rank distribution","kind":"chart","datasets":["distribution"],"option":{"xAxis":{"type":"category","name":"Rank"},"yAxis":{"type":"value","minInterval":1,"name":"Walkers"},"series":[{"type":"bar","datasetIndex":0,"encode":{"x":"rank","y":"count"}}]}})
+    ];
+    json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
+        "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings.",
+        "datasets":datasets,"widgets":widgets,"layout":[
+        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":1,"widgets":["rank-wall","rank-kernel"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
+        {"title":"Search dynamics","panels":[{"title":"Progress","columns":2,"widgets":["throughput","plateau"]},{"title":"Population","columns":1,"widgets":["distribution"]}]},
+        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":1,"widgets":["arms"]},{"title":"Model quality","columns":2,"widgets":["auc","brier"]},{"title":"Learning overhead","columns":1,"widgets":["training"]}]}
+        ]})
+}
+pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
+impl Publisher{
+    pub fn open(root:&Path,title:&str,methods:&[Method])->Result<Self>{
+        if !root.is_absolute()||!root.is_dir(){bail!("MV_SPOOL must be an existing absolute directory");}
+        let experiment_id=format!("ats-{}",id());
+        let d=definition(&experiment_id,title,methods);
+        mv_protocol::validate_definition(&d)?;
+        let dir=root.join(&experiment_id);
+        fs::create_dir(&dir)?;fs::create_dir(dir.join("definitions"))?;fs::create_dir(dir.join("pending"))?;
+        immutable(&dir.join("definitions/00000001.json"),&d)?;
+        let (tx,rx)=mpsc::sync_channel::<Value>(4);
+        let eid=experiment_id.clone();
+        let worker=thread::Builder::new().name("ats-mv-spool".into()).spawn(move||{
+            for m in rx{
+                let mid=m["measurement_id"].as_str().unwrap();
+                if let Err(e)=mv_protocol::validate_measurement(&m,&d).and_then(|_|immutable(&dir.join("pending").join(format!("{mid}.json")),&m)){
+                    eprintln!("[MV] publication failed ({eid}): {e:#}");
+                }
+            }
+        })?;
+        Ok(Self{tx:Some(tx),worker:Some(worker),experiment_id})
+    }
+    pub fn emit(&self,datasets:Map<String,Value>,status:&str){
+        let m=json!({"protocol_version":1,"experiment_id":self.experiment_id,"measurement_id":id(),"definition_version":1,"observed_at":now(),"status":status,"datasets":datasets});
+        let tx=self.tx.as_ref().unwrap();
+        if status=="running"{if let Err(e)=tx.try_send(m){eprintln!("[MV] checkpoint not queued: {e}");}}
+        else if let Err(e)=tx.send(m){eprintln!("[MV] terminal checkpoint not queued: {e}");}
+    }
+}
+impl Drop for Publisher{fn drop(&mut self){self.tx.take();if let Some(t)=self.worker.take(){if t.join().is_err(){eprintln!("[MV] writer panicked");}}}}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn validates_definition(){mv_protocol::validate_definition(&definition("test-ats","Test",&Method::all())).unwrap();}
+    #[test]fn spool_roundtrip(){
+        let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
+        let p=Publisher::open(&root,"Test",&[Method::Static]).unwrap();let dir=root.join(&p.experiment_id);
+        let mut ds=Map::new();ds.insert("progress-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64,"flips_per_s":null,"flips_exact":"0","plateau_s":0.0,"training_ms":0.0,"auc":null,"brier":null}]));
+        p.emit(ds,"completed");drop(p);
+        let d:Value=serde_json::from_slice(&fs::read(dir.join("definitions/00000001.json")).unwrap()).unwrap();
+        let path=fs::read_dir(dir.join("pending")).unwrap().next().unwrap().unwrap().path();
+        let m:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        mv_protocol::validate_measurement(&m,&d).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
