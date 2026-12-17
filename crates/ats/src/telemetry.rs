@@ -75,13 +75,14 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
         "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
-        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":1,"widgets":["rank-wall","rank-kernel"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
-        {"title":"Search dynamics","panels":[{"title":"Progress","columns":2,"widgets":["throughput","plateau"]},{"title":"Population","columns":1,"widgets":["distribution"]}]},
-        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":1,"widgets":["allocation","arms"]},{"title":"Model quality","columns":2,"widgets":["auc","brier"]},{"title":"Learning overhead","columns":1,"widgets":["training"]}]}
+        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":2,"widgets":["rank-wall","rank-kernel"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
+        {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","plateau","distribution"]}]},
+        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":2,"widgets":["allocation","arms"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]}]}
         ]})
 }
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
 impl Publisher{
+    #[cfg(test)]
     pub fn open(root:&Path,title:&str,methods:&[Method])->Result<Self>{
         Self::open_id(root,title,methods,format!("ats-{}",id()))
     }
