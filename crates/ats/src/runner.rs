@@ -74,30 +74,74 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method)->Result<(Vec<Observ
     if observations.len()>512{observations.drain(..observations.len()-512);}
     Ok((observations,sources))
 }
-fn data_row(m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,p:&Policy)->(String,Value){
+fn model_row(m:Method,p:&Policy)->Value{
     let d=p.diagnostics();
-    (format!("progress-{}",m.name()),json!([{"time":telemetry::now(),"elapsed_s":elapsed,"kernel_s":kernel,"rank":best,
-        "flips_per_s":if kernel>0.0{Some(counts.flips as f64/kernel)}else{None},"flips_exact":counts.flips.to_string(),
-        "plateau_s":plateau,"training_ms":p.train_ms,"auc":d["auc"],"brier":d["brier"]}]))
+    let positive=p.history.iter().filter(|o|o.label()==Some(1.0)).count();
+    let negative=p.history.iter().filter(|o|o.label()==Some(0.0)).count();
+    let active=["ridge","gbdt","logistic","neural"].into_iter().filter(|n|d[format!("{n}_active")]==true).collect::<Vec<_>>().join(", ");
+    json!({"policy":m.name(),"observations":p.history.len(),"positive_labels":positive,"negative_labels":negative,
+        "censored_labels":p.history.len()-positive-negative,"fits":p.fits,"active_models":if active.is_empty(){"none".into()}else{active}})
+}
+fn data_row(m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,p:&Policy,interval:Option<f64>)->(String,Value){
+    let d=p.diagnostics();
+    (format!("progress-v2-{}",m.name()),json!({"time":telemetry::now(),"elapsed_s":elapsed,"kernel_s":kernel,"rank":best,
+        "flips_per_s":if kernel>0.0{Some(counts.flips as f64/kernel)}else{None},"interval_flips_per_s":interval,"flips_exact":counts.flips.to_string(),
+        "plateau_s":plateau,"training_ms":p.train_ms,"auc":d["auc"],"brier":d["brier"],"observations":p.history.len(),
+        "positive_labels":p.history.iter().filter(|o|o.label()==Some(1.0)).count(),"fits":p.fits}))
+}
+fn rank_row(elapsed:f64,kernel:f64,rank:usize)->Value{json!({"time":telemetry::now(),"elapsed_s":elapsed,"kernel_s":kernel,"rank":rank})}
+#[derive(Default,Serialize,Deserialize)]
+struct Dashboard{
+    arms:BTreeMap<String,Vec<Value>>,
+    ranks:BTreeMap<String,Vec<Value>>,
+    models:BTreeMap<String,Value>,
+}
+impl Dashboard{
+    fn datasets(&self,d:&mut Map<String,Value>){
+        d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
+        d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
+        d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
+    }
+}
+fn target_rows(prior:&[Outcome],current:Option<(&str,Option<f64>)>)->Value{
+    let mut rows:Vec<Value>=prior.iter().map(|r|json!({"policy":r.method.name(),"hit_s":r.time_to_target_s,"censored_s":if r.time_to_target_s.is_none(){Some(r.wall_s)}else{None}})).collect();
+    if let Some((m,hit))=current{rows.push(json!({"policy":m,"hit_s":hit,"censored_s":null}));}
+    json!(rows)
 }
 fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,
-    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,arm_kernel:&[f64]){
+    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,arm_kernel:&[f64],
+    rank_events:&[Value],dashboard:&mut Dashboard,previous_sample:&mut (u64,f64)){
     let Some(publi)=publisher else{return};
-    let mut d=Map::new();let (k,v)=data_row(m,elapsed,kernel,best,counts,plateau,policy);
-    progress.push(v.as_array().unwrap()[0].clone());
-    // Bound a snapshot even in very long campaigns. Preserve first and latest samples.
+    let mut d=Map::new();
+    let interval_kernel=kernel-previous_sample.1;
+    let interval=(interval_kernel>0.0).then(||counts.flips.saturating_sub(previous_sample.0) as f64/interval_kernel);
+    *previous_sample=(counts.flips,kernel);
+    let (k,v)=data_row(m,elapsed,kernel,best,counts,plateau,policy,interval);
+    progress.push(v);
     if progress.len()>1000{let n=progress.len();*progress=progress.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
     d.insert(k,json!(progress));
+    let mut events=rank_events.to_vec();
+    events.push(rank_row(elapsed,kernel,best));
+    d.insert(format!("rank-events-{}",m.name()),json!(events));
     let means=policy.means();
-    d.insert("arms".into(),json!(policy.arms.iter().enumerate().map(|(i,a)|json!({"policy":m.name(),"arm":a.label(),"samples":means[i].0,"discounted_reward":means[i].1,"kernel_s":arm_kernel.get(i).copied().unwrap_or(0.0),"selected":i==selected})).collect::<Vec<_>>()));
+    let total_kernel=arm_kernel.iter().sum::<f64>();
+    dashboard.arms.insert(m.name().into(),policy.arms.iter().enumerate().map(|(i,a)|{
+        let seconds=arm_kernel.get(i).copied().unwrap_or(0.0);
+        json!({"policy":m.name(),"arm":a.label(),"samples":means[i].0,"discounted_reward":means[i].1,"kernel_s":seconds,
+            "share_pct":if total_kernel>0.0{(seconds/total_kernel*100.0).clamp(0.0,100.0)}else{0.0},"selected":i==selected})
+    }).collect());
     let mut hist=BTreeMap::new();for &r in ranks{*hist.entry(r).or_insert(0usize)+=1;}
-    d.insert("distribution".into(),json!(hist.into_iter().map(|(r,n)|json!({"rank":r,"count":n})).collect::<Vec<_>>()));
+    dashboard.ranks.insert(m.name().into(),hist.into_iter().map(|(r,n)|json!({"policy":m.name(),"rank":r,"count":n,"share_pct":n as f64/ranks.len().max(1) as f64*100.0})).collect());
+    dashboard.models.insert(m.name().into(),model_row(m,policy));
+    dashboard.datasets(&mut d);
     let mut summary:Vec<Value>=prior.iter().map(Outcome::row).collect();
     summary.push(json!({"policy":m.name(),"start_rank":c.start_rank,"best_rank":best,"target":c.target,"hit":best<=c.target,"wall_s":elapsed,"kernel_s":kernel,"time_to_target_s":hit}));
-    d.insert("summary".into(),json!(summary));publi.emit(d,"running");
+    d.insert("summary".into(),json!(summary));
+    d.insert("target-cost".into(),target_rows(prior,Some((m.name(),hit))));
+    publi.emit(d,"running");
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
-    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome])->Result<Outcome>{
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard)->Result<Outcome>{
     let seed=b.seed.wrapping_add(repeat as u64);
     let initial=c.load(root)?;
     let start_hash=scheme_hash(&initial);
@@ -121,8 +165,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut pops:Vec<Option<Pop>>=(0..policy.arms.len()).map(|_|None).collect();
     let mut last_ranks=vec![];let mut selected=0usize;
     let mut progress=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
+    let mut rank_events=vec![rank_row(0.0,0.0,initial.rank())];let mut previous_sample=(0u64,0.0f64);
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
-    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&arm_kernel);
+    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample);
     while t0.elapsed().as_secs_f64()<b.seconds{
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
@@ -166,6 +211,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 if first_gain_s.is_none(){first_gain_s=Some(epoch_start.elapsed().as_secs_f64());}
                 if pop.best.rank()<best.rank(){
                     best=pop.best.clone();last_improvement=t0.elapsed().as_secs_f64();
+                    if publi.is_some(){rank_events.push(rank_row(last_improvement,kernel,best.rank()));}
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
                     log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
@@ -187,15 +233,14 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         }
         let t=t0.elapsed().as_secs_f64();
         if t-last_publish>=30.0||epoch==0{
-            last_ranks=pop.g.best_ranks().map_err(anyhow::Error::msg)?;
-            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel);
+            last_ranks=if m==Method::Population{pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()}else{pop.g.best_ranks().map_err(anyhow::Error::msg)?};
+            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample);
             last_publish=t;
         }
         epoch+=1;
     }
-    if let Some(p)=if m==Method::Population{pops.get(selected).and_then(Option::as_ref)}else{single.as_ref()}{
-        last_ranks=p.g.best_ranks().map_err(anyhow::Error::msg)?;
-    }
+    if m==Method::Population{last_ranks=pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();}
+    else if let Some(p)=single.as_ref(){last_ranks=p.g.best_ranks().map_err(anyhow::Error::msg)?;}
     if launches==0{bail!("trial exhausted budget before any GPU launch");}
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
@@ -203,9 +248,10 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:policy.diagnostics()};
-    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel);
+    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;
+    if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
     pretty(&trial_dir.join("result.json"),&outcome)?;
     println!("[{} / {}] completed: rank={} wall={:.2}s kernel={:.2}s target_time={:?}",c.id,m.name(),best.rank(),wall,kernel,time_to_target);
     Ok(outcome)
@@ -268,7 +314,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });
-            let mut done=Vec::<Outcome>::new();
+            let mut done=Vec::<Outcome>::new();let mut dashboard=Dashboard::default();
             for method in order{
                 let dir=repeat_dir.join(method.name());
                 let result=dir.join("result.json");
@@ -277,8 +323,9 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
                     best.verify().map_err(anyhow::Error::msg)?;
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
+                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}}
                     r
-                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done){
+                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
@@ -289,7 +336,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 done.push(r.clone());all.push(r);
                 pretty(&run.join("summary.json"),&all)?;
             }
-            if let Some(p)=&publisher{let mut d=Map::new();d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));p.emit(d,"completed");}
+            if let Some(p)=&publisher{let mut d=Map::new();d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));d.insert("target-cost".into(),target_rows(&done,None));dashboard.datasets(&mut d);p.emit(d,"completed");}
         }
     }
     let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
