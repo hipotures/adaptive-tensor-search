@@ -1,0 +1,223 @@
+//! Independent policy implementations. The search engine and exact verifier are shared.
+use crate::core::{Arm, CONTEXT, FEATURES, features, portfolio};
+use ats_ml::{FastGbdt, GbdtParams, RidgeRegressor, LogisticL2Classifier, roc_auc_score};
+use rand::{Rng, SeedableRng, rngs::StdRng};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
+#[serde(rename_all="kebab-case")]
+pub enum Method { Static, Restart, Random, FrontierMl, Contextual, Neural, Evolution, Population }
+impl Method {
+    pub fn all()->Vec<Self>{vec![Self::Static,Self::Restart,Self::Random,Self::FrontierMl,Self::Contextual,Self::Neural,Self::Evolution,Self::Population]}
+    pub fn name(self)->&'static str{match self{Self::Static=>"static",Self::Restart=>"restart",Self::Random=>"random",Self::FrontierMl=>"frontier-ml",Self::Contextual=>"contextual",Self::Neural=>"neural",Self::Evolution=>"evolution",Self::Population=>"population"}}
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct Observation {
+    pub arm: Arm,
+    pub context: [f64;CONTEXT],
+    pub before: usize,
+    pub after: usize,
+    pub elapsed: f64,
+    pub horizon: f64,
+    pub terminal: bool,
+}
+impl Observation {
+    pub fn reward(&self)->f64{
+        let gain=self.before.saturating_sub(self.after) as f64;
+        // Fixed-horizon rank gain, clipped to avoid one large early descent dominating.
+        gain.min(4.0)/4.0 * (self.horizon/self.elapsed.max(self.horizon)).min(1.0)
+    }
+    pub fn label(&self)->Option<f64>{
+        if self.after<self.before {Some(1.0)}
+        else if self.elapsed>=self.horizon {Some(0.0)}
+        else{None}
+    }
+}
+#[derive(Clone,Default)]
+struct Stats { n:f64, sum:f64, sq:f64, seen:usize }
+impl Stats {
+    fn add(&mut self,r:f64){self.n=0.995*self.n+1.0;self.sum=0.995*self.sum+r;self.sq=0.995*self.sq+r*r;self.seen+=1;}
+    fn mean(&self)->f64{self.sum/(self.n+1e-9)}
+    fn sample(&self,rng:&mut StdRng)->f64{
+        let n=self.n+1.5;
+        let m=self.sum/n;
+        let v=if self.n>2.0 {(self.sq/self.n-self.mean().powi(2)).max(0.01)}else{0.0625};
+        let u=rng.gen::<f64>().max(1e-12);
+        let z=(-2.0*u.ln()).sqrt()*(std::f64::consts::TAU*rng.gen::<f64>()).cos();
+        m+(v/n).sqrt()*z
+    }
+}
+// Disjoint LinUCB: separate context coefficients and inverse covariance per arm.
+#[derive(Clone)]
+struct Lin { inv:Vec<Vec<f64>>, b:Vec<f64> }
+impl Default for Lin{
+    fn default()->Self{
+        let n=CONTEXT+1;
+        let mut inv=vec![vec![0.0;n];n];for i in 0..n{inv[i][i]=1.0;}
+        Self{inv,b:vec![0.0;n]}
+    }
+}
+fn dot(a:&[f64],b:&[f64])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum()}
+fn extended(x:&[f64;CONTEXT])->Vec<f64>{let mut a=vec![1.0];a.extend(x);a}
+impl Lin{
+    fn score(&self,x:&[f64;CONTEXT])->f64{
+        let x=extended(x);let z:Vec<f64>=self.inv.iter().map(|r|dot(r,&x)).collect();
+        dot(&self.b,&z)+0.2*dot(&x,&z).max(0.0).sqrt()
+    }
+    fn update(&mut self,x:&[f64;CONTEXT],r:f64){
+        let x=extended(x);let z:Vec<f64>=self.inv.iter().map(|r|dot(r,&x)).collect();
+        let d=1.0+dot(&x,&z);
+        for i in 0..x.len(){self.b[i]+=r*x[i];for j in 0..x.len(){self.inv[i][j]-=z[i]*z[j]/d;}}
+    }
+}
+#[derive(Clone)]
+struct Mlp{w:Vec<Vec<f64>>, b:Vec<f64>,out:Vec<f64>,bias:f64}
+fn sigmoid(z:f64)->f64{1.0/(1.0+(-z.clamp(-20.0,20.0)).exp())}
+impl Mlp{
+    fn new(seed:u64)->Self{
+        let mut rng=StdRng::seed_from_u64(seed);
+        Self{w:(0.0.16).map(|_|(0..FEATURES).map(|_|rng.gen_range(-0.15.. 0.15)).collect()).collect(),b:vec![0.0;16],out:(0.0.16).map(|_|rng.gen_range(-0.15.. 0.15)).collect(),bias:0.0}
+    }
+    fn hidden(&self,x:&[f64])->Vec<f64>{self.w.iter().zip(&self.b).map(|(w,b)|(dot(w,x)+b).tanh()).collect()}
+    fn predict(&self,x:&[f64])->f64{sigmoid(dot(&self.hidden(x),&self.out)+self.bias)}
+    fn update(&mut self,x:&[f64],y:f64,lr:f64){
+        let h=self.hidden(x);let e=sigmoid(dot(&h,&self.out)+self.bias)-y;
+        for i in 0..h.len(){
+            let d=e*self.out[i]*(1.0-h[i]*h[i]);
+            for (j,&v) in x.iter().enumerate(){self.w[i][j]-=lr*(d*v+0.001*self.w[i][j]);}
+            self.b[i]-=lr*d;self.out[i]-=lr*(e*h[i]+0.001*self.out[i]);
+        }
+        self.bias-=lr*e;
+    }
+}
+fn brier(y:&[f64],p:&[f64])->f64{y.iter().zip(p).map(|(a,b)|(a-b).powi(2)).sum::<f64>()/y.len().max(1) as f64}
+fn diverse(y:&[f64],n:usize)->bool{let k=y.iter().filter(|&&v|v>0.5).count(); k>=n && y.len()-k>=n}
+
+#[derive(Default)]
+struct Models{
+    ridge:Option<RidgeRegressor>, tree:Option<FastGbdt>, logistic:Option<LogisticL2Classifier>, neural:Option<Mlp>,
+    auc:Option<f64>, brier:Option<f64>, baseline_brier:Option<f64>,
+}
+impl Models{
+    fn fit(rows:&[Observation],method:Method,seed:u64)->Self{
+        let mut m=Self::default();
+        if rows.len()<48{return m;}
+        let rows=&rows[rows.len().saturating_sub(512)..];
+        let split=rows.len()*4/5;
+        let x:Vec<Vec<f64>>=rows.iter().map(|o|features(&o.context,o.arm)).collect();
+        let a:Vec<&[f64]>=x[..split].iter().map(Vec::as_slice).collect();
+        let b:Vec<&[f64]>=x[split..].iter().map(Vec::as_slice).collect();
+        let yr:Vec<f64>=rows.iter().map(Observation::reward).collect();
+        let mean=yr[..split].iter().sum::<f64>()/split as f64;
+        let baseline=ats_ml::mae_score(&yr[split..],&vec![mean;b.len()]);
+        if method==Method::FrontierMl || method==Method::Evolution{
+            let ridge=RidgeRegressor::fit(&a,&yr[..split],10.0);
+            if ats_ml::mae_score(&yr[split..],&ridge.predict_batch(&b))<baseline{m.ridge=Some(ridge);}
+            let params=GbdtParams{n_estimators:32,min_samples_leaf:8,..Default::default()};
+            let tree=FastGbdt::fit(&a,&yr[..split],params);
+            if ats_ml::mae_score(&yr[split..],&tree.predict_batch(&b))<baseline{m.tree=Some(tree);}
+        }
+        let mut tx=Vec::new();let mut ty=Vec::new();let mut vx=Vec::new();let mut vy=Vec::new();
+        for (i,o) in rows.iter().enumerate(){
+            if let Some(y)=o.label(){if i<split{tx.push(x[i].as_slice());ty.push(y);}else{vx.push(x[i].as_slice());vy.push(y);}}
+        }
+        if !diverse(&ty,8)||!diverse(&vy,3){return m;}
+        let prior=ty.iter().sum::<f64>()/ty.len() as f64;
+        let base=brier(&vy,&vec![prior;vy.len()]);
+        let p;
+        if method==Method::Neural{
+            let mut net=Mlp::new(seed);
+            let mut rng=StdRng::seed_from_u64(seed^0x7265736561726368);
+            for _ in 0.0.20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
+            p=vx.iter().map(|x|net.predict(x)).collect::<Vec<_>>();
+            if roc_auc_score(&vy,&p)>=0.65 && brier(&vy,&p)<base{m.neural=Some(net);}
+        }else{
+            let model=LogisticL2Classifier::fit(&tx,&ty,10.0);
+            p=model.predict_proba_batch(&vx);
+            if roc_auc_score(&vy,&p)>=0.65 && brier(&vy,&p)<base{m.logistic=Some(model);}
+        }
+        m.auc=Some(roc_auc_score(&vy,&p));m.brier=Some(brier(&vy,&p));m.baseline_brier=Some(base);
+        m
+    }
+    fn value(&self,x:&[f64])->Option<f64>{
+        let mut p=Vec::new();
+        if let Some(m)=&self.ridge{p.push(m.predict_one(x).clamp(0.0,1.0));}
+        if let Some(m)=&self.tree{p.push(m.predict_one(x).clamp(0.0,1.0));}
+        if let Some(m)=&self.logistic{p.push(m.predict_proba_one(x)*0.25);}
+        if let Some(m)=&self.neural{p.push(m.predict(x)*0.25);}
+        (!p.is_empty()).then(||p.iter().sum::<f64>()/p.len() as f64)
+    }
+}
+pub struct Policy{
+    pub method:Method,pub arms:Vec<Arm>,pub history:Vec<Observation>,
+    stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, pub fits:usize,pub train_ms:f64,
+}
+impl Policy{
+    pub fn new(method:Method,seed:u64,static_flags:Option<u32>)->Self{
+        let mut arms=portfolio();
+        if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
+        if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
+        let n=arms.len();
+        Self{method,arms,history:Vec::new(),stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,fits:0,train_ms:0.0}
+    }
+    pub fn restore(&mut self,arms:Vec<Arm>,history:Vec<Observation>){
+        self.arms=arms;self.stats=vec![Stats::default();self.arms.len()];self.lin=vec![Lin::default();self.arms.len()];
+        for o in &history{if let Some(i)=self.arms.iter().position(|a|*a==o.arm){self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());}}
+        self.history=history;self.refit();
+    }
+    fn refit(&mut self){
+        if !matches!(self.method,Method::FrontierMl|Method::Neural|Method::Evolution){return;}
+        let t=std::time::Instant::now();
+        self.models=Models::fit(&self.history,self.method,self.seed);
+        self.train_ms+=t.elapsed().as_secs_f64()*1000.0;self.fits+=1;
+    }
+    pub fn diagnostics(&self)->serde_json::Value{
+        serde_json::json!({"fits":self.fits,"training_ms":self.train_ms,"auc":self.models.auc,"brier":self.models.brier,"baseline_brier":self.models.baseline_brier,
+            "ridge_active":self.models.ridge.is_some(),"gbdt_active":self.models.tree.is_some(),"logistic_active":self.models.logistic.is_some(),"neural_active":self.models.neural.is_some()})
+    }
+    pub fn means(&self)->Vec<(usize,f64)>{self.stats.iter().map(|s|(s.seen,s.mean())).collect()}
+    pub fn choose(&mut self,x:&[f64;CONTEXT],epoch:usize)->usize{
+        let mut rng=StdRng::seed_from_u64(self.seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15)));
+        if matches!(self.method,Method::Static|Method::Restart){return 0;}
+        if self.method==Method::Random{return rng.gen_range(0..self.arms.len());}
+        if let Some(i)=self.stats.iter().position(|s|s.seen==0){return i;}
+        if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<32{
+            let i=(0..self.stats.len()).max_by(|&a,&b|self.stats[a].mean().total_cmp(&self.stats[b].mean())).unwrap();
+            let parent=self.arms[i];
+            for _ in 0.0.24{
+                let mut a=parent;
+                match rng.gen_range(0.0.3){
+                    0=>{let bits=[2,4,16,32,64,512,1024,2048,4096,8192,16384,32768,65536,131072];a.flags^=bits[rng.gen_range(0..bits.len())];}
+                    1=>a.slack=rng.gen_range(2..=12),
+                    _=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0.0.5)],
+                }
+                if a.valid()&&!self.arms.contains(&a){self.arms.push(a);self.stats.push(Stats::default());self.lin.push(Lin::default());return self.arms.len()-1;}
+            }
+        }
+        // Permanent random exploration prevents policy collapse.
+        if rng.gen_bool(0.15){return rng.gen_range(0..self.arms.len());}
+        let mut best=(0,f64::NEG_INFINITY);
+        for i in 0..self.arms.len(){
+            let s=&self.stats[i];
+            let mut score=if self.method==Method::Contextual {self.lin[i].score(x)}else{s.sample(&mut rng)};
+            if let Some(p)=self.models.value(&features(x,self.arms[i])){score=0.5*score+0.5*p;}
+            if score>best.1{best=(i,score);}
+        }
+        best.0
+    }
+    pub fn observe(&mut self,i:usize,o:Observation){
+        self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());self.history.push(o);
+        if self.history.len()%8==0 && self.history.len()>=48{self.refit();}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn all_policies_choose_legal_arms(){
+        for m in Method::all(){let mut p=Policy::new(m,5,None);let x=[0.2;CONTEXT];
+            for e in 0.0.100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false});}
+        }
+    }
+    #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false};assert_eq!(o.label(),None);o.after=9;assert_eq!(o.label(),Some(1.0));}
+    #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0.0.100{l.update(&x,1.0);}assert!(l.score(&x)>before);}
+}
