@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
 #[serde(rename_all="kebab-case")]
-pub enum Method { Static, Restart, Random, FrontierMl, Contextual, Neural, Evolution, Population }
+pub enum Method { Static, StaticAdvanced, Restart, Random, FrontierMl, Contextual, Neural, Evolution, Population }
 impl Method {
-    pub fn all()->Vec<Self>{vec![Self::Static,Self::Restart,Self::Random,Self::FrontierMl,Self::Contextual,Self::Neural,Self::Evolution,Self::Population]}
-    pub fn name(self)->&'static str{match self{Self::Static=>"static",Self::Restart=>"restart",Self::Random=>"random",Self::FrontierMl=>"frontier-ml",Self::Contextual=>"contextual",Self::Neural=>"neural",Self::Evolution=>"evolution",Self::Population=>"population"}}
+    pub fn all()->Vec<Self>{vec![Self::Static,Self::StaticAdvanced,Self::Restart,Self::Random,Self::FrontierMl,Self::Contextual,Self::Neural,Self::Evolution,Self::Population]}
+    pub fn name(self)->&'static str{match self{Self::Static=>"static",Self::StaticAdvanced=>"static-advanced",Self::Restart=>"restart",Self::Random=>"random",Self::FrontierMl=>"frontier-ml",Self::Contextual=>"contextual",Self::Neural=>"neural",Self::Evolution=>"evolution",Self::Population=>"population"}}
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Observation {
@@ -155,6 +155,7 @@ pub struct Policy{
 impl Policy{
     pub fn new(method:Method,seed:u64,static_flags:Option<u32>)->Self{
         let mut arms=portfolio();
+        if method==Method::StaticAdvanced {arms.swap(0,1);}
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
         if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
         let n=arms.len();
@@ -178,7 +179,7 @@ impl Policy{
     pub fn means(&self)->Vec<(usize,f64)>{self.stats.iter().map(|s|(s.seen,s.mean())).collect()}
     pub fn choose(&mut self,x:&[f64;CONTEXT],epoch:usize)->usize{
         let mut rng=StdRng::seed_from_u64(self.seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15)));
-        if matches!(self.method,Method::Static|Method::Restart){return 0;}
+        if matches!(self.method,Method::Static|Method::StaticAdvanced|Method::Restart){return 0;}
         if self.method==Method::Random{return rng.gen_range(0..self.arms.len());}
         if let Some(i)=self.stats.iter().position(|s|s.seen==0){return i;}
         if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<32{
