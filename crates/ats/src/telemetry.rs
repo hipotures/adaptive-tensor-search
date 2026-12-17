@@ -78,9 +78,9 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         chart("training","Cumulative training time",&sets,"elapsed_s","training_ms","Wall time (s)",false,methods),
         json!({"id":"arms","title":"Policy allocation and reward","kind":"table","datasets":["arms-v2"]}),
         json!({"id":"model-state","title":"Learning readiness and active models","kind":"table","datasets":["model-state"]}),
-        json!({"id":"allocation","title":"GPU allocation by policy and arm (%)","kind":"chart","datasets":["arms-v2"],"option":{"xAxis":{"type":"category","axisLabel":{"rotate":45}},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":6,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","encode":{"x":"arm","y":"policy","value":"share_pct","tooltip":["policy","arm","kernel_s","share_pct","samples","discounted_reward"]}}]}}),
+        json!({"id":"allocation","title":"GPU allocation by policy and arm (%)","kind":"chart","datasets":["arms-v2"],"option":{"xAxis":{"type":"category","axisLabel":{"rotate":45}},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":6,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"arm","y":"policy","value":"share_pct","tooltip":["policy","arm","kernel_s","share_pct","samples","discounted_reward"]}}]}}),
         json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
-        json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for population policy; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
+        json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for population policy; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
     ];
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
         "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
@@ -130,6 +130,29 @@ impl Drop for Publisher{fn drop(&mut self){self.tx.take();if let Some(t)=self.wo
 mod tests{
     use super::*;
     #[test]fn validates_definition(){mv_protocol::validate_definition(&definition("test-ats","Test",&Method::all())).unwrap();}
+    #[test]fn compact_layout_and_complete_datasets(){
+        let d=definition("test-ats","Test",&Method::all());
+        mv_protocol::validate_definition(&d).unwrap();
+        for section in d["layout"].as_array().unwrap(){
+            for panel in section["panels"].as_array().unwrap(){
+                for id in panel["widgets"].as_array().unwrap(){
+                    let widget=d["widgets"].as_array().unwrap().iter().find(|w|w["id"]==*id).unwrap();
+                    if widget["kind"]=="chart"{assert!(panel["columns"].as_u64().unwrap()>=2,"full-width chart {id}");}
+                }
+            }
+        }
+        let datasets=json!({
+            "rank-events-static":[{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64},{"time":now(),"elapsed_s":1.123,"kernel_s":1.0,"rank":34}],
+            "progress-v2-static":[{"time":now(),"elapsed_s":5.0,"kernel_s":4.9,"rank":34,"flips_per_s":100.0,"interval_flips_per_s":110.0,"flips_exact":"490","plateau_s":3.877,"training_ms":0.0,"auc":null,"brier":null,"observations":1,"positive_labels":1,"fits":0}],
+            "target-cost":[{"policy":"static","hit_s":null,"censored_s":45.0},{"policy":"neural","hit_s":5.291,"censored_s":null}],
+            "arms-v2":[{"policy":"static","arm":"f9-s4-p20000","samples":1,"discounted_reward":0.5,"kernel_s":4.9,"selected":true,"share_pct":100.0}],
+            "distribution-v2":[{"policy":"static","rank":34,"count":4096,"share_pct":100.0}],
+            "model-state":[{"policy":"static","observations":1,"positive_labels":1,"negative_labels":0,"censored_labels":0,"fits":0,"active_models":"none"}],
+            "summary":[{"policy":"static","start_rank":64,"best_rank":34,"target":33,"hit":false,"wall_s":45.0,"kernel_s":44.0,"time_to_target_s":null}]
+        });
+        let m=json!({"protocol_version":1,"experiment_id":"test-ats","measurement_id":"sample","definition_version":1,"observed_at":now(),"status":"completed","datasets":datasets});
+        mv_protocol::validate_measurement(&m,&d).unwrap();
+    }
     #[test]fn spool_roundtrip(){
         let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
         let p=Publisher::open(&root,"Test",&[Method::Static]).unwrap();let dir=root.join(&p.experiment_id);
