@@ -10,19 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup default stable
-      - run: cargo generate-lockfile
-      - run: cargo test --workspace --no-default-features
+      - run: cargo test --locked --workspace --no-default-features
       - name: Type-check GPU host code (no CUDA execution or linking)
         run: |
           mkdir -p /tmp/ats-cuda-stub/lib64
           ar rcs /tmp/ats-cuda-stub/libfmmgpu.a
           ar rcs /tmp/ats-cuda-stub/lib64/libcudart_static.a
-          CUDA_HOME=/tmp/ats-cuda-stub FMM_PREBUILT_GPU_LIB=/tmp/ats-cuda-stub/libfmmgpu.a cargo check -p ats --features gpu
+          CUDA_HOME=/tmp/ats-cuda-stub FMM_PREBUILT_GPU_LIB=/tmp/ats-cuda-stub/libfmmgpu.a cargo check --locked -p ats --features gpu
       - name: Validate benchmark and telemetry contracts
-        run: cargo run -p ats --no-default-features -- doctor
-      - name: Record resolved lockfile
-        if: always()
-        run: |
-          echo 'ATS_LOCKFILE_BEGIN'
-          cat Cargo.lock
-          echo 'ATS_LOCKFILE_END'
+        run: cargo run --locked -p ats --no-default-features -- doctor

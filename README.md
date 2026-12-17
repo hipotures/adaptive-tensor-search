@@ -11,7 +11,7 @@ git clone https://github.com/hipotures/adaptive-tensor-search.git
 cd adaptive-tensor-search
 export CUDA_HOME=/opt/cuda  # set to the actual CUDA toolkit root
 export FMM_CUDA_ARCH=sm_89  # RTX 4090 / RTX 4070 Ti
-cargo build --release
+cargo build --release --locked
 target/release/ats doctor --gpu --device 0
 target/release/ats benchmark --suite smoke --policies all --seconds 45 --quantum 5 --repeats 1 --device 0
 ```
@@ -22,8 +22,8 @@ Set CUDA_HOME to the actual toolkit root (often /opt/cuda on Arch or /usr/local/
 
 CPU-only checks:
 ```bash
-cargo test --workspace --no-default-features
-cargo run -p ats --no-default-features -- doctor
+cargo test --locked --workspace --no-default-features
+cargo run --locked -p ats --no-default-features -- doctor
 ```
 
 ## Research groups
