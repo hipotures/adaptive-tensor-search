@@ -5,6 +5,7 @@ mod export;
 mod catalog;
 mod duration;
 mod paired;
+mod session;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -17,6 +18,8 @@ use policy::{Method,RewardMode};
 struct Cli{
     #[arg(long,default_value=".")]
     root:PathBuf,
+    #[command(flatten)]
+    session:session::Options,
     #[command(subcommand)]
     cmd:Cmd,
 }
@@ -123,6 +126,8 @@ impl Budget{
 enum Cmd{
     Doctor{#[arg(long)]gpu:bool,#[arg(long,default_value_t=0)]device:u32},
     List,
+    /// Create a new research session; print its ID for subsequent runs.
+    SessionNew{#[arg(long)]title:String},
     /// Collect matched, independently verified fresh-start arm-duration episodes.
     CollectPaired{#[command(flatten)]config:paired::Collection},
     /// Verify a dataset and evaluate the frozen transfer model on CPU before using GPU time.
@@ -178,6 +183,7 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
+        Cmd::SessionNew{title}=>{println!("{}",session::create(&cli.root,&title)?);Ok(())},
         Cmd::EvaluatePaired{data,target_format,quantum,walkers,launch_steps}=>{
             let fmt=fmm::scheme::Format::parse(&target_format).map_err(anyhow::Error::msg)?;
             if std::fs::metadata(&data)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
@@ -187,7 +193,8 @@ fn main()->Result<()>{
             println!("{}",serde_json::to_string_pretty(&model.diagnostics())?);
             Ok(())
         }
-        Cmd::CollectPaired{config}=>{
+        Cmd::CollectPaired{mut config}=>{
+            config.session=cli.session.resolve(&cli.root)?.session;
             let formats=config.validate()?;
             #[cfg(feature="gpu")]{runner::collect_paired(&cli.root,config,formats)}
             #[cfg(not(feature="gpu"))]{let _=(config,formats);bail!("paired collection requires GPU support")}
@@ -210,7 +217,7 @@ fn main()->Result<()>{
             let selected:Vec<_>=core::cases(&cli.root)?.into_iter().filter(|c|case.as_ref().map_or(suite=="all"||c.suite==suite,|id|c.id==*id)).collect();
             if selected.is_empty(){bail!("no matching benchmark cases");}
             let methods=methods(&policies)?;
-            #[cfg(feature="gpu")]{runner::start(&cli.root,selected,methods,repeats,history,budget)}
+            #[cfg(feature="gpu")]{runner::start(&cli.root,selected,methods,repeats,history,budget,cli.session.resolve(&cli.root)?)}
             #[cfg(not(feature="gpu"))]{let _=(methods,history,budget);bail!("benchmark requires a GPU-enabled build")}
         }
         Cmd::Search{format,start,target,policy,history,mut budget}=>{
@@ -223,7 +230,7 @@ fn main()->Result<()>{
             if seed.fmt!=fmt||seed.ring!=Ring::ZT{bail!("search requires a matching ZT scheme");}
             let c=core::Case{id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target:target.unwrap_or(seed.rank().saturating_sub(1))};
             if c.target==0||c.target>=c.start_rank{bail!("target must be positive and below start rank");}
-            #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget)}
+            #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,cli.session.resolve(&cli.root)?)}
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
         }
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
@@ -247,6 +254,8 @@ mod publication_cli_tests{
         }
         let cli=Cli::try_parse_from(["ats","collect-paired","--out","test.json"]).unwrap();
         let Cmd::CollectPaired{config}=cli.cmd else{panic!("wrong command")};assert!(!config.no_publish_catalog);
+        assert!(Cli::try_parse_from(["ats","search","--format","ww5","--session","session-test"]).is_err());
+        assert!(Cli::try_parse_from(["ats","search","--format","ww5","--session","session-test","--experiment","Naive screening"]).is_ok());
         let cli=Cli::try_parse_from(["ats","publish-catalog","--run","ats-one","--run","ats-two"]).unwrap();
         let Cmd::PublishCatalog{run}=cli.cmd else{panic!("wrong command")};assert_eq!(run.len(),2);
     }

@@ -200,6 +200,26 @@ a successful push. ATS never edits the generated catalog. Equal-rank
 rediscoveries remain local. This is a catalog upper-bound improvement, not
 a claim of a world record or a proof of minimality.
 
+## Research sessions
+
+Create a new session once and reuse its ID across independent invocations:
+
+```bash
+session=$(target/release/ats session-new --title "ML Engine Evaluation")
+target/release/ats search --session "$session" --experiment "Naive screening" --format ww5 --policy static-advanced --seconds 180 --quantum 0.5
+```
+
+The optional session metadata is pinned in the campaign manifest and immutable
+dashboard definition. Reuse an experiment group title for comparable trials;
+different titles create distinct groups. Existing runs remain unassigned.
+A session becomes visible when its first dashboard registers. The dashboard
+list reports observed trials, not future planned jobs. Use
+`--catalog-snapshot path/to/rank-catalog.json` on search/benchmark to pin
+historical catalog ranks and hash; the actual naive rank is independently
+computed even when no snapshot is provided. Keep the same snapshot for a
+controlled comparison. The live catalog refresh never changes the historical
+baseline. Session metadata requires a session-aware MV server (0.1.18+).
+
 ## Monitoring
 
 Machina Visualis protocol v1 is vendored with the Rust validator. If MV_SPOOL is present (or source.env contains the configured spool root), ATS emits definitions and immutable measurements without contacting the source or central server. Source-supplied host resources remain separate. Use --no-telemetry for controlled overhead measurement. No new daemon or dashboard backend is required.

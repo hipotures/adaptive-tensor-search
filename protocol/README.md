@@ -38,6 +38,13 @@ title, typed dataset dimensions, widgets, ordered sections and panels.
 The JSON Schemas under schemas/ specify wire shape; this document specifies
 additional cross-reference and semantic constraints.
 
+* Optional `session` metadata groups new experiments without rewriting archives:
+  `{"id":"session-id","title":"ML Engine Evaluation","group_id":"group-id","group_title":"Incumbent screening"}`.
+  IDs use the normal identifier rules; titles are nonblank and at most 256 UTF-8 bytes.
+  Membership is immutable across definition versions. A missing session means
+  unassigned; do not infer one from titles or dates. A group is scoped to its session.
+  The live browser derives the list from observed experiments, not from an
+  inferred work plan; an idle session is not necessarily finished.
 * Versions are positive, monotonically increasing integers. A measurement points
   to its exact definition version. Never replace a definition under the same
   version. A version change may alter layout without changing data.

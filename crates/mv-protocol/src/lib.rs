@@ -265,7 +265,7 @@ pub fn validate_definition(v: &Value) -> Result<()> {
             "widgets",
             "layout",
         ],
-        &["description"],
+        &["description", "session"],
     )?;
     ensure!(
         v["protocol_version"].as_u64() == Some(VERSION),
@@ -275,6 +275,15 @@ pub fn validate_definition(v: &Value) -> Result<()> {
     version(&v["version"])?;
     ensure!(!text(&v["title"])?.is_empty(), "empty title");
     opt_text(v, "description")?;
+    if let Some(session) = v.get("session") {
+        object(session, &["id","title","group_id","group_title"], &[])?;
+        id(&session["id"])?;
+        id(&session["group_id"])?;
+        for field in ["title","group_title"] {
+            let name=text(&session[field])?;
+            ensure!(!name.trim().is_empty() && name.len()<=256, "invalid session title");
+        }
+    }
     let datasets = named(&v["datasets"])?;
     for d in datasets.values() {
         object(d, &["id", "mode", "dimensions"], &[])?;
@@ -412,6 +421,7 @@ pub fn compatible(a: &Value, b: &Value) -> Result<()> {
         a["experiment_id"] == b["experiment_id"],
         "experiment identity mismatch"
     );
+    ensure!(a.get("session")==b.get("session"), "session membership changed");
     let left = named(&a["datasets"])?;
     let right = named(&b["datasets"])?;
     for (id, x) in left {
@@ -564,6 +574,17 @@ mod tests {
         ] {
             validate_archive(&parse_json(fixture.as_bytes()).unwrap()).unwrap();
         }
+    }
+    #[test]
+    fn optional_session_is_validated_and_immutable() {
+        let mut d:Value=serde_json::from_str(include_str!("../../../protocol/examples/demo-tensor/definition.json")).unwrap();
+        validate_definition(&d).unwrap();
+        let old=d.clone();
+        d["session"]=serde_json::json!({"id":"session-1","title":"ML evaluation","group_id":"group-1","group_title":"Naive screening"});
+        validate_definition(&d).unwrap();
+        assert!(compatible(&old,&d).is_err());
+        let mut next=d.clone();next["version"]=serde_json::json!(2);assert!(compatible(&d,&next).is_ok());
+        next["session"]["group_id"]=serde_json::json!("bad/path");assert!(validate_definition(&next).is_err());
     }
     #[test]
     fn rejects_ambiguous_documents() {

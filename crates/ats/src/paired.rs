@@ -35,6 +35,9 @@ pub struct Collection{
     #[arg(long)]
     #[serde(default)]
     pub no_publish_catalog:bool,
+    #[arg(skip)]
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub session:Option<Value>,
     #[arg(long)]
     pub out:std::path::PathBuf,
 }
@@ -253,7 +256,7 @@ mod tests{
     #[test]fn exact_dataset_lineage_and_target_exclusion(){
         let path=std::env::temp_dir().join(format!("ats-paired-test-{}.json",crate::telemetry::id()));
         let config=Collection{formats:"kk4,sw4,ul4,ug4".into(),groups_per_format:3,quantum:0.5,walkers:128,launch_steps:64,
-            seed:1000,device:0,no_telemetry:true,no_publish_catalog:true,out:path.clone()};
+            seed:1000,device:0,no_telemetry:true,no_publish_catalog:true,session:None,out:path.clone()};
         let mut ds=Dataset{schema:1,complete:true,source_revision:"test".into(),created_utc:"test".into(),config:config.clone(),groups:vec![],wall_s:400.0,kernel_s:0.0};
         for f in config.validate().unwrap(){
             let input=Scheme::naive_in(f,Ring::ZT);

@@ -11,6 +11,8 @@ use std::{collections::BTreeMap,fs,io::{BufRead,BufReader,Write},path::{Path,Pat
 struct Manifest{
     schema:u32,cases:Vec<Case>,methods:Vec<Method>,repeats:u32,budget:Budget,history:Option<PathBuf>,
     created_utc:String,source_revision:String,
+    #[serde(default)] session:Option<Value>,
+    #[serde(default)] rank_references:BTreeMap<String,Value>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Outcome{
@@ -451,7 +453,7 @@ pub fn doctor(device:u32)->Result<()>{
     println!("GPU persistent handle smoke: verified both alternating populations");
     Ok(())
 }
-pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,mut budget:Budget)->Result<()>{
+pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,mut budget:Budget,context:crate::session::RunContext)->Result<()>{
     use_device(budget.device);
     let root=fs::canonicalize(root)?;
     let history=history.map(fs::canonicalize).transpose()?;
@@ -462,13 +464,17 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         let bytes=fs::read(path)?;let pinned=run.join("inputs/paired-data.json");
         core::atomic_write(&pinned,&bytes)?;budget.paired_sha256=Some(core::digest(&bytes));budget.paired_data=Some(pinned);
     }
+    let mut rank_references=BTreeMap::new();
+    if let Some(bytes)=&context.catalog{core::atomic_write(&run.join("inputs/rank-catalog.json"),bytes)?;}
     for c in &mut cases{
         let s=c.load(&root)?;
+        let naive=Scheme::naive_in(s.fmt,Ring::ZT).rank();
+        rank_references.insert(c.format.clone(),crate::session::rank_reference(&c.format,naive,context.catalog.as_deref())?);
         let path=run.join("inputs").join(format!("{}.scheme.txt",c.id));
         core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
         c.seed=Some(path);
     }
-    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root)};
+    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root),session:context.session,rank_references};
     pretty(&run.join("run.json"),&manifest)?;
     println!("Campaign directory: {}",run.display());
     execute(&root,&run,&manifest)
@@ -510,8 +516,13 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         "walker_state":b.walker_state.name(),"reward":b.reward.name(),"repeat":repeat,
                         "migration_gap":b.migration_gap,"catalog_publication":b.publish_catalog,
                         "campaign":run.file_name().and_then(|n|n.to_str()).unwrap_or("unknown")});
-                    let def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
+                    let mut def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
                     let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+                    if let Some(session)=&manifest.session{def["session"]=session.clone();}
+                    if let Some(reference)=manifest.rank_references.get(&c.format){
+                        telemetry::add_rank_reference(&mut def);
+                        initial.insert("rank-reference".into(),json!([reference]));
+                    }
                     Publisher::open_with_initial(s,def,initial)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
@@ -561,7 +572,7 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
     let mut ds=paired::Dataset{schema:1,complete:false,source_revision:source_revision(&root),created_utc:telemetry::now(),
         config:config.clone(),groups:vec![],wall_s:0.0,kernel_s:0.0};
     let publisher=if config.no_telemetry{None}else{match telemetry::configured_spool(){
-        Ok(Some(spool))=>match Publisher::open_definition(&spool,telemetry::paired_definition(&collection_id)){Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
+        Ok(Some(spool))=>match {let mut d=telemetry::paired_definition(&collection_id);if let Some(session)=&config.session{d["session"]=session.clone();}Publisher::open_definition(&spool,d)}{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
         Ok(None)=>None,Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}
     }};
     let mut progress=vec![];let mut last=-30.0;let mut rollouts=0usize;let mut positive=0usize;

@@ -128,6 +128,14 @@ pub fn trial_definition(id:&str,title:&str,methods:&[Method],identity:&Value)->V
         "panels":[{"title":"Experiment identity","columns":1,"widgets":["trial-identity"]}]}));
     d
 }
+pub fn add_rank_reference(d:&mut Value){
+    d["datasets"].as_array_mut().unwrap().push(json!({"id":"rank-reference","mode":"snapshot","dimensions":[
+        dim("naive_rank","integer"),{"id":"catalog_zt","type":"integer","nullable":true},
+        {"id":"catalog_overall","type":"integer","nullable":true},{"id":"catalog_revision","type":"string","nullable":true},
+        {"id":"catalog_sha256","type":"string","nullable":true}]}));
+    d["widgets"].as_array_mut().unwrap().push(json!({"id":"rank-reference","title":"Pinned rank reference","kind":"table","datasets":["rank-reference"]}));
+    d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Catalog reference","columns":1,"widgets":["rank-reference"]}));
+}
 pub fn paired_definition(id:&str)->Value{
     let widgets:Vec<Value>=[("groups","Completed matched groups"),("rollouts","Completed GPU rollouts"),("positive_horizons","Horizons with verified rank gains"),("kernel_s","Cumulative kernel seconds")].into_iter().map(|(field,title)|
         json!({"id":field,"title":title,"kind":"chart","datasets":["paired-progress"],"option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"value","scale":true},"series":[{"type":"line","showSymbol":false,"encode":{"x":"wall_s","y":field}}]}})).collect();
@@ -199,10 +207,13 @@ mod tests{
         let row=json!({"tensor":"wt5","start_rank":41,"target_rank":40,"policies":"frontier-ml","joint_mode":"learned",
             "seed":"6","budget_s":180.0,"quantum_s":0.5,"walkers":4096,"walker_state":"persistent","reward":"local",
             "repeat":0,"migration_gap":0,"catalog_publication":true,"campaign":"ats-test"});
-        let d=trial_definition("identity-test",&title,&methods,&row);
+        let mut d=trial_definition("identity-test",&title,&methods,&row);
+        d["session"]=json!({"id":"session-test","title":"ML evaluation","group_id":"group-test","group_title":"Screening"});
+        add_rank_reference(&mut d);
         assert!(d["description"].as_str().unwrap().contains("Seed: 6."));
         mv_protocol::validate_definition(&d).unwrap();
         let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+        initial.insert("rank-reference".into(),json!([{"naive_rank":75,"catalog_zt":41,"catalog_overall":40,"catalog_revision":"abc","catalog_sha256":"test"}]));
         let p=Publisher::open_with_initial(&root,d,initial).unwrap();drop(p);
         let dir=root.join("identity-test/pending");
         let m:Value=serde_json::from_slice(&fs::read(fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
