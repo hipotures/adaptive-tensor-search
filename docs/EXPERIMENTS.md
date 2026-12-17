@@ -1,0 +1,25 @@
+# Experimental protocol
+
+## Questions and controls
+
+G0 separates continuous static search, stronger fixed flags, restart overhead and random policy selection. G1 tests whether inexpensive supervised and discounted bandit models help. G2 tests context-dependent exploration. G3 tests nonlinear context/action interactions. G4 tests whether the arm space can evolve beyond the initial portfolio. G5 tests persistent competing walker groups, time allocation and elite migration.
+
+A trial has a fixed wall budget, an independently verified start, a known target, a method-specific isolated model, and a paired seed. Policy order is shuffled across repeats. Never use a target witness to initialize a rediscovery run. Report kernel seconds, wall seconds, training milliseconds and verified rank separately. An unsuccessful completed trial is right-censored for time-to-target; it is not evidence that a better rank is impossible.
+
+## Outcomes
+
+Primary endpoints: verified characteristic-zero rank at a fixed budget, fraction reaching the known target, time to target (censor-aware). For frontier runs, measure strict new rank reductions. Secondary metrics: rank-vs-cost trajectories, reductions per billion flips, population distributions, and learning model validation/overhead. Raw flip counts are not the optimization target. For a meaningful result use independent repeats, uncertainty intervals, and a separate evaluation suite; avoid selecting a winner from a single smoke run.
+
+## Adaptation
+
+All policies share FMM and a restricted legal ZT arm catalog. Rank improvement over an epoch is the initial bounded reward. This is a deliberately simple surrogate and must be audited for repeated local descent and migration bias. Model inputs are computed before each epoch. Warm-start data is method-specific and excludes the held-out family; comparison of cold and warm starts is reported separately. G1 and G3 use chronological holdout gates, not a claim of unbiased counterfactual prediction. The contextual bandit uses per-arm ridge covariance updates. G4 mutates legal flags/parameters and limits the catalog; G5 uses persistent separate GPU contexts and allocates sequential kernel time, not yet per-warp flag mutation.
+
+## Acceptance
+
+1. CPU tests verify benchmark inputs and policy/telemetry invariants.
+2. On RTX 4090, doctor must verify every initial arm's returned scheme.
+3. Smoke campaign completes, all emitted bests verify, output and telemetry agree.
+4. Compare telemetry on/off, including time and spool size; no claims of low overhead before measurement.
+5. Increase repeat count and budget only after confirming the smoke results. Preserve negative results.
+6. Compare static continuous vs restart and adaptive policies at identical budgets. Do not mix warm-start with cold-start cost accounting.
+7. Only then add cross-ring lifting and per-warp adaptive CUDA scheduling.
