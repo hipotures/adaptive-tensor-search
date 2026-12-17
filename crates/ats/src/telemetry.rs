@@ -49,35 +49,45 @@ fn chart(id:&str,title:&str,sets:&[String],x:&str,y:&str,axis:&str,step:bool,met
     json!({"id":id,"title":title,"kind":"chart","datasets":sets,"option":{"xAxis":{"type":"value","name":axis},"yAxis":{"type":"value","scale":true,"minInterval":if step{1.0}else{0.0}},"series":series}})
 }
 pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
-    let sets:Vec<String>=methods.iter().map(|m|format!("progress-{}",m.name())).collect();
+    let sets:Vec<String>=methods.iter().map(|m|format!("progress-v2-{}",m.name())).collect();
+    let ranks:Vec<String>=methods.iter().map(|m|format!("rank-events-{}",m.name())).collect();
     let mut datasets:Vec<Value>=sets.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[
         {"id":"time","type":"time","domain":"temporal"},number("elapsed_s","s",false),number("kernel_s","s",false),
         {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1},
-        number("flips_per_s","flips/s",true),dim("flips_exact","string"),
-        number("plateau_s","s",false),number("training_ms","ms",false),number("auc","",true),number("brier","",true)
+        number("flips_per_s","flips/s",true),number("interval_flips_per_s","flips/s",true),dim("flips_exact","string"),
+        number("plateau_s","s",false),number("training_ms","ms",false),number("auc","",true),number("brier","",true),dim("observations","integer"),dim("positive_labels","integer"),dim("fits","integer")
     ]})).collect();
-    datasets.push(json!({"id":"arms","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),number("kernel_s","s",false),dim("selected","boolean")]}));
+    datasets.extend(ranks.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[dim("time","time"),number("elapsed_s","s",false),number("kernel_s","s",false),dim("rank","integer")]})));
+    datasets.push(json!({"id":"arms-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),number("kernel_s","s",false),dim("selected","boolean"),number("share_pct","%",false)]}));
     datasets.push(json!({"id":"summary","mode":"snapshot","dimensions":[dim("policy","string"),dim("start_rank","integer"),dim("best_rank","integer"),dim("target","integer"),dim("hit","boolean"),number("wall_s","s",false),number("kernel_s","s",false),number("time_to_target_s","s",true)]}));
-    datasets.push(json!({"id":"distribution","mode":"snapshot","dimensions":[dim("rank","integer"),dim("count","integer")]}));
+    datasets.push(json!({"id":"distribution-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("rank","integer"),dim("count","integer"),number("share_pct","%",false)]}));
+    datasets.push(json!({"id":"target-cost","mode":"snapshot","dimensions":[dim("policy","string"),number("hit_s","s",true),number("censored_s","s",true)]}));
+    datasets.push(json!({"id":"model-state","mode":"snapshot","dimensions":[dim("policy","string"),dim("observations","integer"),dim("positive_labels","integer"),dim("negative_labels","integer"),dim("censored_labels","integer"),dim("fits","integer"),dim("active_models","string")]}));
     let widgets=vec![
-        chart("rank-wall","Best verified rank vs trial wall time",&sets,"elapsed_s","rank","Wall time (s)",true,methods),
-        chart("rank-kernel","Best verified rank vs kernel time",&sets,"kernel_s","rank","Kernel time (s)",true,methods),
-        chart("throughput","Flip throughput",&sets,"elapsed_s","flips_per_s","Wall time (s)",false,methods),
+        chart("rank-wall","Verified rank vs wall time",&ranks,"elapsed_s","rank","Wall time (s)",true,methods),
+        chart("rank-kernel","Verified rank vs kernel time",&ranks,"kernel_s","rank","Kernel time (s)",true,methods),
+        json!({"id":"target-time","title":"Time to target (lower is better)","kind":"chart","datasets":["target-cost"],"description":"Censored bars are elapsed budgets of unsuccessful completed trials, not observed hit times.","option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"category","inverse":true},"series":[{"type":"bar","name":"Target reached","stack":"target","encode":{"x":"hit_s","y":"policy"}},{"type":"bar","name":"Censored","stack":"target","encode":{"x":"censored_s","y":"policy"}}]}}),
+        chart("interval-throughput","Interval flip throughput",&sets,"elapsed_s","interval_flips_per_s","Wall time (s)",false,methods),
+        chart("observations","Collected observations",&sets,"elapsed_s","observations","Wall time (s)",true,methods),
+        chart("positive-labels","Positive labels at horizon",&sets,"elapsed_s","positive_labels","Wall time (s)",true,methods),
+        chart("fits","Model fit attempts",&sets,"elapsed_s","fits","Wall time (s)",true,methods),
+        chart("throughput","Cumulative flip throughput",&sets,"elapsed_s","flips_per_s","Wall time (s)",false,methods),
         chart("plateau","Time since last verified improvement",&sets,"elapsed_s","plateau_s","Wall time (s)",false,methods),
         chart("auc","Chronological validation AUC",&sets,"elapsed_s","auc","Wall time (s)",false,methods),
         chart("brier","Chronological validation Brier score",&sets,"elapsed_s","brier","Wall time (s)",false,methods),
         chart("training","Cumulative training time",&sets,"elapsed_s","training_ms","Wall time (s)",false,methods),
-        json!({"id":"arms","title":"Current policy allocation and reward","kind":"table","datasets":["arms"]}),
-        json!({"id":"allocation","title":"Cumulative kernel seconds by arm (current policy)","kind":"chart","datasets":["arms"],"option":{"xAxis":{"type":"category","name":"Arm"},"yAxis":{"type":"value","name":"Kernel seconds"},"series":[{"type":"bar","datasetIndex":0,"encode":{"x":"arm","y":"kernel_s"}}]}}),
+        json!({"id":"arms","title":"Policy allocation and reward","kind":"table","datasets":["arms-v2"]}),
+        json!({"id":"model-state","title":"Learning readiness and active models","kind":"table","datasets":["model-state"]}),
+        json!({"id":"allocation","title":"GPU allocation by policy and arm (%)","kind":"chart","datasets":["arms-v2"],"option":{"xAxis":{"type":"category","axisLabel":{"rotate":45}},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":6,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","encode":{"x":"arm","y":"policy","value":"share_pct","tooltip":["policy","arm","kernel_s","share_pct","samples","discounted_reward"]}}]}}),
         json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
-        json!({"id":"distribution","title":"Latest sampled population best-rank distribution","kind":"chart","datasets":["distribution"],"option":{"xAxis":{"type":"category","name":"Rank"},"yAxis":{"type":"value","minInterval":1,"name":"Walkers"},"series":[{"type":"bar","datasetIndex":0,"encode":{"x":"rank","y":"count"}}]}})
+        json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for population policy; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
     ];
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
         "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
-        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":2,"widgets":["rank-wall","rank-kernel"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
-        {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","plateau","distribution"]}]},
-        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":2,"widgets":["allocation","arms"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]}]}
+        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":3,"widgets":["rank-wall","rank-kernel","target-time"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
+        {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","interval-throughput","plateau"]},{"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}]},
+        {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
@@ -123,7 +133,8 @@ mod tests{
     #[test]fn spool_roundtrip(){
         let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
         let p=Publisher::open(&root,"Test",&[Method::Static]).unwrap();let dir=root.join(&p.experiment_id);
-        let mut ds=Map::new();ds.insert("progress-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64,"flips_per_s":null,"flips_exact":"0","plateau_s":0.0,"training_ms":0.0,"auc":null,"brier":null}]));
+        let mut ds=Map::new();ds.insert("progress-v2-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64,"flips_per_s":null,"interval_flips_per_s":null,"flips_exact":"0","plateau_s":0.0,"training_ms":0.0,"auc":null,"brier":null,"observations":0,"positive_labels":0,"fits":0}]));
+        ds.insert("rank-events-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64}]));
         p.emit(ds,"completed");drop(p);
         let d:Value=serde_json::from_slice(&fs::read(dir.join("definitions/00000001.json")).unwrap()).unwrap();
         let path=fs::read_dir(dir.join("pending")).unwrap().next().unwrap().unwrap().path();
