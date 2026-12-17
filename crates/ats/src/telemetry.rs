@@ -112,10 +112,12 @@ pub fn trial_title(format:&str,start:usize,target:usize,methods:&[Method],joint:
             (m,_)=>m.name(),
         }.to_owned()
     }else{format!("{} policies",methods.len())};
-    format!("ATS | {format} | r{start} -> r{target} | {policy} | repeat {repeat}")
+    format!("{format} · {start}→{target} · {policy} · #{}",u64::from(repeat)+1)
 }
 pub fn trial_definition(id:&str,title:&str,methods:&[Method],identity:&Value)->Value{
     let mut d=definition(id,title,methods);
+    d["description"]=json!(format!("ATS verified ternary search. Policies: {}. Joint mode: {}. State: {}. Reward: {}. Seed: {}. Budget: {} s; quantum: {} s; walkers: {}. Migration gap: {}. Catalog publication: {}.",
+        identity["policies"].as_str().unwrap_or("?"),identity["joint_mode"].as_str().unwrap_or("?"),identity["walker_state"].as_str().unwrap_or("?"),identity["reward"].as_str().unwrap_or("?"),identity["seed"].as_str().unwrap_or("?"),identity["budget_s"],identity["quantum_s"],identity["walkers"],identity["migration_gap"],identity["catalog_publication"]));
     d["datasets"].as_array_mut().unwrap().push(json!({"id":"trial-identity","mode":"snapshot","dimensions":[
         dim("tensor","string"),dim("start_rank","integer"),dim("target_rank","integer"),dim("policies","string"),
         dim("joint_mode","string"),dim("seed","string"),number("budget_s","s",false),number("quantum_s","s",false),
@@ -192,12 +194,13 @@ mod tests{
         let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
         let methods=[Method::FrontierMl];
         let title=trial_title("wt5",41,40,&methods,"learned",0);
-        assert_eq!(title,"ATS | wt5 | r41 -> r40 | Paired Ridge | repeat 0");
+        assert_eq!(title,"wt5 · 41→40 · Paired Ridge · #1");
         assert!(trial_title("ww5",64,63,&methods,"random",1).contains("Random Joint"));
         let row=json!({"tensor":"wt5","start_rank":41,"target_rank":40,"policies":"frontier-ml","joint_mode":"learned",
             "seed":"6","budget_s":180.0,"quantum_s":0.5,"walkers":4096,"walker_state":"persistent","reward":"local",
             "repeat":0,"migration_gap":0,"catalog_publication":true,"campaign":"ats-test"});
         let d=trial_definition("identity-test",&title,&methods,&row);
+        assert!(d["description"].as_str().unwrap().contains("Seed: 6."));
         mv_protocol::validate_definition(&d).unwrap();
         let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
         let p=Publisher::open_with_initial(&root,d,initial).unwrap();drop(p);
