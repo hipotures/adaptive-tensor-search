@@ -12,7 +12,7 @@ fn capped(path:&Path,bytes:&[u8])->Result<()>{
     core::atomic_write(path,bytes)
 }
 fn pretty(path:&Path,v:&Value)->Result<()>{capped(path,&serde_json::to_vec_pretty(v)?)}
-fn scheme(path:&Path,rank:u64,digest:&str,fmt:&str)->Result<Scheme>{
+pub(crate) fn scheme(path:&Path,rank:u64,digest:&str,fmt:&str)->Result<Scheme>{
     let s=Scheme::parse(&fs::read_to_string(path)?).map_err(anyhow::Error::msg)?;
     s.verify().map_err(anyhow::Error::msg)?;
     if s.ring!=Ring::ZT||s.rank() as u64!=rank||s.fmt!=fmm::scheme::Format::parse(fmt).map_err(anyhow::Error::msg)?||core::digest(s.to_text("ats","canonical serialization").as_bytes())!=digest{bail!("witness mismatch: {}",path.display());}

@@ -117,7 +117,7 @@ target/release/ats evaluate-paired --data work/paired/transfer-v1.json --target-
 
 Check `model_active` and the per-family model/fixed/random scores. A rejected model would use random fallback; do not interpret such a run as learned selection.
 
-Each group runs all eight original arms in randomized order with the same verified starting scheme and RNG seed. One independent rollout per arm yields nested exact snapshots after 1, 2, 4 and 8 quanta. These are correlated horizons, not independent trials. Every third group restarts from the naive tensor; the others derive the next input from the preceding group's best verified result. Actual wall/kernel costs, exact input and output witnesses and configuration are retained. Completed groups are written to a partial file; the final dataset is marked complete only after all groups finish. No catalog publication occurs during collection. A compact Machina Visualis progress dashboard uses the existing spool.
+Each group runs all eight original arms in randomized order with the same verified starting scheme and RNG seed. One independent rollout per arm yields nested exact snapshots after 1, 2, 4 and 8 quanta. These are correlated horizons, not independent trials. Every third group restarts from the naive tensor; the others derive the next input from the preceding group's best verified result. Actual wall/kernel costs, exact input and output witnesses and configuration are retained. Completed groups are written to a partial file; the final dataset is marked complete only after all groups finish. Verified record candidates discovered during collection are queued and published automatically, without changing the paired training inputs. A compact Machina Visualis progress dashboard uses the existing spool.
 
 ```bash
 target/release/ats benchmark --case ww5-naive --policies frontier-ml --walker-state persistent --reward local --joint-mode learned --paired-data work/paired/transfer-v1.json --seconds 180 --quantum 0.5 --walkers 4096 --repeats 2 --seed 2 --device 0
@@ -155,7 +155,7 @@ The exporter independently verifies every input and final witness; it refuses to
 
 ## Publish mathematical records to the live RaD catalog
 
-Add `--publish-catalog` to benchmark or search. Each newly verified incumbent
+Publication is enabled by default for benchmark, search and collect-paired. The legacy `--publish-catalog` flag remains accepted on benchmark/search. Each newly verified incumbent
 is saved in a durable local queue; a Rust worker checks the queue every 30
 seconds and once at campaign exit. Only strict improvements over the current
 archived ternary rank (or first archived ternary witnesses strictly below the naive bound) are sent to RaD.
@@ -176,7 +176,7 @@ non-interactively. Linux coreutils timeout and Python 3 (only for the existing
 RaD independent verifier/audit) are required. No credentials are placed in
 ATS metadata or on the command line. Git and verification run in a separate
 thread; local queue writes and CPU contention may still affect benchmark cost.
-Keep publication off for controlled comparisons when measuring tiny differences.
+Use the explicit `--no-publish-catalog` only for isolated timing experiments; normal benchmarks must retain publication.
 
 Pending records and receipts live under `work/catalog-publication/`.
 Network/authentication/conflict failures retain pending candidates. Retry
@@ -184,7 +184,14 @@ without GPU:
 
 ```bash
 target/release/ats publish-catalog
+# Recover completed archived trials (repeat --run for multiple campaigns):
+target/release/ats publish-catalog --run work/runs/ats-EXAMPLE
 ```
+
+The archive importer validates the manifest, pinned input, trial input and final
+witness hashes, rank, format and exact identity before enqueueing. It accepts a
+campaign ID or directory and skips incomplete trials. An empty queue is reported
+explicitly. Existing manifests retain their saved publication choice on resume.
 
 On campaign exit the worker completes its current batch and one final retry;
 this may extend total campaign time outside the trial budgets. RaD GitHub

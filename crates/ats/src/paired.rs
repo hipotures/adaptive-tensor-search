@@ -6,7 +6,7 @@ use fmm::scheme::{Format,Ring,Scheme};
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},path::Path};
+use std::{collections::BTreeSet,path::Path};
 
 pub const QUANTA:[usize;4]=[1,2,4,8];
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
@@ -31,6 +31,10 @@ pub struct Collection{
     pub device:u32,
     #[arg(long)]
     pub no_telemetry:bool,
+    /// Explicitly disable live record publication during collection.
+    #[arg(long)]
+    #[serde(default)]
+    pub no_publish_catalog:bool,
     #[arg(long)]
     pub out:std::path::PathBuf,
 }
@@ -249,7 +253,7 @@ mod tests{
     #[test]fn exact_dataset_lineage_and_target_exclusion(){
         let path=std::env::temp_dir().join(format!("ats-paired-test-{}.json",crate::telemetry::id()));
         let config=Collection{formats:"kk4,sw4,ul4,ug4".into(),groups_per_format:3,quantum:0.5,walkers:128,launch_steps:64,
-            seed:1000,device:0,no_telemetry:true,out:path.clone()};
+            seed:1000,device:0,no_telemetry:true,no_publish_catalog:true,out:path.clone()};
         let mut ds=Dataset{schema:1,complete:true,source_revision:"test".into(),created_utc:"test".into(),config:config.clone(),groups:vec![],wall_s:400.0,kernel_s:0.0};
         for f in config.validate().unwrap(){
             let input=Scheme::naive_in(f,Ring::ZT);

@@ -30,7 +30,7 @@ The opt-in persistent mode holds an independent FMM handle per arm and schedules
 
 ## Live record publication
 
-Publication is opt-in. The verified incumbent is durably queued before continuing search; a separate CPU worker performs fresh catalog comparison, independent exact verification and scoped audited Git publication. Local queue persistence and concurrent CPU/network activity are potential measurement confounders. Compare policies with publication disabled for tightly controlled timing. RaD owns the mathematical catalog; ATS does not modify generated scorecard files. Publication failure never invalidates local evidence. A successful push does not guarantee immediate UI refresh: the independent RaD CI must complete.
+Publication is enabled by default for benchmarks, searches and paired data collection. The verified incumbent is durably queued before continuing search; a separate CPU worker performs fresh catalog comparison, independent exact verification and scoped audited Git publication. Local queue persistence and concurrent CPU/network activity are potential measurement confounders. Keep publication enabled for ordinary comparisons; explicitly record any isolated timing run using --no-publish-catalog. Recover completed archived trials with publish-catalog --run without rerunning GPU work. RaD owns the mathematical catalog; ATS does not modify generated scorecard files. Publication failure never invalidates local evidence. A successful push does not guarantee immediate UI refresh: the independent RaD CI must complete.
 
 ## Reward ablation
 

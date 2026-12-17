@@ -337,7 +337,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                         let provenance=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
                             "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,"arm_seed":derived_seed,
                             "epoch":epoch,"arm":arm,"start_rank":initial.rank(),"start_hash":start_hash,
-                            "wall_s":last_improvement,"kernel_s":kernel,"walker_state":effective_state(m,b),"budget":b});
+                            "wall_s":last_improvement,"kernel_s":kernel,"walker_state":effective_state(m,b),"budget":catalog::public_budget(json!(b))});
                         if let Err(e)=catalog::enqueue(root,&best,provenance){eprintln!("[catalog] could not queue rank {}; local witness retained: {e:#}",best.rank());}
                     }
                     println!("[{} / {}] verified rank {} at {:.3}s",c.id,m.name(),best.rank(),last_improvement);
@@ -489,7 +489,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).open(run.join("run.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("campaign is already active");}}
     let spool=if manifest.budget.no_telemetry{None}else{match telemetry::configured_spool(){Ok(p)=>p,Err(e)=>{eprintln!("[MV] disabled: {e}");None}}};
-    let _catalog=if manifest.budget.publish_catalog{Some(catalog::LivePublisher::start(root)?)}else{None};
+    let _catalog=catalog::LivePublisher::enabled(root,manifest.budget.publish_catalog);
     let mut all=Vec::<Outcome>::new();
     for c in &manifest.cases{
         let seed=c.load(root)?;let seed_hash=scheme_hash(&seed);
@@ -544,18 +544,20 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
     let out=if config.out.is_absolute(){config.out.clone()}else{root.join(&config.out)};
     let partial=out.with_extension("partial.json");
     if out==partial||out.exists()||partial.exists(){bail!("paired output or partial file already exists");}
+    let _catalog=catalog::LivePublisher::enabled(&root,!config.no_publish_catalog);
+    let collection_id=format!("ats-paired-{}",telemetry::id());
     let start=Instant::now();
     let mut ds=paired::Dataset{schema:1,complete:false,source_revision:source_revision(&root),created_utc:telemetry::now(),
         config:config.clone(),groups:vec![],wall_s:0.0,kernel_s:0.0};
     let publisher=if config.no_telemetry{None}else{match telemetry::configured_spool(){
-        Ok(Some(spool))=>match Publisher::open_definition(&spool,telemetry::paired_definition(&format!("ats-paired-{}",telemetry::id()))){Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
+        Ok(Some(spool))=>match Publisher::open_definition(&spool,telemetry::paired_definition(&collection_id)){Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
         Ok(None)=>None,Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}
     }};
     let mut progress=vec![];let mut last=-30.0;let mut rollouts=0usize;let mut positive=0usize;
     let result=(||->Result<()>{
         for fmt in formats{
             let naive=Scheme::naive_in(fmt,Ring::ZT);naive.verify().map_err(anyhow::Error::msg)?;
-            let mut input=naive.clone();
+            let mut input=naive.clone();let mut catalog_rank=naive.rank();
             for index in 0..config.groups_per_format{
                 if index%3==0{input=naive.clone();}
                 let seed=config.seed.wrapping_add(ds.groups.len() as u64);
@@ -575,7 +577,14 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
                             if r.best_rank<pop.best.rank(){
                                 let best=pop.g.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
                                 best.verify().map_err(anyhow::Error::msg)?;
-                                if best.rank()!=r.best_rank{bail!("paired GPU rank mismatch");}pop.best=best;
+                                if best.rank()!=r.best_rank{bail!("paired GPU rank mismatch");}
+                                if !config.no_publish_catalog&&best.rank()<catalog_rank{
+                                    let provenance=json!({"source_revision":ds.source_revision,"campaign":collection_id,"format":fmt.to_string(),
+                                        "policy":"collect-paired","group":index,"seed":seed,"arm":arm,"start_rank":input.rank(),"start_hash":group.input_hash,
+                                        "rollout_wall_s":t.elapsed().as_secs_f64(),"rollout_kernel_s":kernel,"budget":catalog::public_budget(json!(config))});
+                                    match catalog::enqueue(&root,&best,provenance){Ok(_)=>catalog_rank=best.rank(),Err(e)=>eprintln!("[catalog] could not queue paired rank {}: {e:#}",best.rank())}
+                                }
+                                pop.best=best;
                             }
                         }
                         if paired::QUANTA.contains(&q){

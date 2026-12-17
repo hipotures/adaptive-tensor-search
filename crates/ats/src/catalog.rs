@@ -50,13 +50,13 @@ impl Candidate{
 }
 fn queue_dir(root:&Path)->PathBuf{root.join("work/catalog-publication")}
 /// Called only for a newly verified incumbent. Queue survives process exit and network failure.
-pub fn enqueue(root:&Path,s:&Scheme,provenance:Value)->Result<()>{
-    if s.ring!=Ring::ZT||format_parts(&s.fmt.to_string()).is_none(){return Ok(());}
+pub fn enqueue(root:&Path,s:&Scheme,provenance:Value)->Result<bool>{
+    if s.ring!=Ring::ZT||format_parts(&s.fmt.to_string()).is_none(){return Ok(false);}
     let c=Candidate::new(s,provenance)?;
     let q=queue_dir(root);
     let name=format!("{}-{}.json",c.format,c.sha256);
-    if q.join("done").join(&name).is_file()||q.join("pending").join(&name).is_file(){return Ok(());}
-    write_json(&q.join("pending").join(name),&c)
+    if q.join("done").join(&name).is_file()||q.join("pending").join(&name).is_file(){return Ok(false);}
+    write_json(&q.join("pending").join(name),&c)?;Ok(true)
 }
 fn twin(s:&Scheme)->Result<Option<Scheme>>{
     let name=s.fmt.to_string();
@@ -211,11 +211,72 @@ fn push_verified(repo:&Path,paths:&[String])->Result<String>{
     }
     Ok(commit)
 }
-pub fn flush(root:&Path)->Result<usize>{flush_to(root,None)}
-fn flush_to(root:&Path,test_remote:Option<&str>)->Result<usize>{
+pub fn flush(root:&Path)->Result<usize>{flush_to(root,None,false)}
+pub fn flush_verbose(root:&Path)->Result<usize>{flush_to(root,None,true)}
+/// Retain configuration without leaking local filesystem paths.
+pub fn public_budget(mut budget:Value)->Value{
+    if let Some(b)=budget.as_object_mut(){b.remove("paired_data");b.remove("out");}
+    budget
+}
+/// Recover completed, locally verified improvements without resuming the search.
+pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
+    let run=if requested.is_dir(){fs::canonicalize(requested)?}else{
+        let id=requested.to_str().context("invalid campaign ID")?;
+        if !mv_protocol::valid_id(id){bail!("campaign path not found");}
+        fs::canonicalize(root.join("work/runs").join(id))?
+    };
+    let campaign=run.file_name().and_then(|n|n.to_str()).filter(|id|mv_protocol::valid_id(id)).context("invalid campaign ID")?;
+    let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(run.join("run.lock"))?;
+    #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("campaign is active; import only completed trials");}}
+    let m:Value=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
+    if m["schema"]!=1{bail!("unsupported campaign schema");}
+    let cases:Vec<core::Case>=serde_json::from_value(m["cases"].clone())?;
+    let methods:Vec<crate::policy::Method>=serde_json::from_value(m["methods"].clone())?;
+    let repeats=m["repeats"].as_u64().filter(|n|(1..=100).contains(n)).context("invalid repeat count")?;
+    let seed=m["budget"]["seed"].as_u64().context("missing campaign seed")?;
+    let mut completed=0;let mut eligible=0;let mut queued=0;
+    for case in cases{
+        if !mv_protocol::valid_id(&case.id){bail!("invalid case ID");}
+        if format_parts(&case.format).is_none(){continue;}
+        for repeat in 0..repeats{
+            for method in &methods{
+                let trial=run.join(&case.id).join(format!("r{repeat:03}")).join(method.name());
+                let result=trial.join("result.json");
+                if !result.is_file(){continue;}
+                let r:Value=serde_json::from_slice(&fs::read(&result)?)?;
+                let number=|k:&str|r[k].as_u64().with_context(||format!("missing integer {k}"));
+                let field=|k:&str|r[k].as_str().with_context(||format!("missing string {k}"));
+                if r["case"]["id"]!=case.id||r["case"]["format"]!=case.format||r["case"]["start_rank"]!=case.start_rank
+                    ||r["case"]["target"]!=case.target||r["method"]!=method.name()||number("repeat")?!=repeat||number("seed")?!=seed.wrapping_add(repeat){
+                    bail!("completed result does not match manifest: {}",result.display());
+                }
+                let attempt=field("attempt")?;
+                if !attempt.starts_with("attempt-")||!mv_protocol::valid_id(attempt){bail!("invalid attempt ID");}
+                let dir=trial.join(attempt);
+                let start_hash=field("start_hash")?;
+                crate::export::scheme(&dir.join("start.scheme.txt"),case.start_rank as u64,start_hash,&case.format)?;
+                crate::export::scheme(&run.join("inputs").join(format!("{}.scheme.txt",case.id)),case.start_rank as u64,start_hash,&case.format)?;
+                let best=crate::export::scheme(&dir.join("best.scheme.txt"),number("best_rank")?,field("best_hash")?,&case.format)?;
+                completed+=1;
+                if best.rank()>=case.start_rank||best.rank()>=Scheme::naive_in(best.fmt,Ring::ZT).rank(){continue;}
+                eligible+=1;
+                let provenance=json!({"source_revision":m["source_revision"],"campaign":campaign,"case":case.id,
+                    "format":case.format,"policy":method.name(),"repeat":repeat,"seed":number("seed")?,
+                    "start_rank":case.start_rank,"start_hash":start_hash,"trial_wall_s":r["wall_s"],"trial_kernel_s":r["kernel_s"],
+                    "walker_state":r["diagnostics"]["walker_state"],"budget":public_budget(m["budget"].clone()),
+                    "recovered":true,"timestamp_source":"archive import time"});
+                if enqueue(root,&best,provenance)?{queued+=1;}
+            }
+        }
+    }
+    println!("[catalog] imported {campaign}: {completed} completed trial(s), {eligible} eligible improvement(s), {queued} newly queued");
+    Ok(queued)
+}
+
+fn flush_to(root:&Path,test_remote:Option<&str>,verbose:bool)->Result<usize>{
     let q=queue_dir(root);
     let pending=q.join("pending");
-    if !pending.is_dir(){return Ok(0);}
+    if !pending.is_dir(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(q.join("publisher.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("another ATS catalog publisher is active");}}
     let mut batch=Vec::new();
@@ -226,7 +287,7 @@ fn flush_to(root:&Path,test_remote:Option<&str>)->Result<usize>{
         let s=c.validate()?;
         batch.push((p,c,s));
     }
-    if batch.is_empty(){return Ok(0);}
+    if batch.is_empty(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     // Keep at most the lowest rank per format; deterministic ties. All pending
     // candidates receive receipts, even if superseded by a better candidate.
     batch.sort_by(|a,b|a.1.rank.cmp(&b.1.rank).then(a.1.sha256.cmp(&b.1.sha256)));
@@ -252,6 +313,10 @@ fn flush_to(root:&Path,test_remote:Option<&str>)->Result<usize>{
 }
 pub struct LivePublisher{stop:Option<Sender<()>>,worker:Option<thread::JoinHandle<()>>}
 impl LivePublisher{
+    pub fn enabled(root:&Path,enabled:bool)->Option<Self>{
+        if !enabled{return None;}
+        match Self::start(root){Ok(p)=>Some(p),Err(e)=>{eprintln!("[catalog] worker unavailable; candidates will remain queued: {e:#}");None}}
+    }
     pub fn start(root:&Path)->Result<Self>{
         let root=root.to_path_buf();let (tx,rx)=mpsc::channel();
         let worker=thread::Builder::new().name("ats-catalog-publisher".into()).spawn(move||{
@@ -307,7 +372,7 @@ mod tests{
         let s=Scheme::parse(&fs::read_to_string(seed).unwrap()).unwrap();
         assert_eq!(s.rank(),50);
         enqueue(&root,&s,json!({"source_revision":"test-local-fixture","policy":"test","seed":1})).unwrap();
-        assert_eq!(flush_to(&root,Some(&url)).unwrap(),2);
+        assert_eq!(flush_to(&root,Some(&url),false).unwrap(),2);
         let head=git(&bare,&["rev-parse","refs/heads/main"]).unwrap();
         let names=git(&bare,&["ls-tree","-r","--name-only","refs/heads/main",IMPORT]).unwrap();
         assert!(names.lines().any(|p|p.contains("uu6_r50_ats")&&p.ends_with(".scheme.txt")));
@@ -318,9 +383,34 @@ mod tests{
         let q=queue_dir(&root);
         fs::remove_dir_all(q.join("done")).unwrap();
         enqueue(&root,&s,json!({"source_revision":"test-local-fixture","seed":2})).unwrap();
-        assert_eq!(flush_to(&root,Some(&url)).unwrap(),0);
+        assert_eq!(flush_to(&root,Some(&url),false).unwrap(),0);
         assert_eq!(git(&bare,&["rev-parse","refs/heads/main"]).unwrap(),head);
         assert_eq!(fs::read_dir(q.join("pending")).unwrap().count(),0);
+    }
+    #[test]fn recover_completed_campaign(){
+        let root=std::env::temp_dir().join(format!("ats-catalog-import-{}",telemetry::id()));
+        let _cleanup=Checkout(root.clone());
+        let run=root.join("work/runs/ats-test");
+        let fmt=Format::parse("uu6").unwrap();
+        let start=Scheme::naive_in(fmt,Ring::ZT);
+        let seed=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/seeds/uu6_r50_zt.scheme.txt");
+        let best=Scheme::parse(&fs::read_to_string(seed).unwrap()).unwrap();
+        assert!(best.rank()<start.rank());
+        let case=json!({"id":"uu6-test","suite":"test","format":"uu6","seed":null,"start_rank":start.rank(),"target":50});
+        write_json(&run.join("run.json"),&json!({"schema":1,"cases":[case],"methods":["static"],"repeats":1,"budget":{"seed":7,"publish_catalog":false,"paired_data":"/private/path"},"source_revision":"test"})).unwrap();
+        let trial=run.join("uu6-test/r000/static");let dir=trial.join("attempt-test");
+        for p in [run.join("inputs/uu6-test.scheme.txt"),dir.join("start.scheme.txt")]{core::atomic_write(&p,start.to_text("start","test").as_bytes()).unwrap();}
+        core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","test").as_bytes()).unwrap();
+        let mut row=json!({"case":case,"method":"static","repeat":0,"seed":7,"attempt":"attempt-test",
+            "best_rank":best.rank(),"best_hash":digest(&best),"start_hash":digest(&start)});
+        write_json(&trial.join("result.json"),&row).unwrap();
+        assert_eq!(import_run(&root,Path::new("ats-test")).unwrap(),1);
+        assert_eq!(import_run(&root,&run).unwrap(),0);
+        let p=queue_dir(&root).join("pending").join(format!("uu6-{}.json",digest(&best)));
+        let v:Candidate=serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+        assert!(v.validate().is_ok());assert!(v.provenance["budget"].get("paired_data").is_none());
+        row["best_hash"]=json!("bad");write_json(&trial.join("result.json"),&row).unwrap();
+        assert!(import_run(&root,&run).is_err());
     }
     #[test]fn exact_twins_and_durable_queue(){
         let root=std::env::temp_dir().join(format!("ats-catalog-test-{}",telemetry::id()));

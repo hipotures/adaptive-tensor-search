@@ -89,11 +89,16 @@ struct Budget{
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
     resident_limit_mib:u64,
-    /// Queue verified new rank candidates for live publication to RaD.
-    #[arg(long)]
-    #[serde(default)]
+    /// Publish verified new rank candidates to RaD (enabled by default).
+    #[arg(long,default_value_t=true,action=clap::ArgAction::SetTrue)]
+    #[serde(default="default_publish_catalog")]
     publish_catalog:bool,
+    /// Explicit opt-out for isolated timing experiments.
+    #[arg(long,conflicts_with="publish_catalog")]
+    #[serde(skip)]
+    no_publish_catalog:bool,
 }
+fn default_publish_catalog()->bool{true}
 fn default_resident_limit()->u64{8192}
 fn default_max_arms()->usize{32}
 fn default_min_dwell_quanta()->usize{1}
@@ -158,8 +163,8 @@ enum Cmd{
         budget:Budget,
     },
     Resume{#[arg(long)]run:PathBuf},
-    /// Retry the durable catalog queue without starting CUDA.
-    PublishCatalog,
+    /// Import completed trials and/or retry the durable catalog queue without CUDA.
+    PublishCatalog{#[arg(long)]run:Vec<PathBuf>},
     /// Export compact, independently verified and path-redacted evidence for Git.
     Export{#[arg(long)]run:PathBuf,#[arg(long)]out:PathBuf,#[arg(long)]include_observations:bool},
 }
@@ -199,7 +204,8 @@ fn main()->Result<()>{
             }
             Ok(())
         }
-        Cmd::Benchmark{suite,case,policies,repeats,history,budget}=>{
+        Cmd::Benchmark{suite,case,policies,repeats,history,mut budget}=>{
+            budget.publish_catalog &= !budget.no_publish_catalog;
             budget.validate()?;if repeats==0||repeats>100{bail!("repeats must be in [1,100]");}
             let selected:Vec<_>=core::cases(&cli.root)?.into_iter().filter(|c|case.as_ref().map_or(suite=="all"||c.suite==suite,|id|c.id==*id)).collect();
             if selected.is_empty(){bail!("no matching benchmark cases");}
@@ -207,8 +213,9 @@ fn main()->Result<()>{
             #[cfg(feature="gpu")]{runner::start(&cli.root,selected,methods,repeats,history,budget)}
             #[cfg(not(feature="gpu"))]{let _=(methods,history,budget);bail!("benchmark requires a GPU-enabled build")}
         }
-        Cmd::Search{format,start,target,policy,history,budget}=>{
+        Cmd::Search{format,start,target,policy,history,mut budget}=>{
             use fmm::scheme::{Format,Ring,Scheme};
+            budget.publish_catalog &= !budget.no_publish_catalog;
             budget.validate()?;
             let fmt=Format::parse(&format).map_err(anyhow::Error::msg)?;
             let seed=match &start{Some(p)=>Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?,None=>Scheme::naive_in(fmt,Ring::ZT)};
@@ -220,10 +227,27 @@ fn main()->Result<()>{
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
         }
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
-        Cmd::PublishCatalog=>{let root=std::fs::canonicalize(&cli.root)?;catalog::flush(&root)?;Ok(())}
+        Cmd::PublishCatalog{run}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{
             #[cfg(feature="gpu")]{runner::resume(&cli.root,&run)}
             #[cfg(not(feature="gpu"))]{let _=run;bail!("resume requires a GPU-enabled build")}
         }
+    }
+}
+
+#[cfg(test)]
+mod publication_cli_tests{
+    use super::*;
+    #[test]fn publication_default_and_legacy_flag(){
+        for (args,want) in [(vec!["ats","benchmark"],true),(vec!["ats","benchmark","--publish-catalog"],true),(vec!["ats","benchmark","--no-publish-catalog"],false),
+            (vec!["ats","search","--format","ww5"],true),(vec!["ats","search","--format","ww5","--no-publish-catalog"],false)]{
+            let cli=Cli::try_parse_from(args).unwrap();
+            let b=match cli.cmd{Cmd::Benchmark{budget,..}|Cmd::Search{budget,..}=>budget,_=>panic!("wrong command")};
+            assert_eq!(b.publish_catalog&&!b.no_publish_catalog,want);
+        }
+        let cli=Cli::try_parse_from(["ats","collect-paired","--out","test.json"]).unwrap();
+        let Cmd::CollectPaired{config}=cli.cmd else{panic!("wrong command")};assert!(!config.no_publish_catalog);
+        let cli=Cli::try_parse_from(["ats","publish-catalog","--run","ats-one","--run","ats-two"]).unwrap();
+        let Cmd::PublishCatalog{run}=cli.cmd else{panic!("wrong command")};assert_eq!(run.len(),2);
     }
 }
