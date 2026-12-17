@@ -105,7 +105,7 @@ The exporter independently verifies every input and final witness; it refuses to
 Add `--publish-catalog` to benchmark or search. Each newly verified incumbent
 is saved in a durable local queue; a Rust worker checks the queue every 30
 seconds and once at campaign exit. Only strict improvements over the current
-archived ternary rank (or first archived ternary witnesses) are sent to RaD.
+archived ternary rank (or first archived ternary witnesses strictly below the naive bound) are sent to RaD.
 The worker checks the fresh catalog and authoritative tracked scheme files,
 derives and verifies uu/ut and ug/gt twins, runs the existing independent
 RaD verifier and staged-artifact audit, and uses an ordinary non-force Git

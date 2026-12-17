@@ -166,6 +166,9 @@ fn already_bounded(repo:&Path,catalog:&Value,fmt:&str,rank:u64)->Result<bool>{
 fn filename(s:&Scheme)->String{format!("{}_r{}_ats{}_zt",s.fmt,s.rank(),&digest(s)[..24])}
 fn publish_one(repo:&Path,catalog:&Value,c:&Candidate,s:&Scheme,staged:&mut Vec<String>,bounds:&mut BTreeMap<String,u64>)->Result<Value>{
     let fmt=s.fmt.to_string();let rank=s.rank() as u64;
+    if rank>=Scheme::naive_in(s.fmt,Ring::ZT).rank() as u64{
+        return Ok(json!({"format":fmt,"rank":rank,"status":"not_below_naive"}));
+    }
     if bounds.get(&fmt).is_some_and(|r|*r<=rank)||already_bounded(repo,catalog,&fmt,rank)?{
         return Ok(json!({"format":fmt,"rank":rank,"status":"existing_bound"}));
     }
@@ -208,7 +211,8 @@ fn push_verified(repo:&Path,paths:&[String])->Result<String>{
     }
     Ok(commit)
 }
-pub fn flush(root:&Path)->Result<usize>{
+pub fn flush(root:&Path)->Result<usize>{flush_to(root,None)}
+fn flush_to(root:&Path,test_remote:Option<&str>)->Result<usize>{
     let q=queue_dir(root);
     let pending=q.join("pending");
     if !pending.is_dir(){return Ok(0);}
@@ -226,7 +230,7 @@ pub fn flush(root:&Path)->Result<usize>{
     // Keep at most the lowest rank per format; deterministic ties. All pending
     // candidates receive receipts, even if superseded by a better candidate.
     batch.sort_by(|a,b|a.1.rank.cmp(&b.1.rank).then(a.1.sha256.cmp(&b.1.sha256)));
-    let url=remote(root)?;
+    let url=match test_remote{Some(url)=>url.to_owned(),None=>remote(root)?};
     let checkout=checkout(&q,&url)?;
     let repo=&checkout.0;
     let catalog:Value=serde_json::from_slice(&fs::read(repo.join(TOPIC).join("rank-catalog.json"))?)?;
@@ -276,6 +280,47 @@ mod tests{
         assert_eq!(named_rank("ww5_r64_ats_bad_zt.scheme.txt","ww5"),None);
         assert_eq!(named_rank("ww5_r64_f2.scheme.txt","ww5"),None);
         assert_eq!(format_parts("ug4x8"),None);
+    }
+    #[test]fn local_git_publication_end_to_end(){
+        let Some(fixture)=std::env::var_os("ATS_RAD_TEST_FIXTURE") else{return};
+        let fixture=PathBuf::from(fixture);
+        let root=std::env::temp_dir().join(format!("ats-catalog-e2e-{}",telemetry::id()));
+        fs::create_dir_all(&root).unwrap();
+        let _cleanup=Checkout(root.clone());
+        let source=root.join("source");fs::create_dir(&source).unwrap();
+        let bare=root.join("remote.git");
+        git(&root,&["init","--bare","--initial-branch=main",bare.to_str().unwrap()]).unwrap();
+        git(&source,&["init","--initial-branch=main"]).unwrap();
+        for rel in [".gitignore","AGENTS.md","tools/archive_workspace.py","tools/text_evidence.py",
+            "matrix-multiplication-flip-graph/.gitignore","matrix-multiplication-flip-graph/catalog/verify.py",
+            "matrix-multiplication-flip-graph/code/build_scorecard.py"]{
+            let dst=source.join(rel);fs::create_dir_all(dst.parent().unwrap()).unwrap();fs::copy(fixture.join(rel),dst).unwrap();
+        }
+        let catalog_path=source.join(TOPIC).join("rank-catalog.json");
+        write_json(&catalog_path,&json!({"formats":{}})).unwrap();
+        git(&source,&["add","--","."]).unwrap();
+        git(&source,&["commit","-m","Test fixture only"]).unwrap();
+        let url=format!("file://{}",bare.display());
+        git(&source,&["remote","add","origin",&url]).unwrap();
+        git(&source,&["push","origin","HEAD:refs/heads/main"]).unwrap();
+        let seed=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/seeds/uu6_r50_zt.scheme.txt");
+        let s=Scheme::parse(&fs::read_to_string(seed).unwrap()).unwrap();
+        assert_eq!(s.rank(),50);
+        enqueue(&root,&s,json!({"source_revision":"test-local-fixture","policy":"test","seed":1})).unwrap();
+        assert_eq!(flush_to(&root,Some(&url)).unwrap(),2);
+        let head=git(&bare,&["rev-parse","refs/heads/main"]).unwrap();
+        let names=git(&bare,&["ls-tree","-r","--name-only","refs/heads/main",IMPORT]).unwrap();
+        assert!(names.lines().any(|p|p.contains("uu6_r50_ats")&&p.ends_with(".scheme.txt")));
+        assert!(names.lines().any(|p|p.contains("ut6_r50_ats")&&p.ends_with(".scheme.txt")));
+        assert_eq!(names.lines().count(),4);
+        // Keep the generated catalog deliberately stale; force another examination
+        // of the same candidate and require no additional commit.
+        let q=queue_dir(&root);
+        fs::remove_dir_all(q.join("done")).unwrap();
+        enqueue(&root,&s,json!({"source_revision":"test-local-fixture","seed":2})).unwrap();
+        assert_eq!(flush_to(&root,Some(&url)).unwrap(),0);
+        assert_eq!(git(&bare,&["rev-parse","refs/heads/main"]).unwrap(),head);
+        assert_eq!(fs::read_dir(q.join("pending")).unwrap().count(),0);
     }
     #[test]fn exact_twins_and_durable_queue(){
         let root=std::env::temp_dir().join(format!("ats-catalog-test-{}",telemetry::id()));

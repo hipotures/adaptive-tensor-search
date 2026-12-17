@@ -17,5 +17,29 @@ jobs:
           ar rcs /tmp/ats-cuda-stub/libfmmgpu.a
           ar rcs /tmp/ats-cuda-stub/lib64/libcudart_static.a
           CUDA_HOME=/tmp/ats-cuda-stub FMM_PREBUILT_GPU_LIB=/tmp/ats-cuda-stub/libfmmgpu.a cargo check --locked -p ats --features gpu
+      - name: Checkout pinned RaD publication tools (read-only fixture)
+        uses: actions/checkout@v4
+        with:
+          repository: hipotures/rad
+          ref: 03580670ba21e5e3cd1b28279eb470acdb46e569
+          path: .rad-test-fixture
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
+            /AGENTS.md
+            /tools/archive_workspace.py
+            /tools/text_evidence.py
+            /matrix-multiplication-flip-graph/.gitignore
+            /matrix-multiplication-flip-graph/catalog/verify.py
+            /matrix-multiplication-flip-graph/code/build_scorecard.py
+      - name: Test catalog publication against a disposable local Git remote
+        env:
+          ATS_RAD_TEST_FIXTURE: ${{ github.workspace }}/.rad-test-fixture
+          GIT_AUTHOR_NAME: ATS CI
+          GIT_AUTHOR_EMAIL: ats-ci@example.invalid
+          GIT_COMMITTER_NAME: ATS CI
+          GIT_COMMITTER_EMAIL: ats-ci@example.invalid
+        run: cargo test --locked -p ats --no-default-features catalog::tests::local_git_publication_end_to_end -- --nocapture
       - name: Validate benchmark and telemetry contracts
         run: cargo run --locked -p ats --no-default-features -- doctor
