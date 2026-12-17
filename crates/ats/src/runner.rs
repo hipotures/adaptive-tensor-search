@@ -561,7 +561,6 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
                 let seed=config.seed.wrapping_add(ds.groups.len() as u64);
                 let mut arms=core::portfolio();arms.shuffle(&mut StdRng::seed_from_u64(seed^0x504149524544));
                 let mut group=paired::Group{format:fmt.to_string(),index,seed,input:input.to_text("ats","paired input"),input_hash:paired::hash(&input),rollouts:vec![]};
-                let mut winner=input.clone();
                 for arm in arms{
                     let t=Instant::now();let mut pop=Pop::new(&input,arm,config.walkers,seed)?;
                     let mut kernel=0.0;let mut count=Count::default();let mut snapshots=vec![];
@@ -584,7 +583,6 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
                                 rank:pop.best.rank(),scheme:pop.best.to_text("ats","paired verified horizon")});
                         }
                     }
-                    if pop.best.rank()<winner.rank(){winner=pop.best.clone();}
                     positive+=snapshots.iter().filter(|r|r.rank<input.rank()).count();
                     ds.kernel_s+=kernel;rollouts+=1;group.rollouts.push(paired::Rollout{arm,snapshots});
                     let wall=start.elapsed().as_secs_f64();
@@ -594,7 +592,8 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
                     }
                 }
                 // Resolve equal-rank winners by actual rollout order, matching the loader.
-                if let Some(best)=group.rollouts.iter().filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank){winner=paired::checked(&best.scheme,fmt)?;}
+                let best=group.rollouts.iter().filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank).context("empty paired group")?;
+                let winner=paired::checked(&best.scheme,fmt)?;
                 println!("[paired] {} group {} rank {} -> {}",fmt,index,input.rank(),winner.rank());
                 input=winner;ds.groups.push(group);ds.wall_s=start.elapsed().as_secs_f64();
                 core::atomic_write(&partial,&serde_json::to_vec(&ds)?)?;

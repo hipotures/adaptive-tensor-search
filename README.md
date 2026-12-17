@@ -109,6 +109,14 @@ Generate a reusable local dataset without imported rank witnesses:
 target/release/ats collect-paired --formats kk5,sw4,ul5,ug5 --groups-per-format 6 --quantum 0.5 --walkers 4096 --seed 1000 --device 0 --out work/paired/transfer-v1.json
 ```
 
+Before allocating target-search GPU time, check whether cross-family validation accepts the model (CPU only):
+
+```bash
+target/release/ats evaluate-paired --data work/paired/transfer-v1.json --target-format ww5
+```
+
+Check `model_active` and the per-family model/fixed/random scores. A rejected model would use random fallback; do not interpret such a run as learned selection.
+
 Each group runs all eight original arms in randomized order with the same verified starting scheme and RNG seed. One independent rollout per arm yields nested exact snapshots after 1, 2, 4 and 8 quanta. These are correlated horizons, not independent trials. Every third group restarts from the naive tensor; the others derive the next input from the preceding group's best verified result. Actual wall/kernel costs, exact input and output witnesses and configuration are retained. Completed groups are written to a partial file; the final dataset is marked complete only after all groups finish. No catalog publication occurs during collection. A compact Machina Visualis progress dashboard uses the existing spool.
 
 ```bash

@@ -120,6 +120,14 @@ enum Cmd{
     List,
     /// Collect matched, independently verified fresh-start arm-duration episodes.
     CollectPaired{#[command(flatten)]config:paired::Collection},
+    /// Verify a dataset and evaluate the frozen transfer model on CPU before using GPU time.
+    EvaluatePaired{
+        #[arg(long)]data:PathBuf,
+        #[arg(long)]target_format:String,
+        #[arg(long,default_value_t=0.5)]quantum:f64,
+        #[arg(long,default_value_t=4096)]walkers:u32,
+        #[arg(long,default_value_t=2000)]launch_steps:u64,
+    },
     Benchmark{
         #[arg(long,default_value="smoke")]
         suite:String,
@@ -165,6 +173,15 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
+        Cmd::EvaluatePaired{data,target_format,quantum,walkers,launch_steps}=>{
+            let fmt=fmm::scheme::Format::parse(&target_format).map_err(anyhow::Error::msg)?;
+            if std::fs::metadata(&data)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
+            let digest=core::digest(&std::fs::read(&data)?);
+            let mut model=paired::Controller::new(paired::Mode::Learned,0);
+            model.load(&data,&digest,&fmt.to_string(),quantum,walkers,launch_steps)?;
+            println!("{}",serde_json::to_string_pretty(&model.diagnostics())?);
+            Ok(())
+        }
         Cmd::CollectPaired{config}=>{
             let formats=config.validate()?;
             #[cfg(feature="gpu")]{runner::collect_paired(&cli.root,config,formats)}

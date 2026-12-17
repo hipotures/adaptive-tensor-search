@@ -41,6 +41,7 @@ impl Collection{
         let mut families=BTreeSet::new();let mut formats=vec![];
         for name in self.formats.split(','){
             let f=Format::parse(name).map_err(anyhow::Error::msg)?;
+            if !matches!(f,Format::Struct(..)|Format::UpperTri(_)){bail!("paired collection currently requires square structured tensors");}
             if !families.insert(family(&f.to_string())){bail!("one format per tensor family in collection");}
             formats.push(f);
         }
@@ -244,6 +245,34 @@ mod tests{
         let (model,v)=validate_fit(&rows);assert!(model.is_some());assert_eq!(v["accepted"],true);assert_eq!(v["folds"].as_array().unwrap().len(),3);
         for row in &mut rows{row.scores.fill(0.0);row.rates.fill(0.0);}
         assert!(validate_fit(&rows).0.is_none());
+    }
+    #[test]fn exact_dataset_lineage_and_target_exclusion(){
+        let path=std::env::temp_dir().join(format!("ats-paired-test-{}.json",crate::telemetry::id()));
+        let config=Collection{formats:"kk4,sw4,ul4,ug4".into(),groups_per_format:3,quantum:0.5,walkers:128,launch_steps:64,
+            seed:1000,device:0,no_telemetry:true,out:path.clone()};
+        let mut ds=Dataset{schema:1,complete:true,source_revision:"test".into(),created_utc:"test".into(),config:config.clone(),groups:vec![],wall_s:400.0,kernel_s:0.0};
+        for f in config.validate().unwrap(){
+            let input=Scheme::naive_in(f,Ring::ZT);
+            for index in 0..3{
+                let seed=config.seed+ds.groups.len() as u64;
+                let rollouts=core::portfolio().into_iter().map(|arm|Rollout{arm,snapshots:QUANTA.iter().map(|&q|Snapshot{
+                    quanta:q,wall_s:q as f64*0.5,kernel_s:q as f64*0.4,flips:q as u64,rank:input.rank(),scheme:input.to_text("ats","test no gain")
+                }).collect()}).collect::<Vec<_>>();
+                ds.kernel_s+=rollouts.iter().map(|r|r.snapshots.last().unwrap().kernel_s).sum::<f64>();
+                ds.groups.push(Group{format:f.to_string(),index,seed,input:input.to_text("ats","test"),input_hash:hash(&input),rollouts});
+            }
+        }
+        let bytes=serde_json::to_vec(&ds).unwrap();core::atomic_write(&path,&bytes).unwrap();
+        let mut c=Controller::new(Mode::Learned,0);
+        c.load(&path,&core::digest(&bytes),"gt7",0.5,128,64).unwrap();
+        assert_eq!(c.diagnostics()["validation"]["excluded_target_groups"],3);
+        assert_eq!(c.diagnostics()["validation"]["groups"],9);
+        assert_eq!(c.diagnostics()["model_active"],false);
+        assert!(c.load(&path,"wrong","ww5",0.5,128,64).is_err());
+        ds.groups[0].rollouts[0].snapshots[0].rank+=1;
+        let bytes=serde_json::to_vec(&ds).unwrap();core::atomic_write(&path,&bytes).unwrap();
+        assert!(c.load(&path,&core::digest(&bytes),"ww5",0.5,128,64).is_err());
+        std::fs::remove_file(path).unwrap();
     }
     #[test]fn random_joint_obeys_budget(){
         let s=Scheme::naive_in(Format::parse("sw4").unwrap(),Ring::ZT);
