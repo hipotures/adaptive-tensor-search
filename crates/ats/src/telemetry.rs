@@ -82,13 +82,18 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
 impl Publisher{
     pub fn open(root:&Path,title:&str,methods:&[Method])->Result<Self>{
+        Self::open_id(root,title,methods,format!("ats-{}",id()))
+    }
+    pub fn open_id(root:&Path,title:&str,methods:&[Method],experiment_id:String)->Result<Self>{
         if !root.is_absolute()||!root.is_dir(){bail!("MV_SPOOL must be an existing absolute directory");}
-        let experiment_id=format!("ats-{}",id());
+        if !mv_protocol::valid_id(&experiment_id){bail!("invalid experiment ID");}
         let d=definition(&experiment_id,title,methods);
         mv_protocol::validate_definition(&d)?;
         let dir=root.join(&experiment_id);
-        fs::create_dir(&dir)?;fs::create_dir(dir.join("definitions"))?;fs::create_dir(dir.join("pending"))?;
-        immutable(&dir.join("definitions/00000001.json"),&d)?;
+        fs::create_dir_all(dir.join("definitions"))?;fs::create_dir_all(dir.join("pending"))?;
+        let path=dir.join("definitions/00000001.json");
+        if path.exists(){let old:Value=serde_json::from_slice(&fs::read(&path)?)?;if old!=d{bail!("immutable definition differs on resume");}}
+        else{immutable(&path,&d)?;}
         let (tx,rx)=mpsc::sync_channel::<Value>(4);
         let eid=experiment_id.clone();
         let worker=thread::Builder::new().name("ats-mv-spool".into()).spawn(move||{

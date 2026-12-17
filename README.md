@@ -34,10 +34,10 @@ cargo run --locked -p ats --no-default-features -- doctor
 | G0 | static-advanced | continuous flags 1597 |
 | G0 | restart | same basic flags, restart from incumbent each quantum |
 | G0 | random | uniform random legal arms |
-| G1 | frontier-ml | discounted Thompson sampling, gated ridge/GBDT and logistic fixed-horizon classification |
+| G1 | frontier-ml | discounted Thompson sampling, gated ridge/GBDT and censor-aware multi-horizon logistic classification |
 | G2 | contextual | disjoint LinUCB with tensor and search features |
 | G3 | neural | small CPU-trained MLP, gated chronological validation |
-| G4 | evolution | bounded legal flag and parameter mutation, learned surrogate when validated |
+| G4 | evolution | bounded legal flag/parameter mutation and recombination, learned surrogate when validated |
 | G5 | population | four independent persistent CUDA contexts, adaptive time allocation, bounded elite re-seeding |
 
 The first implementation restricts benchmark/search to ZT (ternary coefficients, exact integer tensor identity). The vendored FMM executable retains F2/F3/F5 and lifting support; the ATS policy runner does not yet orchestrate cross-ring lifting. G5 allocates GPU time among persistent groups; it is not a per-warp dynamic kernel or simultaneous multi-kernel scheduling. Contexts are retained while inactive, and re-seeding loses the selected group's device state. G1 is an adaptation of the useful primitives, not a byte-for-byte port of the SAT controller.
@@ -58,7 +58,7 @@ target/release/ats search --format kk6 --start benchmarks/seeds/kk6_r86_zt.schem
 
 The per-trial wall budget is independent of the number of cases or policies. Inspect the selected suite before starting a large campaign. A 300-second nine-policy single-case test consumes about 45 minutes, not five minutes. All policies are run sequentially on one selected GPU, in a reproducibly shuffled order per repeat. Do not compare measured rank trajectories of different devices as if hardware were identical.
 
-The known target is used as a metric, not as a stopping witness. The algorithm never reads target solutions. Each trial has independent learning state. Warm-start history is explicit, limited to completed training trials of the same policy and excludes the evaluation tensor family. Training cost is reported separately. Models may remain inactive when there are too few labels or the validation gates fail.
+The known target is used as a metric, not as a stopping witness. The algorithm never reads target solutions. Each trial has independent learning state. Warm-start history is explicit, limited to completed training trials of the same policy and excludes the evaluation tensor family. Warm-start fitting is charged to the trial wall budget; the original training campaign cost is separately reported in provenance. Models may remain inactive when there are too few labels or the validation gates fail.
 
 ## Results and resume
 
@@ -72,7 +72,7 @@ Remove STOP before using:
 ```bash
 target/release/ats resume --run work/runs/ATS_RUN_ID
 ```
-Resume verifies completed trial artifacts and skips them; interrupted trials are restarted from the original seed in a new attempt directory. This is trial-boundary recovery, not an exact device-state continuation. Do not modify the source revision between launch and resume.
+Resume preserves the Machina Visualis experiment identity for each case/repeat and verifies completed trial artifacts and skips them; interrupted trials are restarted from the original seed in a new attempt directory. This is trial-boundary recovery, not an exact device-state continuation. Do not modify the source revision between launch and resume.
 
 ## Monitoring
 

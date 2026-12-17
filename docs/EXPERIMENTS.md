@@ -12,7 +12,7 @@ Primary endpoints: verified characteristic-zero rank at a fixed budget, fraction
 
 ## Adaptation
 
-All policies share FMM and a restricted legal ZT arm catalog. Rank improvement over an epoch is the initial bounded reward. This is a deliberately simple surrogate and must be audited for repeated local descent and migration bias. Model inputs are computed before each epoch. Warm-start data is method-specific and excludes the held-out family; comparison of cold and warm starts is reported separately. G1 and G3 use chronological holdout gates, not a claim of unbiased counterfactual prediction. The contextual bandit uses per-arm ridge covariance updates. G4 mutates legal flags/parameters and limits the catalog; G5 uses persistent separate GPU contexts and allocates sequential kernel time, not yet per-warp flag mutation.
+All policies share FMM and a restricted legal ZT arm catalog. Rank improvement over an epoch is the initial bounded reward. This is a deliberately simple surrogate and must be audited for repeated local descent and migration bias. Model inputs are computed before each epoch. Warm-start data is method-specific and excludes the held-out family; comparison of cold and warm starts is reported separately. G1 evaluates censor-aware probability models at multiple time horizons with monotone projection, while G3 uses a single requested horizon. Both use chronological holdout gates, not a claim of unbiased counterfactual prediction. The contextual bandit uses per-arm ridge covariance updates. G4 mutates legal flags/parameters and limits the catalog; G5 uses persistent separate GPU contexts and allocates sequential kernel time, not yet per-warp flag mutation.
 
 ## Acceptance
 

@@ -20,6 +20,7 @@ pub struct Observation {
     pub elapsed: f64,
     pub horizon: f64,
     pub terminal: bool,
+    pub first_gain_s: Option<f64>,
 }
 impl Observation {
     pub fn reward(&self)->f64{
@@ -27,11 +28,12 @@ impl Observation {
         // Fixed-horizon rank gain, clipped to avoid one large early descent dominating.
         gain.min(4.0)/4.0 * (self.horizon/self.elapsed.max(self.horizon)).min(1.0)
     }
-    pub fn label(&self)->Option<f64>{
-        if self.after<self.before {Some(1.0)}
-        else if self.elapsed>=self.horizon {Some(0.0)}
+    pub fn label_at(&self,h:f64)->Option<f64>{
+        if self.first_gain_s.is_some_and(|t|t<=h){Some(1.0)}
+        else if self.elapsed>=h{Some(0.0)}
         else{None}
     }
+    pub fn label(&self)->Option<f64>{self.label_at(self.horizon)}
 }
 #[derive(Clone,Default)]
 struct Stats { n:f64, sum:f64, sq:f64, seen:usize }
@@ -95,86 +97,102 @@ fn diverse(y:&[f64],n:usize)->bool{let k=y.iter().filter(|&&v|v>0.5).count(); k>
 
 #[derive(Default)]
 struct Models{
-    ridge:Option<RidgeRegressor>, tree:Option<FastGbdt>, logistic:Option<LogisticL2Classifier>, neural:Option<Mlp>,
+    ridge:Option<RidgeRegressor>, tree:Option<FastGbdt>, horizons:Vec<(f64,LogisticL2Classifier,f64,f64,f64)>, neural:Option<Mlp>,
     auc:Option<f64>, brier:Option<f64>, baseline_brier:Option<f64>,
 }
 impl Models{
-    fn fit(rows:&[Observation],method:Method,seed:u64)->Self{
+    fn fit(rows:&[Observation],method:Method,seed:u64,horizon:f64)->Self{
         let mut m=Self::default();
         if rows.len()<48{return m;}
         let rows=&rows[rows.len().saturating_sub(512)..];
         let split=rows.len()*4/5;
         let x:Vec<Vec<f64>>=rows.iter().map(|o|features(&o.context,o.arm)).collect();
-        let a:Vec<&[f64]>=x[..split].iter().map(Vec::as_slice).collect();
-        let b:Vec<&[f64]>=x[split..].iter().map(Vec::as_slice).collect();
-        let yr:Vec<f64>=rows.iter().map(Observation::reward).collect();
-        let mean=yr[..split].iter().sum::<f64>()/split as f64;
-        let baseline=ats_ml::mae_score(&yr[split..],&vec![mean;b.len()]);
-        if method==Method::FrontierMl || method==Method::Evolution{
-            let ridge=RidgeRegressor::fit(&a,&yr[..split],10.0);
-            if ats_ml::mae_score(&yr[split..],&ridge.predict_batch(&b))<baseline{m.ridge=Some(ridge);}
-            let params=GbdtParams{n_estimators:32,min_samples_leaf:8,..Default::default()};
-            let tree=FastGbdt::fit(&a,&yr[..split],params);
-            if ats_ml::mae_score(&yr[split..],&tree.predict_batch(&b))<baseline{m.tree=Some(tree);}
-        }
-        let mut tx=Vec::new();let mut ty=Vec::new();let mut vx=Vec::new();let mut vy=Vec::new();
+        let mut a=Vec::new();let mut b=Vec::new();let mut ya=Vec::new();let mut yb=Vec::new();
         for (i,o) in rows.iter().enumerate(){
-            if let Some(y)=o.label(){if i<split{tx.push(x[i].as_slice());ty.push(y);}else{vx.push(x[i].as_slice());vy.push(y);}}
+            // Rank gain is a fixed-quantum surrogate, not a label for incomplete no-gain epochs.
+            if (o.horizon-horizon).abs()>1e-9||o.label().is_none(){continue;}
+            if i<split{a.push(x[i].as_slice());ya.push(o.reward());}else{b.push(x[i].as_slice());yb.push(o.reward());}
         }
-        if !diverse(&ty,8)||!diverse(&vy,3){return m;}
-        let prior=ty.iter().sum::<f64>()/ty.len() as f64;
-        let base=brier(&vy,&vec![prior;vy.len()]);
-        let p;
-        if method==Method::Neural{
-            let mut net=Mlp::new(seed);
-            let mut rng=StdRng::seed_from_u64(seed^0x7265736561726368);
-            for _ in 0..20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
-            p=vx.iter().map(|x|net.predict(x)).collect::<Vec<_>>();
-            if roc_auc_score(&vy,&p)>=0.65 && brier(&vy,&p)<base{m.neural=Some(net);}
-        }else{
-            let model=LogisticL2Classifier::fit(&tx,&ty,10.0);
-            p=model.predict_proba_batch(&vx);
-            if roc_auc_score(&vy,&p)>=0.65 && brier(&vy,&p)<base{m.logistic=Some(model);}
+        if a.len()>=32&&b.len()>=8&&matches!(method,Method::FrontierMl|Method::Evolution){
+            let mean=ya.iter().sum::<f64>()/ya.len() as f64;
+            let baseline=ats_ml::mae_score(&yb,&vec![mean;b.len()]);
+            let ridge=RidgeRegressor::fit(&a,&ya,10.0);
+            if ats_ml::mae_score(&yb,&ridge.predict_batch(&b))<baseline{m.ridge=Some(ridge);}
+            let params=GbdtParams{n_estimators:32,min_samples_leaf:8,..Default::default()};
+            let tree=FastGbdt::fit(&a,&ya,params);
+            if ats_ml::mae_score(&yb,&tree.predict_batch(&b))<baseline{m.tree=Some(tree);}
         }
-        m.auc=Some(roc_auc_score(&vy,&p));m.brier=Some(brier(&vy,&p));m.baseline_brier=Some(base);
+        let mut hs=if method==Method::Neural{vec![horizon]}else{vec![1.0,2.0,3.0,5.0,10.0,30.0,horizon]};
+        hs.sort_by(f64::total_cmp);hs.dedup();
+        for h in hs{
+            let mut tx=Vec::new();let mut ty=Vec::new();let mut vx=Vec::new();let mut vy=Vec::new();
+            for (i,o) in rows.iter().enumerate(){
+                if let Some(y)=o.label_at(h){if i<split{tx.push(x[i].as_slice());ty.push(y);}else{vx.push(x[i].as_slice());vy.push(y);}}
+            }
+            if !diverse(&ty,8)||!diverse(&vy,3){continue;}
+            let prior=ty.iter().sum::<f64>()/ty.len() as f64;
+            let base=brier(&vy,&vec![prior;vy.len()]);
+            let (auc,br);
+            if method==Method::Neural{
+                let mut net=Mlp::new(seed);
+                let mut rng=StdRng::seed_from_u64(seed^0x7265736561726368);
+                for _ in 0..20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
+                let p=vx.iter().map(|x|net.predict(x)).collect::<Vec<_>>();
+                auc=roc_auc_score(&vy,&p);br=brier(&vy,&p);
+                if auc>=0.65 && br<base{m.neural=Some(net);}
+            }else{
+                let model=LogisticL2Classifier::fit(&tx,&ty,10.0);
+                let mut p=model.predict_proba_batch(&vx);
+                // Evaluate the same monotone projection as inference.
+                for (_,shorter,_,_,_) in &m.horizons{
+                    for (p,x) in p.iter_mut().zip(&vx){*p=p.max(shorter.predict_proba_one(x));}
+                }
+                auc=roc_auc_score(&vy,&p);br=brier(&vy,&p);
+                if auc>=0.65&&br<base{m.horizons.push((h,model,auc,br,base));}
+            }
+            if (h-horizon).abs()<1e-9{m.auc=Some(auc);m.brier=Some(br);m.baseline_brier=Some(base);}
+        }
         m
     }
-    fn value(&self,x:&[f64])->Option<f64>{
+    fn value(&self,x:&[f64],horizon:f64)->Option<f64>{
         let mut p=Vec::new();
         if let Some(m)=&self.ridge{p.push(m.predict_one(x).clamp(0.0,1.0));}
         if let Some(m)=&self.tree{p.push(m.predict_one(x).clamp(0.0,1.0));}
-        if let Some(m)=&self.logistic{p.push(m.predict_proba_one(x)*0.25);}
+        if self.horizons.iter().any(|(h,_,_,_,_)|(*h-horizon).abs()<1e-9){
+            let prob=self.horizons.iter().filter(|(h,_,_,_,_)|*h<=horizon).map(|(_,m,_,_,_)|m.predict_proba_one(x)).fold(0.0_f64,f64::max);
+            p.push(prob*0.25);
+        }
         if let Some(m)=&self.neural{p.push(m.predict(x)*0.25);}
         (!p.is_empty()).then(||p.iter().sum::<f64>()/p.len() as f64)
     }
 }
 pub struct Policy{
     pub method:Method,pub arms:Vec<Arm>,pub history:Vec<Observation>,
-    stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, pub fits:usize,pub train_ms:f64,
+    stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, horizon:f64, pub fits:usize,pub train_ms:f64,
 }
 impl Policy{
-    pub fn new(method:Method,seed:u64,static_flags:Option<u32>)->Self{
+    pub fn new(method:Method,seed:u64,static_flags:Option<u32>,horizon:f64)->Self{
         let mut arms=portfolio();
         if method==Method::StaticAdvanced {arms.swap(0,1);}
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
         if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
         let n=arms.len();
-        Self{method,arms,history:Vec::new(),stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,fits:0,train_ms:0.0}
+        Self{method,arms,history:Vec::new(),stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
     }
     pub fn restore(&mut self,arms:Vec<Arm>,history:Vec<Observation>){
         self.arms=arms;self.stats=vec![Stats::default();self.arms.len()];self.lin=vec![Lin::default();self.arms.len()];
-        for o in &history{if let Some(i)=self.arms.iter().position(|a|*a==o.arm){self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());}}
+        for o in &history{if o.label().is_none()||(o.horizon-self.horizon).abs()>1e-9{continue;}if let Some(i)=self.arms.iter().position(|a|*a==o.arm){self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());}}
         self.history=history;self.refit();
     }
     fn refit(&mut self){
         if !matches!(self.method,Method::FrontierMl|Method::Neural|Method::Evolution){return;}
         let t=std::time::Instant::now();
-        self.models=Models::fit(&self.history,self.method,self.seed);
+        self.models=Models::fit(&self.history,self.method,self.seed,self.horizon);
         self.train_ms+=t.elapsed().as_secs_f64()*1000.0;self.fits+=1;
     }
     pub fn diagnostics(&self)->serde_json::Value{
         serde_json::json!({"fits":self.fits,"training_ms":self.train_ms,"auc":self.models.auc,"brier":self.models.brier,"baseline_brier":self.models.baseline_brier,
-            "ridge_active":self.models.ridge.is_some(),"gbdt_active":self.models.tree.is_some(),"logistic_active":self.models.logistic.is_some(),"neural_active":self.models.neural.is_some()})
+            "ridge_active":self.models.ridge.is_some(),"gbdt_active":self.models.tree.is_some(),"logistic_active":!self.models.horizons.is_empty(),"horizon_models":self.models.horizons.iter().map(|(h,_,a,b,p)|serde_json::json!({"seconds":h,"auc":a,"brier":b,"baseline_brier":p})).collect::<Vec<_>>(),"neural_active":self.models.neural.is_some()})
     }
     pub fn means(&self)->Vec<(usize,f64)>{self.stats.iter().map(|s|(s.seen,s.mean())).collect()}
     pub fn choose(&mut self,x:&[f64;CONTEXT],epoch:usize)->usize{
@@ -185,14 +203,22 @@ impl Policy{
         if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<32{
             let i=(0..self.stats.len()).max_by(|&a,&b|self.stats[a].mean().total_cmp(&self.stats[b].mean())).unwrap();
             let parent=self.arms[i];
+            let mut candidates=Vec::new();
             for _ in 0..24{
                 let mut a=parent;
-                match rng.gen_range(0..3){
+                match rng.gen_range(0..4){
                     0=>{let bits=[2,4,16,32,64,512,1024,2048,4096,8192,16384,32768,65536,131072];a.flags^=bits[rng.gen_range(0..bits.len())];}
                     1=>a.slack=rng.gen_range(2..=12),
-                    _=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0..5)],
+                    2=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0..5)],
+                    _=>{let other=self.arms[rng.gen_range(0..self.arms.len())];let mask=rng.gen::<u32>()&((1<<18)-1);a.flags=(parent.flags&mask)|(other.flags&!mask);}
                 }
-                if a.valid()&&!self.arms.contains(&a){self.arms.push(a);self.stats.push(Stats::default());self.lin.push(Lin::default());return self.arms.len()-1;}
+                if a.valid()&&!self.arms.contains(&a)&&!candidates.contains(&a){candidates.push(a);}
+            }
+            if !candidates.is_empty(){
+                let a=if rng.gen_bool(0.25){candidates[rng.gen_range(0..candidates.len())]}else{
+                    candidates.into_iter().max_by(|a,b|self.models.value(&features(x,*a),self.horizon).unwrap_or(0.0).total_cmp(&self.models.value(&features(x,*b),self.horizon).unwrap_or(0.0))).unwrap()
+                };
+                self.arms.push(a);self.stats.push(Stats::default());self.lin.push(Lin::default());return self.arms.len()-1;
             }
         }
         // Permanent random exploration prevents policy collapse.
@@ -201,13 +227,13 @@ impl Policy{
         for i in 0..self.arms.len(){
             let s=&self.stats[i];
             let mut score=if self.method==Method::Contextual {self.lin[i].score(x)}else{s.sample(&mut rng)};
-            if let Some(p)=self.models.value(&features(x,self.arms[i])){score=0.5*score+0.5*p;}
+            if let Some(p)=self.models.value(&features(x,self.arms[i]),self.horizon){score=0.5*score+0.5*p;}
             if score>best.1{best=(i,score);}
         }
         best.0
     }
     pub fn observe(&mut self,i:usize,o:Observation){
-        self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());self.history.push(o);
+        if o.label().is_some(){self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());}self.history.push(o);
         if self.history.len()%8==0 && self.history.len()>=48{self.refit();}
     }
 }
@@ -215,10 +241,10 @@ impl Policy{
 mod tests{
     use super::*;
     #[test]fn all_policies_choose_legal_arms(){
-        for m in Method::all(){let mut p=Policy::new(m,5,None);let x=[0.2;CONTEXT];
-            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false});}
+        for m in Method::all(){let mut p=Policy::new(m,5,None,5.0);let x=[0.2;CONTEXT];
+            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None}});}
         }
     }
-    #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false};assert_eq!(o.label(),None);o.after=9;assert_eq!(o.label(),Some(1.0));}
+    #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false,first_gain_s:None};assert_eq!(o.label(),None);o.after=9;o.first_gain_s=Some(0.5);assert_eq!(o.label(),Some(1.0));}
     #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0..100{l.update(&x,1.0);}assert!(l.score(&x)>before);}
 }

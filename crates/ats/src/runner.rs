@@ -66,7 +66,7 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method)->Result<(Vec<Observ
         let bytes=fs::read(&log_path)?;
         let mut count=0usize;
         for line in BufReader::new(bytes.as_slice()).lines(){let o:Observation=serde_json::from_str(&line?)?;
-            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.after>o.before{bail!("invalid training observation: {}",log_path.display());}
+            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.after>o.before||o.first_gain_s.is_some_and(|t|!t.is_finite()||t<0.0||t>o.elapsed)||((o.after<o.before)!=o.first_gain_s.is_some()){bail!("invalid training observation: {}",log_path.display());}
             observations.push(o);count+=1;
         }
         sources.push(json!({"case":r.case.id,"method":method.name(),"observations":count,"sha256":core::digest(&bytes),"training_wall_s":r.wall_s,"training_kernel_s":r.kernel_s}));
@@ -103,13 +103,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut obs_log=fs::File::create(dir.join("observations.jsonl"))?;
     let mut events=fs::File::create(dir.join("improvements.jsonl"))?;
     core::atomic_write(&dir.join("start.scheme.txt"),initial.to_text("start","benchmark input").as_bytes())?;
+    let t0=Instant::now();
     let (warm,sources)=warm_history(history,c,m)?;
     let warm_n=warm.len();
-    let mut policy=Policy::new(m,seed,b.static_flags);
+    let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
     if !warm.is_empty(){policy.restore(policy.arms.clone(),warm);}
     let mut best=initial.clone();
     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","initial verified").as_bytes())?;
-    let t0=Instant::now();
     let mut last_improvement=0.0f64;let mut last_publish=-30.0f64;let mut kernel=0.0f64;let mut verify=0.0f64;
     let mut counters=Count::default();let mut last_rate=0.0f64;let mut last_reset=0.0f64;
     let mut time_to_target=None;let mut launches=0u64;let mut migrations=0u64;let mut reinit=0u64;
@@ -132,7 +132,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             // Retain independent device states. Only re-seed the selected group on a bounded migration.
             let migrate=slot.as_ref().is_some_and(|p|epoch%4==0&&p.best.rank()>best.rank()+1);
             if slot.is_none()||migrate{if migrate{migrations+=1;}
-                *slot=Some(Pop::new(&best,arm,b.walkers/4,derived_seed)?);reinit+=1;}
+                *slot=Some(Pop::new(if migrate{&best}else{&initial},arm,b.walkers/4,derived_seed)?);reinit+=1;}
             slot.as_mut().unwrap()
         }else{
             if single.as_ref().is_none_or(|p|p.arm!=arm)||m==Method::Restart{
@@ -142,7 +142,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         };
         let before=pop.best.rank();
         let context=core::context(&pop.best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
-        let mut epoch_kernel=0.0;let mut epoch_count=Count::default();
+        let mut epoch_kernel=0.0;let mut epoch_count=Count::default();let mut first_gain_s=None;
         let mut steps=b.launch_steps;
         // Limit normal launch duration to about 200 ms; a single launch is the non-preemptible unit.
         while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<b.seconds{
@@ -157,6 +157,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 if s.rank()!=r.best_rank{bail!("GPU reported rank inconsistent with returned scheme");}
                 s.verify().map_err(anyhow::Error::msg).context("GPU candidate verification")?;verify+=v0.elapsed().as_secs_f64();
                 pop.best=s;
+                if first_gain_s.is_none(){first_gain_s=Some(epoch_start.elapsed().as_secs_f64());}
                 if pop.best.rank()<best.rank(){
                     best=pop.best.clone();last_improvement=t0.elapsed().as_secs_f64();
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
@@ -170,7 +171,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         if epoch_kernel>0.0{
             last_rate=epoch_count.reductions as f64/(epoch_count.flips.max(1) as f64)*1000.0;
             last_reset=epoch_count.resets as f64/(epoch_count.plus.max(1) as f64);
-            let o=Observation{arm,context,before,after:pop.best.rank(),elapsed,horizon:b.quantum,terminal:false};
+            let o=Observation{arm,context,before,after:pop.best.rank(),elapsed,horizon:b.quantum,terminal:false,first_gain_s};
             log(&mut obs_log,&o)?;policy.observe(selected,o);
             log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
                 "global_best":best.rank(),"local_best":pop.best.rank(),"flips":epoch_count.flips,"misses":epoch_count.misses,
@@ -214,12 +215,18 @@ pub fn doctor(device:u32)->Result<()>{
     }
     Ok(())
 }
-pub fn start(root:&Path,cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,budget:Budget)->Result<()>{
+pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,budget:Budget)->Result<()>{
     use_device(budget.device);
     let root=fs::canonicalize(root)?;
     let history=history.map(fs::canonicalize).transpose()?;
     let run=root.join("work/runs").join(format!("ats-{}",telemetry::id()));
     fs::create_dir_all(&run)?;
+    for c in &mut cases{
+        let s=c.load(&root)?;
+        let path=run.join("inputs").join(format!("{}.scheme.txt",c.id));
+        core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
+        c.seed=Some(path);
+    }
     let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root)};
     pretty(&run.join("run.json"),&manifest)?;
     println!("Campaign directory: {}",run.display());
@@ -245,7 +252,14 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
             let repeat_dir=run.join(&c.id).join(format!("r{repeat:03}"));fs::create_dir_all(&repeat_dir)?;
             let mut order=manifest.methods.clone();
             order.shuffle(&mut StdRng::seed_from_u64(manifest.budget.seed.wrapping_add(repeat as u64)));
-            let publisher=spool.as_ref().and_then(|s|match Publisher::open(s,&format!("ATS {} repeat {}",c.id,repeat),&manifest.methods){Ok(p)=>{let _=pretty(&repeat_dir.join(format!("mv-{}.json",p.experiment_id)),&json!({"experiment_id":p.experiment_id}));Some(p)},Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}});
+            let publisher=spool.as_ref().and_then(|s|{
+                let result=(||->Result<Publisher>{
+                    let identity=repeat_dir.join("mv-id.json");
+                    let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
+                    Publisher::open_id(s,&format!("ATS {} repeat {}",c.id,repeat),&manifest.methods,eid)
+                })();
+                match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
+            });
             let mut done=Vec::<Outcome>::new();
             for method in order{
                 let dir=repeat_dir.join(method.name());
