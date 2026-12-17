@@ -76,7 +76,7 @@ fn sigmoid(z:f64)->f64{1.0/(1.0+(-z.clamp(-20.0,20.0)).exp())}
 impl Mlp{
     fn new(seed:u64)->Self{
         let mut rng=StdRng::seed_from_u64(seed);
-        Self{w:(0.0.16).map(|_|(0..FEATURES).map(|_|rng.gen_range(-0.15.. 0.15)).collect()).collect(),b:vec![0.0;16],out:(0.0.16).map(|_|rng.gen_range(-0.15.. 0.15)).collect(),bias:0.0}
+        Self{w:(0..16).map(|_|(0..FEATURES).map(|_|rng.gen_range(-0.15.. 0.15)).collect()).collect(),b:vec![0.0;16],out:(0..16).map(|_|rng.gen_range(-0.15.. 0.15)).collect(),bias:0.0}
     }
     fn hidden(&self,x:&[f64])->Vec<f64>{self.w.iter().zip(&self.b).map(|(w,b)|(dot(w,x)+b).tanh()).collect()}
     fn predict(&self,x:&[f64])->f64{sigmoid(dot(&self.hidden(x),&self.out)+self.bias)}
@@ -128,7 +128,7 @@ impl Models{
         if method==Method::Neural{
             let mut net=Mlp::new(seed);
             let mut rng=StdRng::seed_from_u64(seed^0x7265736561726368);
-            for _ in 0.0.20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
+            for _ in 0..20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
             p=vx.iter().map(|x|net.predict(x)).collect::<Vec<_>>();
             if roc_auc_score(&vy,&p)>=0.65 && brier(&vy,&p)<base{m.neural=Some(net);}
         }else{
@@ -184,12 +184,12 @@ impl Policy{
         if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<32{
             let i=(0..self.stats.len()).max_by(|&a,&b|self.stats[a].mean().total_cmp(&self.stats[b].mean())).unwrap();
             let parent=self.arms[i];
-            for _ in 0.0.24{
+            for _ in 0..24{
                 let mut a=parent;
-                match rng.gen_range(0.0.3){
+                match rng.gen_range(0..3){
                     0=>{let bits=[2,4,16,32,64,512,1024,2048,4096,8192,16384,32768,65536,131072];a.flags^=bits[rng.gen_range(0..bits.len())];}
                     1=>a.slack=rng.gen_range(2..=12),
-                    _=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0.0.5)],
+                    _=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0..5)],
                 }
                 if a.valid()&&!self.arms.contains(&a){self.arms.push(a);self.stats.push(Stats::default());self.lin.push(Lin::default());return self.arms.len()-1;}
             }
@@ -215,9 +215,9 @@ mod tests{
     use super::*;
     #[test]fn all_policies_choose_legal_arms(){
         for m in Method::all(){let mut p=Policy::new(m,5,None);let x=[0.2;CONTEXT];
-            for e in 0.0.100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false});}
+            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false});}
         }
     }
     #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false};assert_eq!(o.label(),None);o.after=9;assert_eq!(o.label(),Some(1.0));}
-    #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0.0.100{l.update(&x,1.0);}assert!(l.score(&x)>before);}
+    #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0..100{l.update(&x,1.0);}assert!(l.score(&x)>before);}
 }
