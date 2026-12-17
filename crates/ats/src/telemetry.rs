@@ -50,13 +50,13 @@ fn chart(id:&str,title:&str,sets:&[String],x:&str,y:&str,axis:&str,step:bool,met
 }
 pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     let sets:Vec<String>=methods.iter().map(|m|format!("progress-{}",m.name())).collect();
-    let mut datasets:Vec<Value>=sets.iter().map(|s|json!({"id":s,"mode":"append","dimensions":[
+    let mut datasets:Vec<Value>=sets.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[
         {"id":"time","type":"time","domain":"temporal"},number("elapsed_s","s",false),number("kernel_s","s",false),
         {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1},
         number("flips_per_s","flips/s",true),dim("flips_exact","string"),
         number("plateau_s","s",false),number("training_ms","ms",false),number("auc","",true),number("brier","",true)
     ]})).collect();
-    datasets.push(json!({"id":"arms","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),dim("selected","boolean")]}));
+    datasets.push(json!({"id":"arms","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),number("kernel_s","s",false),dim("selected","boolean")]}));
     datasets.push(json!({"id":"summary","mode":"snapshot","dimensions":[dim("policy","string"),dim("start_rank","integer"),dim("best_rank","integer"),dim("target","integer"),dim("hit","boolean"),number("wall_s","s",false),number("kernel_s","s",false),number("time_to_target_s","s",true)]}));
     datasets.push(json!({"id":"distribution","mode":"snapshot","dimensions":[dim("rank","integer"),dim("count","integer")]}));
     let widgets=vec![
@@ -68,15 +68,16 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         chart("brier","Chronological validation Brier score",&sets,"elapsed_s","brier","Wall time (s)",false,methods),
         chart("training","Cumulative training time",&sets,"elapsed_s","training_ms","Wall time (s)",false,methods),
         json!({"id":"arms","title":"Current policy allocation and reward","kind":"table","datasets":["arms"]}),
+        json!({"id":"allocation","title":"Cumulative kernel seconds by arm (current policy)","kind":"chart","datasets":["arms"],"option":{"xAxis":{"type":"category","name":"Arm"},"yAxis":{"type":"value","name":"Kernel seconds"},"series":[{"type":"bar","datasetIndex":0,"encode":{"x":"arm","y":"kernel_s"}}]}}),
         json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
         json!({"id":"distribution","title":"Latest sampled population best-rank distribution","kind":"chart","datasets":["distribution"],"option":{"xAxis":{"type":"category","name":"Rank"},"yAxis":{"type":"value","minInterval":1,"name":"Walkers"},"series":[{"type":"bar","datasetIndex":0,"encode":{"x":"rank","y":"count"}}]}})
     ];
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
-        "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings.",
+        "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
         {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":1,"widgets":["rank-wall","rank-kernel"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
         {"title":"Search dynamics","panels":[{"title":"Progress","columns":2,"widgets":["throughput","plateau"]},{"title":"Population","columns":1,"widgets":["distribution"]}]},
-        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":1,"widgets":["arms"]},{"title":"Model quality","columns":2,"widgets":["auc","brier"]},{"title":"Learning overhead","columns":1,"widgets":["training"]}]}
+        {"title":"Adaptive controller","panels":[{"title":"Policy choices","columns":1,"widgets":["allocation","arms"]},{"title":"Model quality","columns":2,"widgets":["auc","brier"]},{"title":"Learning overhead","columns":1,"widgets":["training"]}]}
         ]})
 }
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}

@@ -74,11 +74,23 @@ target/release/ats resume --run work/runs/ATS_RUN_ID
 ```
 Resume preserves the Machina Visualis experiment identity for each case/repeat and verifies completed trial artifacts and skips them; interrupted trials are restarted from the original seed in a new attempt directory. This is trial-boundary recovery, not an exact device-state continuation. Do not modify the source revision between launch and resume.
 
+To prepare a compact, path-redacted scientific export for Git (no automatic push):
+
+```bash
+target/release/ats export --run work/runs/ATS_RUN_ID --out runs/ATS_RUN_ID
+# Optionally add --include-observations for compact training data.
+git add runs/ATS_RUN_ID
+git commit -m "Record ATS benchmark results"
+git push origin main
+```
+
+The exporter independently verifies every input and final witness; it refuses to overwrite a destination or export files over 1 MiB.
+
 ## Monitoring
 
 Machina Visualis protocol v1 is vendored with the Rust validator. If MV_SPOOL is present (or source.env contains the configured spool root), ATS emits definitions and immutable measurements without contacting the source or central server. Source-supplied host resources remain separate. Use --no-telemetry for controlled overhead measurement. No new daemon or dashboard backend is required.
 
-The dashboard is per benchmark case and repeat. It compares verified rank against wall/kernel time, flip throughput, plateau duration, validation metrics, sampled rank distributions and policy allocations. Initial, periodic and terminal samples are emitted; local evidence does not depend on telemetry delivery.
+The dashboard is per benchmark case and repeat. It compares verified rank against wall/kernel time, flip throughput, plateau duration, validation metrics, sampled rank distributions and policy allocations. The rank trajectories are bounded snapshots of the latest attempt, so a restarted trial replaces its interrupted trajectory rather than mixing two trials. Kernel seconds per arm are measured, not inferred from sample counts. Initial, periodic and terminal samples are emitted; local evidence does not depend on telemetry delivery.
 
 ## Status
 

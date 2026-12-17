@@ -1,6 +1,7 @@
 mod core;
 mod policy;
 mod telemetry;
+mod export;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -79,6 +80,8 @@ enum Cmd{
         budget:Budget,
     },
     Resume{#[arg(long)]run:PathBuf},
+    /// Export compact, independently verified and path-redacted evidence for Git.
+    Export{#[arg(long)]run:PathBuf,#[arg(long)]out:PathBuf,#[arg(long)]include_observations:bool},
 }
 fn methods(s:&str)->Result<Vec<Method>>{
     use clap::ValueEnum;
@@ -122,6 +125,7 @@ fn main()->Result<()>{
             #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget)}
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
         }
+        Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::Resume{run}=>{
             #[cfg(feature="gpu")]{runner::resume(&cli.root,&run)}
             #[cfg(not(feature="gpu"))]{let _=run;bail!("resume requires a GPU-enabled build")}

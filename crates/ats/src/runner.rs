@@ -81,11 +81,15 @@ fn data_row(m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64
         "plateau_s":plateau,"training_ms":p.train_ms,"auc":d["auc"],"brier":d["brier"]}]))
 }
 fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,
-    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>){
+    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,arm_kernel:&[f64]){
     let Some(publi)=publisher else{return};
-    let mut d=Map::new();let (k,v)=data_row(m,elapsed,kernel,best,counts,plateau,policy);d.insert(k,v);
+    let mut d=Map::new();let (k,v)=data_row(m,elapsed,kernel,best,counts,plateau,policy);
+    progress.push(v.as_array().unwrap()[0].clone());
+    // Bound a snapshot even in very long campaigns. Preserve first and latest samples.
+    if progress.len()>1000{let n=progress.len();*progress=progress.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
+    d.insert(k,json!(progress));
     let means=policy.means();
-    d.insert("arms".into(),json!(policy.arms.iter().enumerate().map(|(i,a)|json!({"policy":m.name(),"arm":a.label(),"samples":means[i].0,"discounted_reward":means[i].1,"selected":i==selected})).collect::<Vec<_>>()));
+    d.insert("arms".into(),json!(policy.arms.iter().enumerate().map(|(i,a)|json!({"policy":m.name(),"arm":a.label(),"samples":means[i].0,"discounted_reward":means[i].1,"kernel_s":arm_kernel.get(i).copied().unwrap_or(0.0),"selected":i==selected})).collect::<Vec<_>>()));
     let mut hist=BTreeMap::new();for &r in ranks{*hist.entry(r).or_insert(0usize)+=1;}
     d.insert("distribution".into(),json!(hist.into_iter().map(|(r,n)|json!({"rank":r,"count":n})).collect::<Vec<_>>()));
     let mut summary:Vec<Value>=prior.iter().map(Outcome::row).collect();
@@ -116,14 +120,16 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut epoch=0usize;let mut single:Option<Pop>=None;
     let mut pops:Vec<Option<Pop>>=(0..policy.arms.len()).map(|_|None).collect();
     let mut last_ranks=vec![];let mut selected=0usize;
+    let mut progress=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
-    publish(publi,m,0.0,0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None);
+    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&arm_kernel);
     while t0.elapsed().as_secs_f64()<b.seconds{
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
         let x=core::context(&best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
         selected=policy.choose(&x,epoch);
         let arm=policy.arms[selected];
+        arm_kernel.resize(policy.arms.len(),0.0);
         let epoch_start=Instant::now();
         let budget=b.quantum.min((b.seconds-now).max(0.0));
         let derived_seed=seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15));
@@ -168,6 +174,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             }
         }
         let elapsed=epoch_start.elapsed().as_secs_f64();
+        arm_kernel[selected]+=epoch_kernel;
         if epoch_kernel>0.0{
             last_rate=epoch_count.reductions as f64/(epoch_count.flips.max(1) as f64)*1000.0;
             last_reset=epoch_count.resets as f64/(epoch_count.plus.max(1) as f64);
@@ -176,12 +183,12 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
                 "global_best":best.rank(),"local_best":pop.best.rank(),"flips":epoch_count.flips,"misses":epoch_count.misses,
                 "reductions":epoch_count.reductions,"plus":epoch_count.plus,"resets":epoch_count.resets,
-                "migrations":migrations,"reinitializations":reinit,"learning":policy.diagnostics()}))?;
+                "migrations":migrations,"reinitializations":reinit,"learning":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
         }
         let t=t0.elapsed().as_secs_f64();
         if t-last_publish>=30.0||epoch==0{
             last_ranks=pop.g.best_ranks().map_err(anyhow::Error::msg)?;
-            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target);
+            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel);
             last_publish=t;
         }
         epoch+=1;
@@ -189,14 +196,15 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     if let Some(p)=if m==Method::Population{pops.get(selected).and_then(Option::as_ref)}else{single.as_ref()}{
         last_ranks=p.g.best_ranks().map_err(anyhow::Error::msg)?;
     }
+    if launches==0{bail!("trial exhausted budget before any GPU launch");}
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
     let outcome=Outcome{case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:policy.diagnostics()};
-    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target);
-    pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":policy.diagnostics()}))?;
+    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel);
+    pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;
     pretty(&trial_dir.join("result.json"),&outcome)?;
     println!("[{} / {}] completed: rank={} wall={:.2}s kernel={:.2}s target_time={:?}",c.id,m.name(),best.rank(),wall,kernel,time_to_target);
