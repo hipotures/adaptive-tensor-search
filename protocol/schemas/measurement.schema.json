@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hipotures.github.io/machina-visualis/protocol/schemas/measurement.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "experiment_id",
+    "measurement_id",
+    "definition_version",
+    "observed_at",
+    "datasets"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": 1
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,80}$"
+    },
+    "measurement_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,80}$"
+    },
+    "definition_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99999999
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "status": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "interrupted"
+      ]
+    },
+    "datasets": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,80}$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "number",
+              "string",
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sampled_at",
+        "gpus"
+      ],
+      "properties": {
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "cpu_pct": {
+          "$ref": "#/$defs/percent"
+        },
+        "load_1m": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "ram_pct": {
+          "$ref": "#/$defs/percent"
+        },
+        "ram_used_gib": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "gpus": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^GPU-[A-Za-z0-9_-]*$",
+            "maxLength": 80
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "util_pct",
+              "vram_used_mib"
+            ],
+            "properties": {
+              "util_pct": {
+                "$ref": "#/$defs/percent"
+              },
+              "vram_used_mib": {
+                "$ref": "#/$defs/nonnegative"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "percent": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "nonnegative": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    }
+  }
+}
