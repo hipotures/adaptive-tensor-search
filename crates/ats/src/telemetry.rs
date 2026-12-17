@@ -131,7 +131,15 @@ impl Publisher{
         fs::create_dir_all(dir.join("definitions"))?;fs::create_dir_all(dir.join("pending"))?;
         let path=dir.join("definitions/00000001.json");
         if path.exists(){let old:Value=serde_json::from_slice(&fs::read(&path)?)?;if old!=d{bail!("immutable definition differs on resume");}}
-        else{immutable(&path,&d)?;}
+        else{
+            immutable(&path,&d)?;
+            // Register before GPU initialization, data loading or the first timed checkpoint.
+            // Empty datasets mean no observations yet, not a measured zero rank.
+            let mid=id();
+            let initial=json!({"protocol_version":1,"experiment_id":experiment_id,"measurement_id":mid,"definition_version":1,"observed_at":now(),"status":"running","datasets":{}});
+            mv_protocol::validate_measurement(&initial,&d)?;
+            immutable(&dir.join("pending").join(format!("{mid}.json")),&initial)?;
+        }
         let (tx,rx)=mpsc::sync_channel::<Value>(4);
         let eid=experiment_id.clone();
         let worker=thread::Builder::new().name("ats-mv-spool".into()).spawn(move||{
@@ -185,13 +193,22 @@ mod tests{
     #[test]fn spool_roundtrip(){
         let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
         let p=Publisher::open(&root,"Test",&[Method::Static]).unwrap();let dir=root.join(&p.experiment_id);
+        let paths=fs::read_dir(dir.join("pending")).unwrap().collect::<Result<Vec<_>,std::io::Error>>().unwrap();
+        assert_eq!(paths.len(),1);
+        let initial:Value=serde_json::from_slice(&fs::read(paths[0].path()).unwrap()).unwrap();
+        assert_eq!(initial["status"],"running");assert_eq!(initial["datasets"],json!({}));
         let mut ds=Map::new();ds.insert("progress-v2-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64,"flips_per_s":null,"interval_flips_per_s":null,"flips_exact":"0","plateau_s":0.0,"training_ms":0.0,"auc":null,"brier":null,"observations":0,"positive_labels":0,"fits":0}]));
         ds.insert("rank-events-static".into(),json!([{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64}]));
         p.emit(ds,"completed");drop(p);
         let d:Value=serde_json::from_slice(&fs::read(dir.join("definitions/00000001.json")).unwrap()).unwrap();
-        let path=fs::read_dir(dir.join("pending")).unwrap().next().unwrap().unwrap().path();
-        let m:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        mv_protocol::validate_measurement(&m,&d).unwrap();
+        let mut statuses=vec![];
+        for entry in fs::read_dir(dir.join("pending")).unwrap(){
+            let m:Value=serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            mv_protocol::validate_measurement(&m,&d).unwrap();statuses.push(m["status"].as_str().unwrap().to_owned());
+        }
+        statuses.sort();assert_eq!(statuses,vec!["completed","running"]);
+        let p=Publisher::open_definition(&root,d).unwrap();drop(p);
+        assert_eq!(fs::read_dir(dir.join("pending")).unwrap().count(),2);
         fs::remove_dir_all(root).unwrap();
     }
 }
