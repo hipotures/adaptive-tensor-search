@@ -1,0 +1,22 @@
+[package]
+name = "ats"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+
+[features]
+default = ["gpu"]
+gpu = ["fmm/gpu"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+rand = "0.8"
+libc = "0.2"
+sha2 = "0.10"
+fmm = { path = "../fmm", default-features = false }
+ats-ml = { path = "../ats-ml" }
+mv-protocol = { path = "../mv-protocol" }

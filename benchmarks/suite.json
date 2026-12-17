@@ -1,0 +1,66 @@
+[
+  {
+    "id": "sw4-naive",
+    "suite": "smoke",
+    "format": "sw4",
+    "seed": null,
+    "start_rank": 64,
+    "target": 33
+  },
+  {
+    "id": "kk5-naive",
+    "suite": "training",
+    "format": "kk5",
+    "seed": null,
+    "start_rank": 80,
+    "target": 45
+  },
+  {
+    "id": "ww5-naive",
+    "suite": "training",
+    "format": "ww5",
+    "seed": null,
+    "start_rank": 125,
+    "target": 65
+  },
+  {
+    "id": "uu6-r50",
+    "suite": "rediscovery",
+    "format": "uu6",
+    "seed": "benchmarks/seeds/uu6_r50_zt.scheme.txt",
+    "start_rank": 50,
+    "target": 49
+  },
+  {
+    "id": "ul6-r79",
+    "suite": "rediscovery",
+    "format": "ul6",
+    "seed": "benchmarks/seeds/ul6_r79_zt.scheme.txt",
+    "start_rank": 79,
+    "target": 76
+  },
+  {
+    "id": "kk6-r102",
+    "suite": "rediscovery",
+    "format": "kk6",
+    "seed": "benchmarks/seeds/kk6_r102_zt.scheme.txt",
+    "start_rank": 102,
+    "target": 82
+  },
+  {
+    "id": "kk6-r86",
+    "suite": "rediscovery",
+    "format": "kk6",
+    "seed": "benchmarks/seeds/kk6_r86_zt.scheme.txt",
+    "start_rank": 86,
+    "target": 82
+  },
+  {
+    "id": "ug7-r167",
+    "suite": "rediscovery",
+    "format": "ug7",
+    "seed": "benchmarks/seeds/ug7_r167_zt.scheme.txt",
+    "start_rank": 167,
+    "target": 159
+  }
+]

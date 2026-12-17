@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/fmm", "crates/ats-ml", "crates/mv-protocol", "crates/ats"]
+default-members = ["crates/ats", "crates/fmm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "CC0-1.0"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
