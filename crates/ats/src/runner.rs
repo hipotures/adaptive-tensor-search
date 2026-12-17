@@ -1,5 +1,5 @@
 //! Native CUDA orchestration. Budget accounting uses monotonic wall time.
-use crate::{Budget,WalkerState,core::{self,Arm,Case},policy::{Method,Observation,Policy},telemetry::{self,Publisher}};
+use crate::{Budget,WalkerState,catalog,core::{self,Arm,Case},policy::{Method,Observation,Policy},telemetry::{self,Publisher}};
 use anyhow::{bail,Context,Result};
 use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
 use rand::{seq::SliceRandom,SeedableRng,rngs::StdRng};
@@ -180,7 +180,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     publi.emit(d,"running");
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
-    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard)->Result<Outcome>{
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str)->Result<Outcome>{
     let seed=b.seed.wrapping_add(repeat as u64);
     let initial=c.load(root)?;
     let start_hash=scheme_hash(&initial);
@@ -284,6 +284,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
                     log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
+                    if b.publish_catalog{
+                        let provenance=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
+                            "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,"arm_seed":derived_seed,
+                            "epoch":epoch,"arm":arm,"start_rank":initial.rank(),"start_hash":start_hash,
+                            "wall_s":last_improvement,"kernel_s":kernel,"walker_state":effective_state(m,b),"budget":b});
+                        if let Err(e)=catalog::enqueue(root,&best,provenance){eprintln!("[catalog] could not queue rank {}; local witness retained: {e:#}",best.rank());}
+                    }
                     println!("[{} / {}] verified rank {} at {:.3}s",c.id,m.name(),best.rank(),last_improvement);
                 }
             }
@@ -389,6 +396,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).open(run.join("run.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("campaign is already active");}}
     let spool=if manifest.budget.no_telemetry{None}else{match telemetry::configured_spool(){Ok(p)=>p,Err(e)=>{eprintln!("[MV] disabled: {e}");None}}};
+    let _catalog=if manifest.budget.publish_catalog{Some(catalog::LivePublisher::start(root)?)}else{None};
     let mut all=Vec::<Outcome>::new();
     for c in &manifest.cases{
         let seed=c.load(root)?;let seed_hash=scheme_hash(&seed);
@@ -415,7 +423,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
                     if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}}
                     r
-                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard){
+                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));

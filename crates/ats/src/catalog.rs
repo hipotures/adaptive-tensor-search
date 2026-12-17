@@ -1,0 +1,295 @@
+//! Durable, best-effort publication of exact ternary records to the canonical RaD catalog.
+//! No network operations run on the GPU search thread.
+use crate::{core,telemetry};
+use anyhow::{bail,Context,Result};
+use fmm::scheme::{Format,Ring,Scheme};
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::{collections::BTreeMap,fs,path::{Path,PathBuf},process::Command,sync::mpsc::{self,Sender},thread,time::Duration};
+
+const TOPIC:&str="matrix-multiplication-flip-graph";
+const IMPORT:&str="matrix-multiplication-flip-graph/runs/ats-catalog-imports/results";
+const DIRS:[&str;3]=[
+    "matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results",
+    "matrix-multiplication-flip-graph/runs/20261129T0925Z-structured-uu6/results",IMPORT
+];
+const HTTPS:&str="https://github.com/hipotures/rad.git";
+const SSH:&str="git@github.com:hipotures/rad.git";
+const OPS:[&str;19]=["uu","ut","st","kt","wt","ul","us","uw","uk","ug","gt","sg","wg","kg","ss","sw","ww","sk","kk"];
+
+fn format_parts(s:&str)->Option<(&str,usize)>{
+    let op=s.get(..2)?;
+    let n:usize=s.get(2..)?.parse().ok()?;
+    (OPS.contains(&op)&&(4..=10).contains(&n)&&s==format!("{op}{n}")).then_some((op,n))
+}
+fn digest(s:&Scheme)->String{core::digest(s.to_text("ats","canonical serialization").as_bytes())}
+fn hex(s:&str,len:usize)->bool{s.len()==len&&s.bytes().all(|b|b.is_ascii_hexdigit())}
+fn write_json(p:&Path,v:&impl Serialize)->Result<()>{core::atomic_write(p,&serde_json::to_vec_pretty(v)?)}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Candidate{
+    schema:u32,format:String,rank:usize,sha256:String,scheme:String,
+    discovered_utc:String,provenance:Value,
+}
+impl Candidate{
+    fn new(s:&Scheme,provenance:Value)->Result<Self>{
+        if s.ring!=Ring::ZT||format_parts(&s.fmt.to_string()).is_none(){bail!("unsupported catalog tensor/ring");}
+        s.verify().map_err(anyhow::Error::msg)?;
+        Ok(Self{schema:1,format:s.fmt.to_string(),rank:s.rank(),sha256:digest(s),
+            scheme:s.to_text("ats","canonical serialization"),discovered_utc:telemetry::now(),provenance})
+    }
+    fn validate(&self)->Result<Scheme>{
+        if self.schema!=1||format_parts(&self.format).is_none()||!hex(&self.sha256,64)||self.scheme.len()>512*1024{
+            bail!("invalid catalog candidate metadata");
+        }
+        let s=Scheme::parse(&self.scheme).map_err(anyhow::Error::msg)?;
+        if s.ring!=Ring::ZT||s.fmt.to_string()!=self.format||s.rank()!=self.rank||digest(&s)!=self.sha256{bail!("catalog candidate mismatch");}
+        s.verify().map_err(anyhow::Error::msg)?;
+        Ok(s)
+    }
+}
+fn queue_dir(root:&Path)->PathBuf{root.join("work/catalog-publication")}
+/// Called only for a newly verified incumbent. Queue survives process exit and network failure.
+pub fn enqueue(root:&Path,s:&Scheme,provenance:Value)->Result<()>{
+    if s.ring!=Ring::ZT||format_parts(&s.fmt.to_string()).is_none(){return Ok(());}
+    let c=Candidate::new(s,provenance)?;
+    let q=queue_dir(root);
+    let name=format!("{}-{}.json",c.format,c.sha256);
+    if q.join("done").join(&name).is_file()||q.join("pending").join(&name).is_file(){return Ok(());}
+    write_json(&q.join("pending").join(name),&c)
+}
+fn twin(s:&Scheme)->Result<Option<Scheme>>{
+    let name=s.fmt.to_string();
+    let Some((op,n))=format_parts(&name) else{return Ok(None)};
+    let target=match op{"uu"=>"ut","ut"=>"uu","ug"=>"gt","gt"=>"ug",_=>return Ok(None)};
+    let mut t=s.clone();
+    t.fmt=Format::parse(&format!("{target}{n}")).map_err(anyhow::Error::msg)?;
+    for v in &mut t.terms{v.swap(0,2);}
+    for v in &mut t.neg{v.swap(0,2);}
+    t.verify().map_err(anyhow::Error::msg).context("exact isomorphic twin verification")?;
+    Ok(Some(t))
+}
+fn best_zt(catalog:&Value,fmt:&str)->Option<u64>{
+    let (op,n)=format_parts(fmt)?;
+    let cell=&catalog["formats"][op][n.to_string()];
+    let a=cell["best_zt"]["rank"].as_u64();
+    let b=(cell["best_overall"]["ring"]=="Z_T").then(||cell["best_overall"]["rank"].as_u64()).flatten();
+    a.into_iter().chain(b).min()
+}
+fn remote(root:&Path)->Result<String>{
+    let allowed=|s:&str|matches!(s,HTTPS|SSH|"https://github.com/hipotures/rad"|"ssh://git@github.com/hipotures/rad.git");
+    if let Ok(s)=std::env::var("ATS_RAD_REMOTE"){
+        if !allowed(&s){bail!("ATS_RAD_REMOTE must be a credential-free URL for hipotures/rad");}
+        return Ok(s);
+    }
+    if let Some(parent)=root.parent(){
+        if let Ok(s)=git(&parent.join("rad"),&["remote","get-url","origin"]){
+            let s=s.trim();if allowed(s){return Ok(s.into());}
+        }
+    }
+    Ok(HTTPS.into())
+}
+fn command(dir:&Path,program:&str,args:&[&str])->Result<String>{
+    // Bound network/verification waits; never prompt on a background publication thread.
+    let output=Command::new("timeout").args(["--kill-after=5s","120s",program]).args(args)
+        .current_dir(dir).env("GIT_TERMINAL_PROMPT","0").env("GCM_INTERACTIVE","Never")
+        .env("GIT_SSH_COMMAND","ssh -o BatchMode=yes")
+        .output().with_context(||format!("launch {program} (requires coreutils timeout)"))?;
+    if !output.status.success(){
+        let err=String::from_utf8_lossy(&output.stderr);
+        bail!("{program} {} failed ({}): {}",args.first().unwrap_or(&""),output.status,err.chars().take(1000).collect::<String>());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+fn git(dir:&Path,args:&[&str])->Result<String>{command(dir,"git",args)}
+struct Checkout(PathBuf);
+impl Drop for Checkout{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+fn checkout(q:&Path,url:&str)->Result<Checkout>{
+    fs::create_dir_all(q)?;
+    let path=q.join(format!("checkout-{}",telemetry::id()));
+    let c=Checkout(path.clone());
+    let p=path.to_str().context("non-UTF8 checkout path")?;
+    git(q,&["clone","--depth=1","--filter=blob:none","--sparse","--no-tags","--branch","main","--",url,p])?;
+    // Only the catalog, verifier, audit and the three authoritative scheme directories.
+    let patterns=[
+        "/.gitignore","/AGENTS.md","/tools/archive_workspace.py","/tools/text_evidence.py",
+        "/matrix-multiplication-flip-graph/.gitignore",
+        "/matrix-multiplication-flip-graph/rank-catalog.json",
+        "/matrix-multiplication-flip-graph/catalog/verify.py",
+        "/matrix-multiplication-flip-graph/code/build_scorecard.py",
+        "/matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results/",
+        "/matrix-multiplication-flip-graph/runs/20261129T0925Z-structured-uu6/results/",
+        "/matrix-multiplication-flip-graph/runs/ats-catalog-imports/",
+    ];
+    let mut args=vec!["sparse-checkout","set","--no-cone"];args.extend(patterns);
+    git(&path,&args)?;
+    if !fs::read_to_string(path.join(TOPIC).join("code/build_scorecard.py"))?.contains("runs/ats-catalog-imports/results"){
+        bail!("RaD scorecard does not yet include ATS imports");
+    }
+    Ok(c)
+}
+fn independent(repo:&Path,fmt:&str,path:&Path)->Result<(u64,bool)>{
+    let (op,n)=format_parts(fmt).context("unsupported verification format")?;
+    let text=command(repo,"python3",&["matrix-multiplication-flip-graph/catalog/verify.py",op,&n.to_string(),path.to_str().context("non-UTF8 scheme path")?])?;
+    let field=|k:&str|text.split_whitespace().find_map(|x|x.strip_prefix(k));
+    if field("mismatches=")!=Some("0"){bail!("independent verification did not report zero mismatches");}
+    Ok((field("rank=").context("missing verified rank")?.parse()?,field("ring=")==Some("Z_T")))
+}
+fn named_rank(name:&str,fmt:&str)->Option<u64>{
+    let rest=name.strip_prefix(fmt)?.strip_prefix("_r")?;
+    let (rank,tag)=rest.split_once('_')?;
+    let tag=tag.strip_suffix(".scheme.txt")?;
+    // Match the exact grammar of RaD build_scorecard.py.
+    let parts:Vec<_>=tag.split('_').collect();
+    if !(parts.len()==1||parts.len()==2)||!matches!(*parts.last()?,"zt"|"z"|"q"){return None;}
+    if parts.len()==2&&(parts[0].is_empty()||!parts[0].bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit())){return None;}
+    rank.parse().ok()
+}
+/// The generated JSON can lag behind a pushed witness. Inspect lower/equal-rank
+/// tracked candidates in the same directories that the actual builder scans.
+fn already_bounded(repo:&Path,catalog:&Value,fmt:&str,rank:u64)->Result<bool>{
+    if best_zt(catalog,fmt).is_some_and(|r|r<=rank){return Ok(true);}
+    for dir in DIRS{
+        let names=git(repo,&["ls-files","--",dir])?;
+        for rel in names.lines(){
+            let p=Path::new(rel);
+            let Some(name)=p.file_name().and_then(|n|n.to_str()) else{continue};
+            if !named_rank(name,fmt).is_some_and(|r|r<=rank){continue;}
+            let text=fs::read_to_string(repo.join(p))?;
+            if text.lines().any(|l|matches!(l.trim(),"# field=F2"|"# field=F3"|"# field=F5")){continue;}
+            let (r,zt)=independent(repo,fmt,p)?;
+            if zt&&r<=rank{return Ok(true);}
+        }
+    }
+    Ok(false)
+}
+fn filename(s:&Scheme)->String{format!("{}_r{}_ats{}_zt",s.fmt,s.rank(),&digest(s)[..24])}
+fn publish_one(repo:&Path,catalog:&Value,c:&Candidate,s:&Scheme,staged:&mut Vec<String>,bounds:&mut BTreeMap<String,u64>)->Result<Value>{
+    let fmt=s.fmt.to_string();let rank=s.rank() as u64;
+    if bounds.get(&fmt).is_some_and(|r|*r<=rank)||already_bounded(repo,catalog,&fmt,rank)?{
+        return Ok(json!({"format":fmt,"rank":rank,"status":"existing_bound"}));
+    }
+    let base=filename(s);
+    let rel=format!("{IMPORT}/{base}.scheme.txt");
+    let meta=format!("{IMPORT}/{base}.json");
+    let file=repo.join(&rel);
+    if file.exists()||repo.join(&meta).exists(){bail!("unexpected catalog filename collision");}
+    let body=s.to_text(&base,&format!("ATS {} sha256={} (exact ZT)",c.provenance["source_revision"].as_str().unwrap_or("unknown"),digest(s)));
+    if body.len()>1024*1024{bail!("catalog witness exceeds 1 MiB");}
+    core::atomic_write(&file,body.as_bytes())?;
+    let (checked,zt)=independent(repo,&fmt,Path::new(&rel))?;
+    if checked!=rank||!zt{bail!("independent rank/ring mismatch");}
+    let record=json!({"schema":1,"repository":"https://github.com/hipotures/adaptive-tensor-search",
+        "format":fmt,"rank":rank,"ring":"Z_T","sha256":digest(s),"discovered_utc":c.discovered_utc,
+        "original_format":c.format,"original_sha256":c.sha256,"isomorphic_twin":fmt!=c.format,
+        "provenance":c.provenance,"verification":"Rust exact identity and RaD independent rational verifier"});
+    let bytes=serde_json::to_vec_pretty(&record)?;
+    if bytes.len()>1024*1024{bail!("catalog provenance exceeds 1 MiB");}
+    core::atomic_write(&repo.join(&meta),&bytes)?;
+    staged.extend([rel.clone(),meta]);bounds.insert(fmt.clone(),rank);
+    Ok(json!({"format":fmt,"rank":rank,"status":"published","path":rel}))
+}
+fn push_verified(repo:&Path,paths:&[String])->Result<String>{
+    let mut args=vec!["add","--"];args.extend(paths.iter().map(String::as_str));
+    git(repo,&args)?;
+    command(repo,"python3",&["tools/archive_workspace.py","audit","--staged-only"])?;
+    git(repo,&["commit","-m","Record independently verified ATS ternary rank bounds"])?;
+    let commit=git(repo,&["rev-parse","HEAD"])?.trim().to_owned();
+    // Never force or rebase a stale decision: retain pending entries and re-evaluate on a fresh checkout.
+    git(repo,&["push","origin","HEAD:refs/heads/main"])?;
+    let head=git(repo,&["ls-remote","--exit-code","origin","refs/heads/main"])?;
+    if head.split_whitespace().next()!=Some(commit.as_str()){
+        git(repo,&["fetch","--depth=1","origin","main"])?;
+        for p in paths{
+            let expected=git(repo,&["rev-parse",&format!("HEAD:{p}")])?;
+            let actual=git(repo,&["rev-parse",&format!("FETCH_HEAD:{p}")])?;
+            if expected.trim()!=actual.trim(){bail!("remote publication verification failed for {p}");}
+        }
+    }
+    Ok(commit)
+}
+pub fn flush(root:&Path)->Result<usize>{
+    let q=queue_dir(root);
+    let pending=q.join("pending");
+    if !pending.is_dir(){return Ok(0);}
+    let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(q.join("publisher.lock"))?;
+    #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("another ATS catalog publisher is active");}}
+    let mut batch=Vec::new();
+    for entry in fs::read_dir(&pending)?{
+        let entry=entry?;let p=entry.path();
+        if !entry.file_type()?.is_file()||p.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
+        let c:Candidate=serde_json::from_slice(&fs::read(&p)?)?;
+        let s=c.validate()?;
+        batch.push((p,c,s));
+    }
+    if batch.is_empty(){return Ok(0);}
+    // Keep at most the lowest rank per format; deterministic ties. All pending
+    // candidates receive receipts, even if superseded by a better candidate.
+    batch.sort_by(|a,b|a.1.rank.cmp(&b.1.rank).then(a.1.sha256.cmp(&b.1.sha256)));
+    let url=remote(root)?;
+    let checkout=checkout(&q,&url)?;
+    let repo=&checkout.0;
+    let catalog:Value=serde_json::from_slice(&fs::read(repo.join(TOPIC).join("rank-catalog.json"))?)?;
+    if !catalog["formats"].is_object(){bail!("invalid RaD rank catalog");}
+    let mut staged=Vec::new();let mut bounds=BTreeMap::new();let mut receipts=Vec::new();
+    for (p,c,s) in &batch{
+        let mut outcomes=vec![publish_one(repo,&catalog,c,s,&mut staged,&mut bounds)?];
+        if let Some(t)=twin(s)?{outcomes.push(publish_one(repo,&catalog,c,&t,&mut staged,&mut bounds)?);}
+        receipts.push((p.clone(),json!({"candidate":c.sha256,"format":c.format,"rank":c.rank,"outcomes":outcomes,"checked_utc":telemetry::now()})));
+    }
+    let commit=if staged.is_empty(){None}else{Some(push_verified(repo,&staged)?)};
+    for (p,mut record) in receipts{
+        record["rad_commit"]=json!(commit);
+        write_json(&q.join("done").join(p.file_name().context("missing queue filename")?),&record)?;
+        fs::remove_file(p)?;
+    }
+    println!("[catalog] processed {} candidate(s), published {} witness(es), RaD commit={}",batch.len(),staged.len()/2,commit.as_deref().unwrap_or("none (no new bounds)"));
+    Ok(staged.len()/2)
+}
+pub struct LivePublisher{stop:Option<Sender<()>>,worker:Option<thread::JoinHandle<()>>}
+impl LivePublisher{
+    pub fn start(root:&Path)->Result<Self>{
+        let root=root.to_path_buf();let (tx,rx)=mpsc::channel();
+        let worker=thread::Builder::new().name("ats-catalog-publisher".into()).spawn(move||{
+            loop{
+                if let Err(e)=flush(&root){eprintln!("[catalog] publication deferred; queue retained: {e:#}");}
+                match rx.recv_timeout(Duration::from_secs(30)){
+                    Err(mpsc::RecvTimeoutError::Timeout)=>continue,
+                    _=>{if let Err(e)=flush(&root){eprintln!("[catalog] final publication deferred; run ats publish-catalog: {e:#}");}break;}
+                }
+            }
+        })?;
+        Ok(Self{stop:Some(tx),worker:Some(worker)})
+    }
+}
+impl Drop for LivePublisher{
+    fn drop(&mut self){if let Some(tx)=self.stop.take(){let _=tx.send(());}if let Some(t)=self.worker.take(){if t.join().is_err(){eprintln!("[catalog] publisher panicked; pending queue retained");}}}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn catalog_threshold_and_filename(){
+        let c=json!({"formats":{"ww":{"5":{"best_overall":{"rank":64,"ring":"Z[1/2]"},"best_zt":{"rank":65}}},"kk":{"5":{"best_overall":{"rank":45,"ring":"Z_T"},"best_zt":null}}}});
+        assert_eq!(best_zt(&c,"ww5"),Some(65));assert_eq!(best_zt(&c,"kk5"),Some(45));assert_eq!(best_zt(&c,"uu4"),None);
+        assert_eq!(named_rank("ww5_r64_ats123_zt.scheme.txt","ww5"),Some(64));
+        assert_eq!(named_rank("ww5_r64_ats_bad_zt.scheme.txt","ww5"),None);
+        assert_eq!(named_rank("ww5_r64_f2.scheme.txt","ww5"),None);
+        assert_eq!(format_parts("ug4x8"),None);
+    }
+    #[test]fn exact_twins_and_durable_queue(){
+        let root=std::env::temp_dir().join(format!("ats-catalog-test-{}",telemetry::id()));
+        for name in ["uu6","ut6","ug7","gt7"]{
+            let s=Scheme::naive_in(Format::parse(name).unwrap(),Ring::ZT);
+            let t=twin(&s).unwrap().unwrap();
+            assert_eq!(s,twin(&t).unwrap().unwrap());
+            enqueue(&root,&s,json!({"source_revision":"test"})).unwrap();
+            enqueue(&root,&s,json!({"source_revision":"test"})).unwrap();
+        }
+        let q=queue_dir(&root);
+        let entries:Vec<_>=fs::read_dir(q.join("pending")).unwrap().collect();
+        assert_eq!(entries.len(),4);
+        for p in entries{let c:Candidate=serde_json::from_slice(&fs::read(p.unwrap().path()).unwrap()).unwrap();assert!(c.validate().is_ok());}
+        fs::remove_dir_all(root).unwrap();
+    }
+}

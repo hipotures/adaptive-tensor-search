@@ -2,6 +2,7 @@ mod core;
 mod policy;
 mod telemetry;
 mod export;
+mod catalog;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -56,6 +57,10 @@ struct Budget{
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
     resident_limit_mib:u64,
+    /// Queue verified new rank candidates for live publication to RaD.
+    #[arg(long)]
+    #[serde(default)]
+    publish_catalog:bool,
 }
 fn default_resident_limit()->u64{8192}
 impl Budget{
@@ -102,6 +107,8 @@ enum Cmd{
         budget:Budget,
     },
     Resume{#[arg(long)]run:PathBuf},
+    /// Retry the durable catalog queue without starting CUDA.
+    PublishCatalog,
     /// Export compact, independently verified and path-redacted evidence for Git.
     Export{#[arg(long)]run:PathBuf,#[arg(long)]out:PathBuf,#[arg(long)]include_observations:bool},
 }
@@ -148,6 +155,7 @@ fn main()->Result<()>{
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
         }
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
+        Cmd::PublishCatalog=>{let root=std::fs::canonicalize(&cli.root)?;catalog::flush(&root)?;Ok(())}
         Cmd::Resume{run}=>{
             #[cfg(feature="gpu")]{runner::resume(&cli.root,&run)}
             #[cfg(not(feature="gpu"))]{let _=run;bail!("resume requires a GPU-enabled build")}

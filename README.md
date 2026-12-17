@@ -100,6 +100,46 @@ git push origin main
 
 The exporter independently verifies every input and final witness; it refuses to overwrite a destination or export files over 1 MiB.
 
+## Publish mathematical records to the live RaD catalog
+
+Add `--publish-catalog` to benchmark or search. Each newly verified incumbent
+is saved in a durable local queue; a Rust worker checks the queue every 30
+seconds and once at campaign exit. Only strict improvements over the current
+archived ternary rank (or first archived ternary witnesses) are sent to RaD.
+The worker checks the fresh catalog and authoritative tracked scheme files,
+derives and verifies uu/ut and ug/gt twins, runs the existing independent
+RaD verifier and staged-artifact audit, and uses an ordinary non-force Git
+push. A failed push is re-evaluated on a fresh checkout, never blindly rebased.
+
+```bash
+target/release/ats benchmark --suite training --policies frontier-ml,contextual,neural,evolution --walker-state persistent --seconds 60 --quantum 0.5 --walkers 4096 --publish-catalog
+```
+
+The publisher uses a disposable sparse clone, not your working RaD checkout.
+It uses the credential-free URL from a sibling RaD checkout when recognized,
+otherwise HTTPS. Set `ATS_RAD_REMOTE=git@github.com:hipotures/rad.git` if you
+use SSH. Existing Git credentials and commit identity must be available
+non-interactively. Linux coreutils timeout and Python 3 (only for the existing
+RaD independent verifier/audit) are required. No credentials are placed in
+ATS metadata or on the command line. Git and verification run in a separate
+thread; local queue writes and CPU contention may still affect benchmark cost.
+Keep publication off for controlled comparisons when measuring tiny differences.
+
+Pending records and receipts live under `work/catalog-publication/`.
+Network/authentication/conflict failures retain pending candidates. Retry
+without GPU:
+
+```bash
+target/release/ats publish-catalog
+```
+
+On campaign exit the worker completes its current batch and one final retry;
+this may extend total campaign time outside the trial budgets. RaD GitHub
+Actions independently verify and regenerate the existing Live Catalog after
+a successful push. ATS never edits the generated catalog. Equal-rank
+rediscoveries remain local. This is a catalog upper-bound improvement, not
+a claim of a world record or a proof of minimality.
+
 ## Monitoring
 
 Machina Visualis protocol v1 is vendored with the Rust validator. If MV_SPOOL is present (or source.env contains the configured spool root), ATS emits definitions and immutable measurements without contacting the source or central server. Source-supplied host resources remain separate. Use --no-telemetry for controlled overhead measurement. No new daemon or dashboard backend is required.

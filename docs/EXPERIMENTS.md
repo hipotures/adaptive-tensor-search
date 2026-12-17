@@ -27,3 +27,7 @@ All policies share FMM and a restricted legal ZT arm catalog. Rank improvement o
 ## Persistent state intervention
 
 The opt-in persistent mode holds an independent FMM handle per arm and schedules one handle at a time. It keeps active walkers fixed relative to restart mode, but permits more resident memory. New arms inherit the current verified incumbent; existing handles are not migrated or replaced. Context features describe the arm's own incumbent and active time. Local rank gain remains the policy reward; epoch records separately retain global rank progression. This initial comparison bundles context alignment and state retention; a later factorial ablation can isolate these effects. Compare repeated seeds and report reuse, reinitializations, kernel time, and peak resident walkers as well as rank. The conservative allocation cap is not free-memory detection.
+
+## Live record publication
+
+Publication is opt-in. The verified incumbent is durably queued before continuing search; a separate CPU worker performs fresh catalog comparison, independent exact verification and scoped audited Git publication. Local queue persistence and concurrent CPU/network activity are potential measurement confounders. Compare policies with publication disabled for tightly controlled timing. RaD owns the mathematical catalog; ATS does not modify generated scorecard files. Publication failure never invalidates local evidence. A successful push does not guarantee immediate UI refresh: the independent RaD CI must complete.
