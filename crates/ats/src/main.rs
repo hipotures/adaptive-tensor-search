@@ -4,6 +4,7 @@ mod telemetry;
 mod export;
 mod catalog;
 mod duration;
+mod paired;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -70,6 +71,20 @@ struct Budget{
     #[arg(long,value_enum,default_value="fixed")]
     #[serde(default)]
     dwell_mode:duration::Mode,
+    /// Joint arm-duration selector, separate from the historical online policy.
+    #[arg(long,value_enum,default_value="off")]
+    #[serde(default)]
+    joint_mode:paired::Mode,
+    #[arg(long)]
+    #[serde(default)]
+    paired_data:Option<PathBuf>,
+    #[arg(skip)]
+    #[serde(default)]
+    paired_sha256:Option<String>,
+    /// Reinitialize a selected stale population from the global incumbent at a block boundary; zero disables.
+    #[arg(long,default_value_t=0)]
+    #[serde(default)]
+    migration_gap:usize,
     /// Conservative upper bound on estimated persistent GPU allocations, not free VRAM.
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
@@ -90,6 +105,9 @@ impl Budget{
         if !(8..=32).contains(&self.max_arms){bail!("max-arms must be in [8,32]");}
         if !(1..=64).contains(&self.min_dwell_quanta){bail!("min-dwell-quanta must be in [1,64]");}
         if self.dwell_mode!=duration::Mode::Fixed&&(self.walker_state!=WalkerState::Persistent||self.min_dwell_quanta!=1){bail!("random/learned dwell requires persistent state and min-dwell-quanta=1");}
+        if self.joint_mode!=paired::Mode::Off&&(self.walker_state!=WalkerState::Persistent||self.dwell_mode!=duration::Mode::Fixed||self.min_dwell_quanta!=1||self.reward!=RewardMode::Local){bail!("joint mode requires persistent state, fixed dwell=1 and local reward");}
+        if (self.joint_mode==paired::Mode::Learned)!=self.paired_data.is_some(){bail!("--paired-data is required only for learned joint mode");}
+        if self.migration_gap>0&&self.walker_state!=WalkerState::Persistent{bail!("migration requires persistent state");}
         if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
         if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}
@@ -100,6 +118,8 @@ impl Budget{
 enum Cmd{
     Doctor{#[arg(long)]gpu:bool,#[arg(long,default_value_t=0)]device:u32},
     List,
+    /// Collect matched, independently verified fresh-start arm-duration episodes.
+    CollectPaired{#[command(flatten)]config:paired::Collection},
     Benchmark{
         #[arg(long,default_value="smoke")]
         suite:String,
@@ -145,6 +165,11 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
+        Cmd::CollectPaired{config}=>{
+            let formats=config.validate()?;
+            #[cfg(feature="gpu")]{runner::collect_paired(&cli.root,config,formats)}
+            #[cfg(not(feature="gpu"))]{let _=(config,formats);bail!("paired collection requires GPU support")}
+        }
         Cmd::List=>{for c in core::cases(&cli.root)?{println!("{}\t{}\t{}\t{} -> {}",c.id,c.suite,c.format,c.start_rank,c.target);}for m in Method::all(){println!("policy\t{}",m.name());}Ok(())}
         Cmd::Doctor{gpu,device}=>{
             for c in core::cases(&cli.root)?{c.load(&cli.root)?;println!("verified {} (ZT rank {})",c.id,c.start_rank);}

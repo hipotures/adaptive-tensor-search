@@ -103,6 +103,14 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":2,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
+pub fn paired_definition(id:&str)->Value{
+    let widgets:Vec<Value>=[("groups","Completed matched groups"),("rollouts","Completed GPU rollouts"),("positive_horizons","Horizons with verified rank gains"),("kernel_s","Cumulative kernel seconds")].into_iter().map(|(field,title)|
+        json!({"id":field,"title":title,"kind":"chart","datasets":["paired-progress"],"option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"value","scale":true},"series":[{"type":"line","showSymbol":false,"encode":{"x":"wall_s","y":field}}]}})).collect();
+    json!({"protocol_version":1,"experiment_id":id,"version":1,"title":"ATS matched episode collection",
+        "description":"Independent fresh-start arm rollouts from exact matched inputs. Nested horizon observations are not independent trials.",
+        "datasets":[{"id":"paired-progress","mode":"snapshot","dimensions":[number("wall_s","s",false),number("kernel_s","s",false),dim("groups","integer"),dim("rollouts","integer"),dim("positive_horizons","integer")]}],
+        "widgets":widgets,"layout":[{"title":"Collection progress","panels":[{"title":"Matched evidence and cost","columns":2,"widgets":["groups","rollouts","positive_horizons","kernel_s"]}]}]})
+}
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
 impl Publisher{
     #[cfg(test)]
@@ -113,7 +121,12 @@ impl Publisher{
         if !root.is_absolute()||!root.is_dir(){bail!("MV_SPOOL must be an existing absolute directory");}
         if !mv_protocol::valid_id(&experiment_id){bail!("invalid experiment ID");}
         let d=definition(&experiment_id,title,methods);
+        Self::open_definition(root,d)
+    }
+    pub fn open_definition(root:&Path,d:Value)->Result<Self>{
+        if !root.is_absolute()||!root.is_dir(){bail!("MV_SPOOL must be an existing absolute directory");}
         mv_protocol::validate_definition(&d)?;
+        let experiment_id=d["experiment_id"].as_str().context("missing experiment ID")?.to_owned();
         let dir=root.join(&experiment_id);
         fs::create_dir_all(dir.join("definitions"))?;fs::create_dir_all(dir.join("pending"))?;
         let path=dir.join("definitions/00000001.json");
@@ -142,6 +155,7 @@ impl Drop for Publisher{fn drop(&mut self){self.tx.take();if let Some(t)=self.wo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn validates_paired_definition(){let d=paired_definition("paired-test");mv_protocol::validate_definition(&d).unwrap();let m=json!({"protocol_version":1,"experiment_id":"paired-test","measurement_id":"sample","definition_version":1,"observed_at":now(),"status":"completed","datasets":{"paired-progress":[{"wall_s":1.0,"kernel_s":0.9,"groups":1,"rollouts":8,"positive_horizons":24}]}});mv_protocol::validate_measurement(&m,&d).unwrap();}
     #[test]fn validates_definition(){mv_protocol::validate_definition(&definition("test-ats","Test",&Method::all())).unwrap();}
     #[test]fn compact_layout_and_complete_datasets(){
         let d=definition("test-ats","Test",&Method::all());

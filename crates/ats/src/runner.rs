@@ -1,5 +1,5 @@
 //! Native CUDA orchestration. Budget accounting uses monotonic wall time.
-use crate::{Budget,WalkerState,catalog,duration,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress,Dwell},telemetry::{self,Publisher}};
+use crate::{Budget,WalkerState,catalog,duration,paired,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress,Dwell},telemetry::{self,Publisher}};
 use anyhow::{bail,Context,Result};
 use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
 use rand::{seq::SliceRandom,SeedableRng,rngs::StdRng};
@@ -94,6 +94,7 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
         if r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
         let old=r.diagnostics["walker_state"].as_str().unwrap_or(if method==Method::Population{"population"}else if matches!(method,Method::Static|Method::StaticAdvanced){"continuous"}else{"restart"});
         if old!=effective_state(method,b)||r.diagnostics["reward_mode"].as_str().unwrap_or("local")!=b.reward.name(){continue;}
+        if r.diagnostics["joint_mode"].as_str().unwrap_or("off")!="off"||r.diagnostics["migration_gap"].as_u64().unwrap_or(0)!=b.migration_gap as u64{continue;}
         let effective_mode=if persistent(method,b){b.dwell_mode}else{duration::Mode::Fixed};
         if r.diagnostics["dwell_mode"].as_str().unwrap_or("fixed")!=effective_mode.name(){continue;}
         let effective_dwell=if persistent(method,b){b.min_dwell_quanta}else{1};
@@ -118,6 +119,7 @@ fn model_row(m:Method,p:&Policy,state:&StateMetrics)->Value{
     let negative=p.history.iter().filter(|o|o.label()==Some(0.0)).count();
     let mut names=["ridge","gbdt","logistic","neural"].into_iter().filter(|n|d[format!("{n}_active")]==true).collect::<Vec<_>>();
     if d["duration"]["model_active"]==true{names.push("duration-ridge");}
+    if d["joint"]["model_active"]==true{names.push("paired-ridge");}
     let active=names.join(", ");
     json!({"policy":m.name(),"observations":p.history.len(),"positive_labels":positive,"negative_labels":negative,
         "censored_labels":p.history.len()-positive-negative,"fits":p.fits,"state_reuses":state.state_reuses,"reinitializations":state.reinitializations,"resident_contexts":state.resident_contexts,"active_models":if active.is_empty(){"none".into()}else{active}})
@@ -201,6 +203,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let (warm,sources)=warm_history(history,c,m,b)?;
     let warm_n=warm.len();
     let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
+    let mut joint=paired::Controller::new(b.joint_mode,seed);
+    let mut joint_log=if b.joint_mode!=paired::Mode::Off{Some(fs::File::create(dir.join("joint-decisions.jsonl"))?)}else{None};
+    if b.joint_mode==paired::Mode::Learned{
+        joint.load(b.paired_data.as_deref().context("missing paired data")?,b.paired_sha256.as_deref().context("missing paired digest")?,&c.format,b.quantum,b.walkers,b.launch_steps)?;
+        println!("[paired] {}",joint.diagnostics());
+    }
+    if b.joint_mode!=paired::Mode::Off{policy.update_joint(joint.diagnostics(),joint.importance(m),joint.train_ms);}
     let keep=persistent(m,b);
     if m==Method::Evolution{policy.set_arm_limit(b.max_arms);}
     let max_arms=if m==Method::Evolution{b.max_arms}else{policy.arms.len()};
@@ -233,7 +242,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let now=t0.elapsed().as_secs_f64();
         let x=core::context(&best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
         let forced_continuation=dwell.locked_arm().is_some();
-        selected=if let Some(i)=dwell.locked_arm(){i}else if keep{
+        selected=if let Some(i)=dwell.locked_arm(){i}else if b.joint_mode!=paired::Mode::Off{
+            let (i,q,mut record)=joint.choose(&best,b.quantum,(b.seconds-now).max(0.0));
+            dwell.set_next_quanta(q);record["epoch"]=json!(epoch);record["wall_s"]=json!(now);
+            record["local_rank"]=json!(pops.get(i).and_then(|p|p.as_ref()).map(|p|p.best.rank()));
+            log(joint_log.as_mut().unwrap(),&record)?;
+            policy.update_joint(joint.diagnostics(),joint.importance(m),0.0);i
+        }else if keep{
             let fresh=core::context(&best,initial.rank(),c.target,0.0,0.0,0.0);
             let contexts:Vec<_>=pops.iter().map(|p|p.as_ref().map_or(fresh,|p|p.context(initial.rank(),c.target))).collect();
             policy.choose_contexts(&fresh,&contexts,epoch)
@@ -265,6 +280,11 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             if slot.is_none(){
                 *slot=Some(Pop::new(&best,arm,b.walkers,derived_seed)?);
                 reinit+=1;state.resident_contexts+=1;
+            }else if !forced_continuation&&b.migration_gap>0&&slot.as_ref().unwrap().best.rank().saturating_sub(best.rank())>=b.migration_gap{
+                let from=slot.as_ref().unwrap().best.rank();
+                *slot=None;*slot=Some(Pop::new(&best,arm,b.walkers,derived_seed)?);
+                migrations+=1;reinit+=1;
+                println!("[migration] {} rank {} -> {}",arm.label(),from,best.rank());
             }else if switched{state.state_reuses+=1;}
             slot.as_mut().unwrap()
         }else if m==Method::Population{
@@ -377,6 +397,8 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     final_diagnostics["reward_mode"]=json!(b.reward.name());
     final_diagnostics["min_dwell_quanta"]=json!(if keep{b.min_dwell_quanta}else{1});
     final_diagnostics["dwell_mode"]=json!(dwell_mode.name());
+    final_diagnostics["joint_mode"]=json!(b.joint_mode.name());
+    final_diagnostics["migration_gap"]=json!(b.migration_gap);
     final_diagnostics["max_arms"]=json!(if m==Method::Evolution{b.max_arms}else{32});
     final_diagnostics["selection_decisions"]=json!(dwell.decisions);
     final_diagnostics["held_epochs"]=json!(dwell.held_epochs);
@@ -397,7 +419,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
     publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
-    epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}
+    epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
     if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
     pretty(&trial_dir.join("result.json"),&outcome)?;
     println!("[{} / {}] completed: rank={} wall={:.2}s kernel={:.2}s target_time={:?}",c.id,m.name(),best.rank(),wall,kernel,time_to_target);
@@ -429,12 +451,17 @@ pub fn doctor(device:u32)->Result<()>{
     println!("GPU persistent handle smoke: verified both alternating populations");
     Ok(())
 }
-pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,budget:Budget)->Result<()>{
+pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,mut budget:Budget)->Result<()>{
     use_device(budget.device);
     let root=fs::canonicalize(root)?;
     let history=history.map(fs::canonicalize).transpose()?;
     let run=root.join("work/runs").join(format!("ats-{}",telemetry::id()));
     fs::create_dir_all(&run)?;
+    if let Some(path)=&budget.paired_data{
+        if fs::metadata(path)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
+        let bytes=fs::read(path)?;let pinned=run.join("inputs/paired-data.json");
+        core::atomic_write(&pinned,&bytes)?;budget.paired_sha256=Some(core::digest(&bytes));budget.paired_data=Some(pinned);
+    }
     for c in &mut cases{
         let s=c.load(&root)?;
         let path=run.join("inputs").join(format!("{}.scheme.txt",c.id));
@@ -455,6 +482,9 @@ pub fn resume(root:&Path,run:&Path)->Result<()>{
     execute(&root,&run,&manifest)
 }
 fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
+    if manifest.budget.joint_mode!=paired::Mode::Off&&(manifest.methods.iter().any(|m|*m!=Method::FrontierMl)||manifest.history.is_some()){
+        bail!("joint mode requires frontier-ml only and no online warm history");
+    }
     // One writer per campaign. Kernel-level state is not persisted across process restarts.
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).open(run.join("run.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("campaign is already active");}}
@@ -471,7 +501,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 let result=(||->Result<Publisher>{
                     let identity=repeat_dir.join("mv-id.json");
                     let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
-                    Publisher::open_id(s,&format!("ATS {} {} {} reward dwell={}/{} cap={} repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),manifest.budget.dwell_mode.name(),manifest.budget.min_dwell_quanta,manifest.budget.max_arms,repeat),&manifest.methods,eid)
+                    Publisher::open_id(s,&format!("ATS {} {} {} reward dwell={}/{} cap={} joint={} migration={} repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),manifest.budget.dwell_mode.name(),manifest.budget.min_dwell_quanta,manifest.budget.max_arms,manifest.budget.joint_mode.name(),manifest.budget.migration_gap,repeat),&manifest.methods,eid)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });
@@ -504,4 +534,77 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
     for r in &all{report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} |\n",r.case.id,r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s,r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into())));}
     core::atomic_write(&run.join("summary.md"),report.as_bytes())?;
     println!("Completed {} trials. Results: {}",all.len(),run.join("summary.md").display());Ok(())
+}
+
+/// Collect matched episodes using identical verified input and RNG seed for every arm.
+/// Horizon snapshots are nested within a single four-second (at q=0.5) trajectory.
+pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)->Result<()>{
+    use_device(config.device);
+    let root=fs::canonicalize(root)?;
+    let out=if config.out.is_absolute(){config.out.clone()}else{root.join(&config.out)};
+    let partial=out.with_extension("partial.json");
+    if out==partial||out.exists()||partial.exists(){bail!("paired output or partial file already exists");}
+    let start=Instant::now();
+    let mut ds=paired::Dataset{schema:1,complete:false,source_revision:source_revision(&root),created_utc:telemetry::now(),
+        config:config.clone(),groups:vec![],wall_s:0.0,kernel_s:0.0};
+    let publisher=if config.no_telemetry{None}else{match telemetry::configured_spool(){
+        Ok(Some(spool))=>match Publisher::open_definition(&spool,telemetry::paired_definition(&format!("ats-paired-{}",telemetry::id()))){Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
+        Ok(None)=>None,Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}
+    }};
+    let mut progress=vec![];let mut last=-30.0;let mut rollouts=0usize;let mut positive=0usize;
+    let result=(||->Result<()>{
+        for fmt in formats{
+            let naive=Scheme::naive_in(fmt,Ring::ZT);naive.verify().map_err(anyhow::Error::msg)?;
+            let mut input=naive.clone();
+            for index in 0..config.groups_per_format{
+                if index%3==0{input=naive.clone();}
+                let seed=config.seed.wrapping_add(ds.groups.len() as u64);
+                let mut arms=core::portfolio();arms.shuffle(&mut StdRng::seed_from_u64(seed^0x504149524544));
+                let mut group=paired::Group{format:fmt.to_string(),index,seed,input:input.to_text("ats","paired input"),input_hash:paired::hash(&input),rollouts:vec![]};
+                let mut winner=input.clone();
+                for arm in arms{
+                    let t=Instant::now();let mut pop=Pop::new(&input,arm,config.walkers,seed)?;
+                    let mut kernel=0.0;let mut count=Count::default();let mut snapshots=vec![];
+                    for q in 1..=8{
+                        let epoch=if q==1{t}else{Instant::now()};let mut launched=false;let mut steps=config.launch_steps;
+                        while !launched||epoch.elapsed().as_secs_f64()<config.quantum{
+                            let r=pop.g.step(steps).map_err(anyhow::Error::msg)?;
+                            launched=true;let ks=f64::from(r.kernel_ms)/1000.0;kernel+=ks;
+                            count.add_delta(r.counters,pop.last);pop.last=r.counters;
+                            if ks>0.25{steps=((steps as f64*0.15/ks) as u64).max(1);}
+                            else if ks<0.05{steps=steps.saturating_mul(2).min(config.launch_steps);}
+                            if r.best_rank<pop.best.rank(){
+                                let best=pop.g.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
+                                best.verify().map_err(anyhow::Error::msg)?;
+                                if best.rank()!=r.best_rank{bail!("paired GPU rank mismatch");}pop.best=best;
+                            }
+                        }
+                        if paired::QUANTA.contains(&q){
+                            snapshots.push(paired::Snapshot{quanta:q,wall_s:t.elapsed().as_secs_f64(),kernel_s:kernel,flips:count.flips,
+                                rank:pop.best.rank(),scheme:pop.best.to_text("ats","paired verified horizon")});
+                        }
+                    }
+                    if pop.best.rank()<winner.rank(){winner=pop.best.clone();}
+                    positive+=snapshots.iter().filter(|r|r.rank<input.rank()).count();
+                    ds.kernel_s+=kernel;rollouts+=1;group.rollouts.push(paired::Rollout{arm,snapshots});
+                    let wall=start.elapsed().as_secs_f64();
+                    if wall-last>=30.0{
+                        progress.push(json!({"wall_s":wall,"kernel_s":ds.kernel_s,"groups":ds.groups.len(),"rollouts":rollouts,"positive_horizons":positive}));
+                        if let Some(p)=&publisher{let mut map=Map::new();map.insert("paired-progress".into(),json!(progress));p.emit(map,"running");}last=wall;
+                    }
+                }
+                // Resolve equal-rank winners by actual rollout order, matching the loader.
+                if let Some(best)=group.rollouts.iter().filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank){winner=paired::checked(&best.scheme,fmt)?;}
+                println!("[paired] {} group {} rank {} -> {}",fmt,index,input.rank(),winner.rank());
+                input=winner;ds.groups.push(group);ds.wall_s=start.elapsed().as_secs_f64();
+                core::atomic_write(&partial,&serde_json::to_vec(&ds)?)?;
+            }
+        }
+        ds.complete=true;ds.wall_s=start.elapsed().as_secs_f64();
+        core::atomic_write(&out,&serde_json::to_vec(&ds)?)?;fs::remove_file(&partial)?;
+        println!("Paired dataset: {} groups, {} rollouts, wall {:.3}s, kernel {:.3}s: {}",ds.groups.len(),rollouts,ds.wall_s,ds.kernel_s,out.display());
+        Ok(())
+    })();
+    if let Some(p)=&publisher{progress.push(json!({"wall_s":start.elapsed().as_secs_f64(),"kernel_s":ds.kernel_s,"groups":ds.groups.len(),"rollouts":rollouts,"positive_horizons":positive}));let mut map=Map::new();map.insert("paired-progress".into(),json!(progress));p.emit(map,if result.is_ok(){"completed"}else{"failed"});}
+    result
 }

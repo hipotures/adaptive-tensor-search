@@ -101,6 +101,24 @@ The model trains from completed blocks only, with a chronological 80/20 split af
 
 For a first matched-seed comparison, use 180 s per trial, cap 12, local reward and the same 0.5 s observation quantum, varying only dwell mode. This is not yet a joint arm-duration optimizer, an adaptive early-stop policy, or evidence that duration selection improves final rank.
 
+## Matched episode collection and cross-family joint selection
+
+Generate a reusable local dataset without imported rank witnesses:
+
+```bash
+target/release/ats collect-paired --formats kk5,sw4,ul5,ug5 --groups-per-format 6 --quantum 0.5 --walkers 4096 --seed 1000 --device 0 --out work/paired/transfer-v1.json
+```
+
+Each group runs all eight original arms in randomized order with the same verified starting scheme and RNG seed. One independent rollout per arm yields nested exact snapshots after 1, 2, 4 and 8 quanta. These are correlated horizons, not independent trials. Every third group restarts from the naive tensor; the others derive the next input from the preceding group's best verified result. Actual wall/kernel costs, exact input and output witnesses and configuration are retained. Completed groups are written to a partial file; the final dataset is marked complete only after all groups finish. No catalog publication occurs during collection. A compact Machina Visualis progress dashboard uses the existing spool.
+
+```bash
+target/release/ats benchmark --case ww5-naive --policies frontier-ml --walker-state persistent --reward local --joint-mode learned --paired-data work/paired/transfer-v1.json --seconds 180 --quantum 0.5 --walkers 4096 --repeats 2 --seed 2 --device 0
+```
+
+Joint mode is opt-in and limited to Frontier ML, persistent state, local reward and the original eight arms. It replaces online arm selection and mutation with one shared frozen contextual Ridge over all 32 arm-duration combinations. The training target is verified rank gain per measured wall second, normalized relative to the best observed action within each matched group and centered across actions. Features encode arm, duration, duration-by-arm and action-by-tensor interactions. Leave-one-family-out validation must outperform both a fixed action selected from training families and uniform random selection on mean normalized gain. If accepted, refit on all eligible training families and retain 20% exploration; if rejected, use random fallback. The target family (including uu/ut and ug/gt twins) is excluded before fitting. At least three eligible families are required. The exact dataset is pinned and hashed per campaign and verified at load; generation cost and per-trial load/fit cost are reported separately. Training is frozen during target search. No online warm history is allowed in joint mode.
+
+Use `--joint-mode random` without `--paired-data` for the matched random control, and `--joint-mode off` for the existing online policy. The model scores candidate actions on the same global incumbent. Persistent populations may actually be at different schemes; fresh-start training versus persistent execution is an explicit transfer-distribution limitation, not a causal counterfactual for resident states. Optional `--migration-gap 2` reinitializes only a selected persistent population that is at least two ranks behind the incumbent, at block boundaries. Migration is disabled by default; compare it independently. Joint decisions, model acceptance, family folds, costs and grouped feature importance are recorded. The learned score is an action-ranking surrogate, not a proof of end-to-end search improvement.
+
 ## Results and resume
 
 The program prints the campaign directory under work/runs. Each trial stores its exact start and best schemes, epoch decisions, verified improvement times, observations and controller diagnostics. A compact summary.json and summary.md are regenerated after trials. The raw workspace is ignored by git. Preserve compact results and verified witnesses deliberately rather than committing the entire work tree.

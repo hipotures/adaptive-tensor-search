@@ -28,6 +28,7 @@ pub fn export(run:&Path,out:&Path,include_observations:bool)->Result<()>{
     let tmp=parent.join(format!(".ats-export-{}.tmp",crate::telemetry::id()));fs::create_dir(&tmp)?;
     let result=(||->Result<()>{
         if let Some(obj)=manifest.as_object_mut(){obj.remove("history");}
+        if let Some(b)=manifest["budget"].as_object_mut(){b.remove("paired_data");}
         if let Some(cases)=manifest["cases"].as_array_mut(){for c in cases{if let Some(obj)=c.as_object_mut(){obj.remove("seed");}}}
         let mut table=String::from("# Verified ATS trial results\n\n| Case | Repeat | Policy | Start | Best | Target | Wall s | Kernel s | Time to target s |\n|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
         for r in &mut rows{
