@@ -1,0 +1,303 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "demo-benchmark",
+  "version": 1,
+  "title": "Inference benchmark",
+  "description": "Synthetic measurements for demonstration.",
+  "datasets": [
+    {
+      "id": "metrics",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "time",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "decode",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "unit": "tokens/s",
+          "precision": 1
+        },
+        {
+          "id": "prefill",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "unit": "tokens/s"
+        },
+        {
+          "id": "vram",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": 24,
+          "unit": "GiB"
+        }
+      ]
+    },
+    {
+      "id": "latency",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "context",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 1,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "latency",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "unit": "s"
+        }
+      ]
+    },
+    {
+      "id": "grid",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "model",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "context",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "throughput",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "unit": "tokens/s"
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "decode",
+      "title": "Latest decode",
+      "kind": "kpi",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "decode",
+      "reduce": "last"
+    },
+    {
+      "id": "speed",
+      "title": "Prefill and decode",
+      "kind": "chart",
+      "datasets": [
+        "metrics"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": [
+          {
+            "type": "value",
+            "name": "Decode tok/s",
+            "min": 0
+          },
+          {
+            "type": "value",
+            "name": "Prefill tok/s",
+            "min": 0,
+            "position": "right"
+          }
+        ],
+        "series": [
+          {
+            "name": "Decode",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "decode"
+            },
+            "yAxisIndex": 0
+          },
+          {
+            "name": "Prefill",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "prefill"
+            },
+            "yAxisIndex": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "vram",
+      "title": "VRAM",
+      "kind": "chart",
+      "datasets": [
+        "metrics"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "GiB",
+          "min": 0,
+          "max": 24
+        },
+        "series": [
+          {
+            "name": "VRAM",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "vram"
+            },
+            "areaStyle": {}
+          }
+        ]
+      }
+    },
+    {
+      "id": "latency_plot",
+      "title": "Latency by context",
+      "kind": "chart",
+      "datasets": [
+        "latency"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "log",
+          "name": "Context tokens"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "Seconds",
+          "min": 0
+        },
+        "series": [
+          {
+            "type": "scatter",
+            "encode": {
+              "x": "context",
+              "y": "latency"
+            },
+            "name": "Latency"
+          }
+        ]
+      }
+    },
+    {
+      "id": "heat",
+      "title": "Throughput by context (tokens/s)",
+      "kind": "chart",
+      "datasets": [
+        "grid"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "category"
+        },
+        "visualMap": {
+          "min": 0,
+          "max": 200,
+          "dimension": 2,
+          "calculable": true,
+          "orient": "horizontal",
+          "left": "center",
+          "bottom": 0
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "encode": {
+              "x": "context",
+              "y": "model",
+              "value": "throughput"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "prefill",
+      "title": "Latest prefill",
+      "kind": "kpi",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "prefill",
+      "reduce": "last"
+    },
+    {
+      "id": "memory",
+      "title": "Memory in use",
+      "kind": "kpi",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "vram",
+      "reduce": "last"
+    }
+  ],
+  "layout": [
+    {
+      "title": "Performance",
+      "panels": [
+        {
+          "title": "Latest sample",
+          "columns": 3,
+          "widgets": [
+            "decode",
+            "prefill",
+            "memory"
+          ]
+        },
+        {
+          "title": "Speed and resource usage",
+          "columns": 2,
+          "widgets": [
+            "speed",
+            "vram"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Scaling",
+      "panels": [
+        {
+          "title": "Latency and throughput",
+          "columns": 2,
+          "widgets": [
+            "latency_plot",
+            "heat"
+          ]
+        }
+      ]
+    }
+  ]
+}

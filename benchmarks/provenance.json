@@ -1,0 +1,37 @@
+[
+  {
+    "repository": "hipotures/rad",
+    "commit": "1a7d283f26b32b102424ba71a9ee1e5cfb405533",
+    "path": "matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results/kk6_r102_zt.scheme.txt",
+    "git_blob": "c47032e9fba864c17ee0dcf872b9f0fc4b5bbd0a",
+    "destination": "benchmarks/seeds/kk6_r102_zt.scheme.txt"
+  },
+  {
+    "repository": "hipotures/rad",
+    "commit": "1a7d283f26b32b102424ba71a9ee1e5cfb405533",
+    "path": "matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results/kk6_r86_zt.scheme.txt",
+    "git_blob": "7977da2be92bf3f94dbc6fe95aeba91fdb054afb",
+    "destination": "benchmarks/seeds/kk6_r86_zt.scheme.txt"
+  },
+  {
+    "repository": "hipotures/rad",
+    "commit": "1a7d283f26b32b102424ba71a9ee1e5cfb405533",
+    "path": "matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results/ul6_r79_zt.scheme.txt",
+    "git_blob": "8c5cb06d0780d34f0a3e5e9fe7f7e108448a7ae3",
+    "destination": "benchmarks/seeds/ul6_r79_zt.scheme.txt"
+  },
+  {
+    "repository": "hipotures/rad",
+    "commit": "1a7d283f26b32b102424ba71a9ee1e5cfb405533",
+    "path": "matrix-multiplication-flip-graph/runs/20261129T1003Z-structured-formats-n6/results/ug7_r167_zt.scheme.txt",
+    "git_blob": "9cf12169d49f85954e7306bdb5bf196e92b8e5db",
+    "destination": "benchmarks/seeds/ug7_r167_zt.scheme.txt"
+  },
+  {
+    "repository": "hipotures/rad",
+    "commit": "1a7d283f26b32b102424ba71a9ee1e5cfb405533",
+    "path": "matrix-multiplication-flip-graph/runs/20261129T0925Z-structured-uu6/results/uu6_r50_zt.scheme.txt",
+    "git_blob": "dbb84cc8cfb317cc4f0bf4eeeff735c245537379",
+    "destination": "benchmarks/seeds/uu6_r50_zt.scheme.txt"
+  }
+]

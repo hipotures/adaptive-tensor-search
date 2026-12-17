@@ -1,0 +1,102 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "demo-benchmark",
+  "measurement_id": "sample-000001",
+  "definition_version": 1,
+  "observed_at": "2026-12-11T12:00:00.000Z",
+  "status": "running",
+  "datasets": {
+    "metrics": [
+      {
+        "time": "2026-12-11T12:00:00.000Z",
+        "decode": 93,
+        "prefill": 2500,
+        "vram": 19
+      }
+    ],
+    "latency": [
+      {
+        "context": 512,
+        "latency": 0.23
+      },
+      {
+        "context": 2048,
+        "latency": 0.93
+      },
+      {
+        "context": 8192,
+        "latency": 3.72
+      },
+      {
+        "context": 32768,
+        "latency": 14.89
+      },
+      {
+        "context": 131072,
+        "latency": 59.58
+      }
+    ],
+    "grid": [
+      {
+        "model": "A",
+        "context": "2k",
+        "throughput": 160
+      },
+      {
+        "model": "A",
+        "context": "8k",
+        "throughput": 135
+      },
+      {
+        "model": "A",
+        "context": "32k",
+        "throughput": 110
+      },
+      {
+        "model": "A",
+        "context": "128k",
+        "throughput": 85
+      },
+      {
+        "model": "B",
+        "context": "2k",
+        "throughput": 140
+      },
+      {
+        "model": "B",
+        "context": "8k",
+        "throughput": 115
+      },
+      {
+        "model": "B",
+        "context": "32k",
+        "throughput": 90
+      },
+      {
+        "model": "B",
+        "context": "128k",
+        "throughput": 65
+      },
+      {
+        "model": "C",
+        "context": "2k",
+        "throughput": 120
+      },
+      {
+        "model": "C",
+        "context": "8k",
+        "throughput": 95
+      },
+      {
+        "model": "C",
+        "context": "32k",
+        "throughput": 70
+      },
+      {
+        "model": "C",
+        "context": "128k",
+        "throughput": 45
+      }
+    ]
+  }
+}

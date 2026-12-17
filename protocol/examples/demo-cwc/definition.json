@@ -1,0 +1,543 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "demo-cwc",
+  "version": 1,
+  "title": "Constant weight code search",
+  "description": "Synthetic measurements for demonstration.",
+  "datasets": [
+    {
+      "id": "search",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "time",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "best",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "rate",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "unit": "moves/s"
+        },
+        {
+          "id": "acceptance",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "precision": 1
+        },
+        {
+          "id": "energy",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        }
+      ]
+    },
+    {
+      "id": "spectrum",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "distance",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "aligned",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "other",
+          "type": "integer"
+        },
+        {
+          "id": "seed",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "id": "events",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "time",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "event",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "detail",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "funnel",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "stage",
+          "type": "string"
+        },
+        {
+          "id": "n",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "id": "Normal",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "temperature",
+          "type": "number",
+          "quantization": 0.01,
+          "precision": 2
+        },
+        {
+          "id": "energy",
+          "type": "integer"
+        },
+        {
+          "id": "island",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "id": "Reheated",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "temperature",
+          "type": "number",
+          "quantization": 0.01,
+          "precision": 2
+        },
+        {
+          "id": "energy",
+          "type": "integer"
+        },
+        {
+          "id": "island",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "id": "Injected",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "temperature",
+          "type": "number",
+          "quantization": 0.01,
+          "precision": 2
+        },
+        {
+          "id": "energy",
+          "type": "integer"
+        },
+        {
+          "id": "island",
+          "type": "integer"
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "best",
+      "title": "Best code size",
+      "kind": "kpi",
+      "datasets": [
+        "search"
+      ],
+      "field": "best",
+      "reduce": "last"
+    },
+    {
+      "id": "best_plot",
+      "title": "Best feasible code",
+      "kind": "chart",
+      "datasets": [
+        "search"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": [
+          {
+            "type": "value",
+            "scale": true,
+            "minInterval": 1,
+            "name": "Size"
+          },
+          {
+            "type": "value",
+            "name": "Energy",
+            "minInterval": 1,
+            "position": "right"
+          }
+        ],
+        "series": [
+          {
+            "name": "Best",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "best"
+            },
+            "step": "end",
+            "markLine": {
+              "data": [
+                {
+                  "yAxis": 435,
+                  "name": "Seed"
+                }
+              ]
+            }
+          },
+          {
+            "type": "line",
+            "name": "Energy",
+            "encode": {
+              "x": "time",
+              "y": "energy"
+            },
+            "yAxisIndex": 1,
+            "areaStyle": {},
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "rates",
+      "title": "Move rate",
+      "kind": "chart",
+      "datasets": [
+        "search"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "name": "moves/s"
+        },
+        "series": [
+          {
+            "name": "Rate",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "rate"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "accept",
+      "title": "Acceptance",
+      "kind": "chart",
+      "datasets": [
+        "search"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "max": 100,
+          "name": "%"
+        },
+        "series": [
+          {
+            "name": "Acceptance",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "acceptance"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "spectrum_plot",
+      "title": "Distance spectrum",
+      "kind": "chart",
+      "datasets": [
+        "spectrum"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category",
+          "name": "Distance"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Seed",
+            "type": "bar",
+            "encode": {
+              "x": "distance",
+              "y": "seed"
+            }
+          },
+          {
+            "name": "Mod 4",
+            "type": "bar",
+            "encode": {
+              "x": "distance",
+              "y": "aligned"
+            },
+            "stack": "best"
+          },
+          {
+            "name": "Other",
+            "type": "bar",
+            "encode": {
+              "x": "distance",
+              "y": "other"
+            },
+            "stack": "best"
+          }
+        ]
+      }
+    },
+    {
+      "id": "events",
+      "title": "Milestones",
+      "kind": "table",
+      "datasets": [
+        "events"
+      ]
+    },
+    {
+      "id": "speed",
+      "title": "Throughput",
+      "kind": "kpi",
+      "datasets": [
+        "search"
+      ],
+      "field": "rate",
+      "reduce": "last"
+    },
+    {
+      "id": "pct",
+      "title": "Acceptance",
+      "kind": "kpi",
+      "datasets": [
+        "search"
+      ],
+      "field": "acceptance",
+      "reduce": "last"
+    },
+    {
+      "id": "energy",
+      "title": "Energy",
+      "kind": "kpi",
+      "datasets": [
+        "search"
+      ],
+      "field": "energy",
+      "reduce": "last"
+    },
+    {
+      "id": "funnel",
+      "title": "Selection funnel",
+      "datasets": [
+        "funnel"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "yAxis": {
+          "type": "category",
+          "inverse": true
+        },
+        "series": [
+          {
+            "name": "Count",
+            "type": "bar",
+            "encode": {
+              "x": "n",
+              "y": "stage"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "scatter",
+      "title": "Island populations",
+      "datasets": [
+        "Normal",
+        "Reheated",
+        "Injected"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "log",
+          "name": "Temperature"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1,
+          "name": "Energy"
+        },
+        "series": [
+          {
+            "name": "Normal",
+            "type": "scatter",
+            "symbolSize": 8,
+            "datasetIndex": 0,
+            "encode": {
+              "x": "temperature",
+              "y": "energy",
+              "tooltip": [
+                "island",
+                "temperature",
+                "energy"
+              ]
+            }
+          },
+          {
+            "name": "Reheated",
+            "type": "scatter",
+            "symbolSize": 8,
+            "datasetIndex": 1,
+            "encode": {
+              "x": "temperature",
+              "y": "energy",
+              "tooltip": [
+                "island",
+                "temperature",
+                "energy"
+              ]
+            }
+          },
+          {
+            "name": "Injected",
+            "type": "scatter",
+            "symbolSize": 8,
+            "datasetIndex": 2,
+            "encode": {
+              "x": "temperature",
+              "y": "energy",
+              "tooltip": [
+                "island",
+                "temperature",
+                "energy"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "Search",
+      "panels": [
+        {
+          "title": "Record",
+          "columns": 4,
+          "widgets": [
+            "best",
+            "speed",
+            "pct",
+            "energy"
+          ]
+        },
+        {
+          "title": "Feasible solution",
+          "columns": 1,
+          "widgets": [
+            "best_plot"
+          ]
+        },
+        {
+          "title": "Search dynamics",
+          "columns": 2,
+          "widgets": [
+            "rates",
+            "accept"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Diagnostics",
+      "panels": [
+        {
+          "title": "Current population",
+          "columns": 2,
+          "widgets": [
+            "funnel",
+            "scatter"
+          ]
+        },
+        {
+          "title": "Spectrum and milestones",
+          "columns": 2,
+          "widgets": [
+            "spectrum_plot",
+            "events"
+          ]
+        }
+      ]
+    }
+  ]
+}
