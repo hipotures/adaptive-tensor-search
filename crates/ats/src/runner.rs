@@ -1,5 +1,5 @@
 //! Native CUDA orchestration. Budget accounting uses monotonic wall time.
-use crate::{Budget,WalkerState,catalog,core::{self,Arm,Case},policy::{Method,Observation,Policy},telemetry::{self,Publisher}};
+use crate::{Budget,WalkerState,catalog,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress},telemetry::{self,Publisher}};
 use anyhow::{bail,Context,Result};
 use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
 use rand::{seq::SliceRandom,SeedableRng,rngs::StdRng};
@@ -93,13 +93,13 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
         let r:Outcome=serde_json::from_slice(&fs::read(&p)?)?;
         if r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
         let old=r.diagnostics["walker_state"].as_str().unwrap_or(if method==Method::Population{"population"}else if matches!(method,Method::Static|Method::StaticAdvanced){"continuous"}else{"restart"});
-        if old!=effective_state(method,b){continue;}
+        if old!=effective_state(method,b)||r.diagnostics["reward_mode"].as_str().unwrap_or("local")!=b.reward.name(){continue;}
         // An attempt is a directory relative to the per-method trial directory.
         let log_path=p.parent().unwrap().join(&r.attempt).join("observations.jsonl");
         let bytes=fs::read(&log_path)?;
         let mut count=0usize;
         for line in BufReader::new(bytes.as_slice()).lines(){let o:Observation=serde_json::from_str(&line?)?;
-            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.after>o.before||o.first_gain_s.is_some_and(|t|!t.is_finite()||t<0.0||t>o.elapsed)||((o.after<o.before)!=o.first_gain_s.is_some()){bail!("invalid training observation: {}",log_path.display());}
+            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.reward_mode!=b.reward||!o.valid_progress(){bail!("invalid training observation: {}",log_path.display());}
             observations.push(o);count+=1;
         }
         sources.push(json!({"case":r.case.id,"method":method.name(),"observations":count,"sha256":core::digest(&bytes),"training_wall_s":r.wall_s,"training_kernel_s":r.kernel_s}));
@@ -261,7 +261,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         state.peak_resident_walkers=state.peak_resident_walkers.max(state.resident_contexts*per_context as usize);
         let before=pop.best.rank();
         let context=if keep{pop.context(initial.rank(),c.target)}else{core::context(&pop.best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset)};
-        let mut epoch_kernel=0.0;let mut epoch_count=Count::default();let mut first_gain_s=None;
+        let mut epoch_kernel=0.0;let mut epoch_count=Count::default();let mut first_gain_s=None;let mut first_global_gain_s=None;let mut first_near_gain_s=None;
         let mut steps=b.launch_steps;
         // Limit normal launch duration to about 200 ms; a single launch is the non-preemptible unit.
         while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<b.seconds{
@@ -277,8 +277,11 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 s.verify().map_err(anyhow::Error::msg).context("GPU candidate verification")?;verify+=v0.elapsed().as_secs_f64();
                 pop.best=s;
                 pop.last_gain_active_s=pop.active_s+epoch_start.elapsed().as_secs_f64();
-                if first_gain_s.is_none(){first_gain_s=Some(epoch_start.elapsed().as_secs_f64());}
+                let gain_time=epoch_start.elapsed().as_secs_f64();
+                if first_gain_s.is_none(){first_gain_s=Some(gain_time);}
+                if pop.best.rank()<=global_before.saturating_add(1)&&first_near_gain_s.is_none(){first_near_gain_s=Some(gain_time);}
                 if pop.best.rank()<best.rank(){
+                    if first_global_gain_s.is_none(){first_global_gain_s=Some(gain_time);}
                     best=pop.best.clone();last_improvement=t0.elapsed().as_secs_f64();
                     if publi.is_some(){rank_events.push(rank_row(last_improvement,kernel,best.rank()));}
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
@@ -302,10 +305,12 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             last_rate=epoch_count.reductions as f64/(epoch_count.flips.max(1) as f64)*1000.0;
             last_reset=epoch_count.resets as f64/(epoch_count.plus.max(1) as f64);
             pop.last_rate=last_rate;pop.last_reset=last_reset;
-            let o=Observation{arm,context,before,after:pop.best.rank(),elapsed,horizon:b.quantum,terminal:false,first_gain_s};
+            let o=Observation{arm,context,before,after:pop.best.rank(),elapsed,horizon:b.quantum,terminal:false,first_gain_s,reward_mode:b.reward,global:Some(GlobalProgress{before:global_before,after:best.rank(),first_gain_s:first_global_gain_s,first_near_gain_s})};
+            if !o.valid_progress(){bail!("inconsistent verified reward events");}
+            let reward=o.reward();let reward_label=o.label();
             log(&mut obs_log,&o)?;policy.observe(selected,o);
             log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
-                "global_before":global_before,"global_best":best.rank(),"local_best":pop.best.rank(),"walker_state":effective_state(m,b),"state":state,"flips":epoch_count.flips,"misses":epoch_count.misses,
+                "reward_mode":b.reward.name(),"reward":reward,"reward_label":reward_label,"global_before":global_before,"global_best":best.rank(),"local_best":pop.best.rank(),"walker_state":effective_state(m,b),"state":state,"flips":epoch_count.flips,"misses":epoch_count.misses,
                 "reductions":epoch_count.reductions,"plus":epoch_count.plus,"resets":epoch_count.resets,
                 "migrations":migrations,"reinitializations":reinit,"learning":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
         }
@@ -325,6 +330,15 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut final_diagnostics=policy.diagnostics();
     final_diagnostics["feature_importance"]=json!(policy.feature_importance());
     final_diagnostics["walker_state"]=json!(effective_state(m,b));
+    final_diagnostics["reward_mode"]=json!(b.reward.name());
+    let local_rows=&policy.history[warm_n..];
+    final_diagnostics["reward_events"]=json!({
+        "local_gain_epochs":local_rows.iter().filter(|o|o.first_gain_s.is_some()).count(),
+        "global_gain_epochs":local_rows.iter().filter(|o|o.global.as_ref().is_some_and(|g|g.first_gain_s.is_some())).count(),
+        "near_frontier_only_epochs":local_rows.iter().filter(|o|o.global.as_ref().is_some_and(|g|g.first_gain_s.is_none()&&g.first_near_gain_s.is_some())).count(),
+        "positive_labels":local_rows.iter().filter(|o|o.label()==Some(1.0)).count(),
+        "reward_sum":local_rows.iter().map(Observation::reward).sum::<f64>()
+    });
     final_diagnostics["state"]=json!(state);
     final_diagnostics["estimated_resident_upper_bytes"]=json!(estimated_bytes);
     final_diagnostics["walkers_per_context"]=json!(if m==Method::Population{b.walkers/4}else{b.walkers});
@@ -408,7 +422,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 let result=(||->Result<Publisher>{
                     let identity=repeat_dir.join("mv-id.json");
                     let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
-                    Publisher::open_id(s,&format!("ATS {} {} repeat {}",c.id,manifest.budget.walker_state.name(),repeat),&manifest.methods,eid)
+                    Publisher::open_id(s,&format!("ATS {} {} {} reward repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),repeat),&manifest.methods,eid)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });

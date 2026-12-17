@@ -72,7 +72,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         json!({"id":"target-time","title":"Time to target (lower is better)","kind":"chart","datasets":["target-cost"],"description":"Censored bars are elapsed budgets of unsuccessful completed trials, not observed hit times.","option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"category","inverse":true},"series":[{"type":"bar","name":"Target reached","stack":"target","encode":{"x":"hit_s","y":"policy"}},{"type":"bar","name":"Censored","stack":"target","encode":{"x":"censored_s","y":"policy"}}]}}),
         chart("interval-throughput","Interval flip throughput",&sets,"elapsed_s","interval_flips_per_s","Wall time (s)",false,methods),
         chart("observations","Collected observations",&sets,"elapsed_s","observations","Wall time (s)",true,methods),
-        chart("positive-labels","Positive labels at horizon",&sets,"elapsed_s","positive_labels","Wall time (s)",true,methods),
+        chart("positive-labels","Positive reward-event labels at horizon",&sets,"elapsed_s","positive_labels","Wall time (s)",true,methods),
         chart("fits","Model fit attempts",&sets,"elapsed_s","fits","Wall time (s)",true,methods),
         chart("throughput","Cumulative flip throughput",&sets,"elapsed_s","flips_per_s","Wall time (s)",false,methods),
         chart("plateau","Time since last verified improvement",&sets,"elapsed_s","plateau_s","Wall time (s)",false,methods),

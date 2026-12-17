@@ -31,3 +31,7 @@ The opt-in persistent mode holds an independent FMM handle per arm and schedules
 ## Live record publication
 
 Publication is opt-in. The verified incumbent is durably queued before continuing search; a separate CPU worker performs fresh catalog comparison, independent exact verification and scoped audited Git publication. Local queue persistence and concurrent CPU/network activity are potential measurement confounders. Compare policies with publication disabled for tightly controlled timing. RaD owns the mathematical catalog; ATS does not modify generated scorecard files. Publication failure never invalidates local evidence. A successful push does not guarantee immediate UI refresh: the independent RaD CI must complete.
+
+## Reward ablation
+
+Local, Global and Hybrid use the same search engine and policy implementation. Local rewards local incumbent gains; Global rewards only trial-wide verified incumbent gains; Hybrid adds a quarter-weight local gain only when no global improvement occurs and the local result reaches within one rank of the global incumbent at epoch entry. All event times refer to exact verification. Classifier labels follow the selected objective and incomplete no-event horizons remain censored. Do not mix training histories from different reward modes. The feature vector and the maximum number of arms remain unchanged to isolate this intervention. Compare final rank and censored time-to-target, not reward sums across modes.

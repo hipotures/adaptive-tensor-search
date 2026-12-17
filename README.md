@@ -74,6 +74,12 @@ Persistent policies score each initialized arm using its own current best scheme
 
 Use the same seeds and budgets for a paired restart-mode reference; previous results remain usable as preliminary comparisons. The GPU doctor alternates two resident contexts and checks verified rank/counter continuity.
 
+## Reward objective ablation
+
+Pass `--reward local|global|hybrid` to benchmark or search. Local is the historical default. Global rewards only a verified decrease in the trial-wide incumbent. Hybrid rewards global gain identically to Global; when there is no global gain, it grants 25% of the clipped local gain only if the local incumbent reaches within one rank of the global incumbent at epoch entry. Gains are clipped at four ranks, divided by four and discounted for epoch overruns as before. Classifiers predict the corresponding event by their decision horizon (Hybrid includes either global or qualifying near-frontier events); classification probability remains a surrogate for reward magnitude, not an exact expected hybrid reward.
+
+All observations retain local and global before/after ranks and first event times. Diagnostics report local, global and near-frontier-only epochs, positive labels and reward sum. History is accepted only from matching reward modes and walker-state modes. Old observations and manifests default to Local; new modes require global event evidence. Dashboard titles identify the reward mode. This ablation deliberately leaves context features, arm limits, CUDA and scheduling unchanged. Compare equal time budgets and matched seeds; a sparse global signal may make model activation harder.
+
 ## Results and resume
 
 The program prints the campaign directory under work/runs. Each trial stores its exact start and best schemes, epoch decisions, verified improvement times, observations and controller diagnostics. A compact summary.json and summary.md are regenerated after trials. The raw workspace is ignored by git. Preserve compact results and verified witnesses deliberately rather than committing the entire work tree.

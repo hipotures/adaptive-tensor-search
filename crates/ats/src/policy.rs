@@ -11,6 +11,19 @@ impl Method {
     pub fn all()->Vec<Self>{vec![Self::Static,Self::StaticAdvanced,Self::Restart,Self::Random,Self::FrontierMl,Self::Contextual,Self::Neural,Self::Evolution,Self::Population]}
     pub fn name(self)->&'static str{match self{Self::Static=>"static",Self::StaticAdvanced=>"static-advanced",Self::Restart=>"restart",Self::Random=>"random",Self::FrontierMl=>"frontier-ml",Self::Contextual=>"contextual",Self::Neural=>"neural",Self::Evolution=>"evolution",Self::Population=>"population"}}
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
+#[serde(rename_all="kebab-case")]
+pub enum RewardMode{#[default] Local,Global,Hybrid}
+impl RewardMode{
+    pub fn name(self)->&'static str{match self{Self::Local=>"local",Self::Global=>"global",Self::Hybrid=>"hybrid"}}
+}
+/// Global and near-frontier events are measured after exact verification.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct GlobalProgress{
+    pub before:usize,pub after:usize,
+    pub first_gain_s:Option<f64>,
+    pub first_near_gain_s:Option<f64>,
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Observation {
     pub arm: Arm,
@@ -21,19 +34,48 @@ pub struct Observation {
     pub horizon: f64,
     pub terminal: bool,
     pub first_gain_s: Option<f64>,
+    #[serde(default)]
+    pub reward_mode:RewardMode,
+    #[serde(default)]
+    pub global:Option<GlobalProgress>,
 }
 impl Observation {
     pub fn reward(&self)->f64{
-        let gain=self.before.saturating_sub(self.after) as f64;
-        // Fixed-horizon rank gain, clipped to avoid one large early descent dominating.
-        gain.min(4.0)/4.0 * (self.horizon/self.elapsed.max(self.horizon)).min(1.0)
+        let local=self.before.saturating_sub(self.after) as f64;
+        let global=self.global.as_ref().map_or(0.0,|g|g.before.saturating_sub(g.after) as f64);
+        // Hybrid gives a quarter-weight local bonus only when a verified local gain
+        // reaches within one rank of the incumbent at epoch entry, and no global gain occurs.
+        let gain=match self.reward_mode{
+            RewardMode::Local=>local.min(4.0),
+            RewardMode::Global=>global.min(4.0),
+            RewardMode::Hybrid=>if global>0.0{global.min(4.0)}
+                else if self.global.as_ref().is_some_and(|g|g.first_near_gain_s.is_some()){0.25*local.min(4.0)}else{0.0}
+        };
+        gain/4.0 * (self.horizon/self.elapsed.max(self.horizon)).min(1.0)
     }
     pub fn label_at(&self,h:f64)->Option<f64>{
-        if self.first_gain_s.is_some_and(|t|t<=h){Some(1.0)}
+        let first=match self.reward_mode{
+            RewardMode::Local=>self.first_gain_s,
+            RewardMode::Global=>self.global.as_ref().and_then(|g|g.first_gain_s),
+            RewardMode::Hybrid=>self.global.as_ref().and_then(|g|match (g.first_gain_s,g.first_near_gain_s){
+                (Some(a),Some(b))=>Some(a.min(b)),(a,b)=>a.or(b)
+            })
+        };
+        if first.is_some_and(|t|t<=h){Some(1.0)}
         else if self.elapsed>=h{Some(0.0)}
         else{None}
     }
     pub fn label(&self)->Option<f64>{self.label_at(self.horizon)}
+    pub fn valid_progress(&self)->bool{
+        let valid_time=|t:Option<f64>|t.is_none_or(|t|t.is_finite()&&t>=0.0&&t<=self.elapsed);
+        if self.after>self.before||!valid_time(self.first_gain_s)||((self.after<self.before)!=self.first_gain_s.is_some()){return false;}
+        match &self.global{
+            None=>self.reward_mode==RewardMode::Local,
+            Some(g)=>g.after<=g.before&&g.before<=self.before&&g.after<=self.after&&valid_time(g.first_gain_s)&&valid_time(g.first_near_gain_s)
+                &&((g.after<g.before)==g.first_gain_s.is_some())
+                &&((self.after<self.before&&self.after<=g.before.saturating_add(1))==g.first_near_gain_s.is_some())
+        }
+    }
 }
 #[derive(Clone,Default)]
 struct Stats { n:f64, sum:f64, sq:f64, seen:usize }
@@ -343,7 +385,7 @@ mod tests{
     use super::*;
     #[test]fn all_policies_choose_legal_arms(){
         for m in Method::all(){let mut p=Policy::new(m,5,None,5.0);let x=[0.2;CONTEXT];
-            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None}});}
+            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None},reward_mode:RewardMode::Local,global:None});}
         }
     }
     #[test]fn importance_mapping_and_normalization(){
@@ -362,6 +404,24 @@ mod tests{
         let scores=permutation_brier(&net,&[a.as_slice(),b.as_slice()],&[0.0,1.0],1);
         assert_eq!(scores,vec![0.0;FEATURES]);
     }
-    #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false,first_gain_s:None};assert_eq!(o.label(),None);o.after=9;o.first_gain_s=Some(0.5);assert_eq!(o.label(),Some(1.0));}
+    #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false,first_gain_s:None,reward_mode:RewardMode::Local,global:None};assert_eq!(o.label(),None);o.after=9;o.first_gain_s=Some(0.5);assert_eq!(o.label(),Some(1.0));}
+    #[test]fn reward_modes_and_censoring(){
+        let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:80,after:70,elapsed:0.5,horizon:0.5,terminal:false,first_gain_s:Some(0.1),reward_mode:RewardMode::Local,
+            global:Some(GlobalProgress{before:65,after:65,first_gain_s:None,first_near_gain_s:None})};
+        assert!(o.valid_progress());assert_eq!(o.reward(),1.0);assert_eq!(o.label(),Some(1.0));
+        o.reward_mode=RewardMode::Global;assert_eq!(o.reward(),0.0);assert_eq!(o.label(),Some(0.0));
+        o.reward_mode=RewardMode::Hybrid;assert_eq!(o.reward(),0.0);assert_eq!(o.label(),Some(0.0));
+        o.before=67;o.after=66;o.global.as_mut().unwrap().first_near_gain_s=Some(0.2);
+        assert!(o.valid_progress());assert_eq!(o.reward(),0.0625);assert_eq!(o.label_at(0.1),None);assert_eq!(o.label(),Some(1.0));
+        o.reward_mode=RewardMode::Global;assert_eq!(o.reward(),0.0);
+        o.after=64;let g=o.global.as_mut().unwrap();g.after=64;g.first_gain_s=Some(0.3);
+        assert!(o.valid_progress());assert_eq!(o.reward(),0.25);assert_eq!(o.label_at(0.2),None);assert_eq!(o.label(),Some(1.0));
+        o.reward_mode=RewardMode::Hybrid;assert_eq!(o.reward(),0.25);
+        o.global.as_mut().unwrap().first_gain_s=None;assert!(!o.valid_progress());
+        o.global=None;assert!(!o.valid_progress());
+        o.reward_mode=RewardMode::Local;assert!(o.valid_progress());
+        let mut v=serde_json::to_value(&o).unwrap();v.as_object_mut().unwrap().remove("reward_mode");v.as_object_mut().unwrap().remove("global");
+        let old:Observation=serde_json::from_value(v).unwrap();assert_eq!(old.reward_mode,RewardMode::Local);assert!(old.valid_progress());
+    }
     #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0..100{l.update(&x,1.0);}assert!(l.score(&x)>before);}
 }

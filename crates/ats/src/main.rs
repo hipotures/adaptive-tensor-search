@@ -8,7 +8,7 @@ mod runner;
 use anyhow::{bail,Result};
 use clap::{Parser,Subcommand};
 use std::path::PathBuf;
-use policy::Method;
+use policy::{Method,RewardMode};
 
 #[derive(Parser)]
 #[command(name="ats",version,about="Adaptive Tensor Search — reproducible Rust/CUDA experiments")]
@@ -53,6 +53,10 @@ struct Budget{
     #[arg(long,value_enum,default_value="restart")]
     #[serde(default)]
     walker_state:WalkerState,
+    /// Learning objective; local preserves historical behavior.
+    #[arg(long,value_enum,default_value="local")]
+    #[serde(default)]
+    reward:RewardMode,
     /// Conservative upper bound on estimated persistent GPU allocations, not free VRAM.
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
