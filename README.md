@@ -231,3 +231,66 @@ Feature importance is shown in two compact heatmaps (15 context and 20 action fe
 ## Status
 
 Initial research implementation; no measured performance advantage or GPU verification is claimed until tests execute on the target hardware. See docs/EXPERIMENTS.md for experimental controls, docs/PROVENANCE.md for pinned imports.
+
+
+## Trial-wide time control and planned screening
+
+The default `--budget-mode fixed` is unchanged. For record discovery use
+`--budget-mode plateau --seconds 180 --stagnation-limit 300`, or
+`--budget-mode adaptive` with the same minimum and stagnation limit.
+Only a strictly lower, exactly verified global rank resets the stagnation
+clock. The minimum overrides an earlier stagnation deadline. The optional
+`--max-seconds 3600` is an independent absolute cap. One non-preemptible
+launch and verification/reporting can overrun a boundary slightly. Reaching
+the catalog target alone never stops a trial.
+
+Adaptive mode checks every `--budget-check-interval 30` seconds after the
+minimum. A frozen logistic controller predicts a global gain in the next
+check interval. A recent gain protects against an early model stop.
+Without a validated, in-support model, adaptive mode falls back to the
+plateau rule, not a fabricated probability. The hard stagnation deadline
+always wins. Every decision is retained in budget-decisions.jsonl and the
+final diagnostics record the rank at the nominal minimum, model validation,
+training cost and stop reason. Use equal fixed budgets or the recorded
+minimum checkpoints for algorithm comparisons; adaptive final ranks consume
+different amounts of compute.
+
+Prepare a frozen model dataset from explicitly selected **completed fixed**
+campaigns (with long enough follow-up beyond the future minimum):
+
+```bash
+ats prepare-budget-data --run work/runs/ats-EXAMPLE1 --run work/runs/ats-EXAMPLE2 --out work/budget/traces-v1.json
+```
+
+Supply it with `--budget-data work/budget/traces-v1.json`. Training excludes
+the target family and symmetry twins, requires matched solver settings and
+at least three other families, and validates against held-out families with
+AUC and Brier gates. Only complete non-overlapping future windows after the
+minimum enter the training labels; unfinished windows are censored. Initial
+and final witnesses are independently verified; intermediate gain timestamps
+are producer-verified logs. Training on 180 s trials cannot validate a
+predictor for decisions after 180 s. Collect longer fixed trials before
+claiming a learned extension policy is effective. Training sources must
+come from a comparable GPU/device environment. The model uses only past
+rank trajectory features, never target witnesses.
+
+```bash
+ats screen --formats wt5,kt6,st6,ww5,sk6,ss6 \\
+  --algorithms static-advanced,random-joint,paired-ridge --repeats 1 \\
+  --session "$session" --experiment "Adaptive screening" \\
+  --catalog-snapshot work/rank-catalog.json \\
+  --paired-data work/paired/transfer-v1.json --walker-state persistent \\
+  --budget-mode adaptive --seconds 180 --stagnation-limit 300 \\
+  --quantum 0.5 --walkers 4096 --seed 6
+```
+
+The screen freezes its plan and input files before running sequential child
+campaigns. Planned trial count = distinct formats × algorithms × repeats.
+Optional `--start-dir` selects verified <format>.scheme.txt inputs instead
+of naive starts. The pinned ZT reference determines the target when present.
+Each dashboard reports its allocated slot range and number of durably completed
+trials. Machina Visualis counts unique slots, not dashboard registrations.
+Ordinary search/benchmark campaigns also report planned counts. The screen
+stops on a child error; completed child results and ordinary per-campaign
+resume remain available. Automatic whole-screen resume is not implemented.
+Existing sessions without plans keep their historical observed counts.

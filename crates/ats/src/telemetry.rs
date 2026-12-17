@@ -136,6 +136,19 @@ pub fn add_rank_reference(d:&mut Value){
     d["widgets"].as_array_mut().unwrap().push(json!({"id":"rank-reference","title":"Pinned rank reference","kind":"table","datasets":["rank-reference"]}));
     d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Catalog reference","columns":1,"widgets":["rank-reference"]}));
 }
+pub fn add_search_control(d:&mut Value){
+    d["datasets"].as_array_mut().unwrap().extend([
+        json!({"id":"plan-progress","mode":"snapshot","dimensions":[dim("plan_id","string"),dim("total","integer"),dim("offset","integer"),dim("slots","integer"),dim("completed","integer")]}),
+        json!({"id":"budget-state","mode":"snapshot","dimensions":[dim("policy","string"),dim("mode","string"),number("minimum_s","s",false),
+            number("stagnation_limit_s","s",true),number("maximum_s","s",true),number("elapsed_s","s",false),number("stagnation_s","s",false),
+            number("probability","",true),dim("model_active","boolean"),dim("reason","string"),{"id":"rank_at_minimum","type":"integer","nullable":true}]})
+    ]);
+    d["widgets"].as_array_mut().unwrap().extend([
+        json!({"id":"plan-progress","title":"Planned trials","kind":"table","datasets":["plan-progress"]}),
+        json!({"id":"budget-state","title":"Trial time control","kind":"table","datasets":["budget-state"]})
+    ]);
+    d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Search control","columns":2,"widgets":["plan-progress","budget-state"]}));
+}
 pub fn paired_definition(id:&str)->Value{
     let widgets:Vec<Value>=[("groups","Completed matched groups"),("rollouts","Completed GPU rollouts"),("positive_horizons","Horizons with verified rank gains"),("kernel_s","Cumulative kernel seconds")].into_iter().map(|(field,title)|
         json!({"id":field,"title":title,"kind":"chart","datasets":["paired-progress"],"option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"value","scale":true},"series":[{"type":"line","showSymbol":false,"encode":{"x":"wall_s","y":field}}]}})).collect();
