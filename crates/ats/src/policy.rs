@@ -412,11 +412,13 @@ mod tests{
         o.reward_mode=RewardMode::Global;assert_eq!(o.reward(),0.0);assert_eq!(o.label(),Some(0.0));
         o.reward_mode=RewardMode::Hybrid;assert_eq!(o.reward(),0.0);assert_eq!(o.label(),Some(0.0));
         o.before=67;o.after=66;o.global.as_mut().unwrap().first_near_gain_s=Some(0.2);
-        assert!(o.valid_progress());assert_eq!(o.reward(),0.0625);assert_eq!(o.label_at(0.1),None);assert_eq!(o.label(),Some(1.0));
+        assert!(o.valid_progress());assert_eq!(o.reward(),0.0625);assert_eq!(o.label_at(0.1),Some(0.0));assert_eq!(o.label(),Some(1.0));
         o.reward_mode=RewardMode::Global;assert_eq!(o.reward(),0.0);
         o.after=64;let g=o.global.as_mut().unwrap();g.after=64;g.first_gain_s=Some(0.3);
-        assert!(o.valid_progress());assert_eq!(o.reward(),0.25);assert_eq!(o.label_at(0.2),None);assert_eq!(o.label(),Some(1.0));
+        assert!(o.valid_progress());assert_eq!(o.reward(),0.25);assert_eq!(o.label_at(0.2),Some(0.0));assert_eq!(o.label(),Some(1.0));
         o.reward_mode=RewardMode::Hybrid;assert_eq!(o.reward(),0.25);
+        let mut incomplete=o.clone();incomplete.after=67;incomplete.first_gain_s=None;incomplete.elapsed=0.1;incomplete.global=Some(GlobalProgress{before:65,after:65,first_gain_s:None,first_near_gain_s:None});
+        assert!(incomplete.valid_progress());assert_eq!(incomplete.label(),None);
         o.global.as_mut().unwrap().first_gain_s=None;assert!(!o.valid_progress());
         o.global=None;assert!(!o.valid_progress());
         o.reward_mode=RewardMode::Local;assert!(o.valid_progress());
