@@ -91,6 +91,16 @@ The allocation estimate uses the selected Evolution cap. Selection decisions, fo
 
 Compare cap-only, dwell-only and combined variants against the historical Local persistent result, using identical starting schemes, seeds and trial budgets. A lower cap changes the available arm portfolio; longer dwell changes the timing of exploration and mutation opportunities. Neither is assumed superior before measurement.
 
+## Learned duration (experimental)
+
+In persistent mode, `--dwell-mode fixed` (default) retains the minimum-block behavior above. `--dwell-mode random` and `--dwell-mode learned` require `--min-dwell-quanta 1` and offer 1, 2, 4 or 8 observation quanta per selection, limited by remaining trial time. At 0.5 s per quantum these correspond to 0.5, 1, 2 and 4 s. Other policies (static/restart/original population) retain their previous scheduling behavior.
+
+This first implementation is hierarchical: the existing policy selects the arm, then a separate shared contextual Ridge model chooses the duration for that arm. Its inputs include the existing 35 features, pre-decision global rank gap, active and inactive time, recent verified local rank velocity, prior switch frequency, proposed duration and duration-context interaction features. All inputs are measured before the action. The objective is the sum of the configured clipped epoch rewards before overrun discount, divided by measured block wall time. It does not interpret local reduction counters as verified gain.
+
+The model trains from completed blocks only, with a chronological 80/20 split after 24 blocks and refits every four. It activates only if holdout MAE beats both a constant mean and a context-only Ridge without duration features. Before activation or after rejection, duration selection is uniform random; accepted models retain 20% random exploration. The random-duration control uses the same candidate set but never trains a duration model. Both retain the original fixed-quantum observations and arm policy. Duration features and interactions appear under Duration Ridge in the existing feature importance charts only when accepted. Duration training cost is included in overall model training time; individual blocks and censored tails are recorded in duration-blocks.jsonl, with counts, validation metrics and selection reasons summarized in diagnostics. The duration model is cold-started in each trial; old observations do not constitute duration training data.
+
+For a first matched-seed comparison, use 180 s per trial, cap 12, local reward and the same 0.5 s observation quantum, varying only dwell mode. This is not yet a joint arm-duration optimizer, an adaptive early-stop policy, or evidence that duration selection improves final rank.
+
 ## Results and resume
 
 The program prints the campaign directory under work/runs. Each trial stores its exact start and best schemes, epoch decisions, verified improvement times, observations and controller diagnostics. A compact summary.json and summary.md are regenerated after trials. The raw workspace is ignored by git. Preserve compact results and verified witnesses deliberately rather than committing the entire work tree.

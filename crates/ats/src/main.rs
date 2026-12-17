@@ -3,6 +3,7 @@ mod policy;
 mod telemetry;
 mod export;
 mod catalog;
+mod duration;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -65,6 +66,10 @@ struct Budget{
     #[arg(long,default_value_t=1)]
     #[serde(default="default_min_dwell_quanta")]
     min_dwell_quanta:usize,
+    /// Choose duration blocks using a fixed schedule, a random control or a validated contextual model.
+    #[arg(long,value_enum,default_value="fixed")]
+    #[serde(default)]
+    dwell_mode:duration::Mode,
     /// Conservative upper bound on estimated persistent GPU allocations, not free VRAM.
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
@@ -84,6 +89,7 @@ impl Budget{
         if !(1..=200000).contains(&self.launch_steps){bail!("launch_steps must be in [1,200000]");}
         if !(8..=32).contains(&self.max_arms){bail!("max-arms must be in [8,32]");}
         if !(1..=64).contains(&self.min_dwell_quanta){bail!("min-dwell-quanta must be in [1,64]");}
+        if self.dwell_mode!=duration::Mode::Fixed&&(self.walker_state!=WalkerState::Persistent||self.min_dwell_quanta!=1){bail!("random/learned dwell requires persistent state and min-dwell-quanta=1");}
         if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
         if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}

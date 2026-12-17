@@ -138,7 +138,7 @@ fn brier(y:&[f64],p:&[f64])->f64{y.iter().zip(p).map(|(a,b)|(a-b).powi(2)).sum::
 fn diverse(y:&[f64],n:usize)->bool{let k=y.iter().filter(|&&v|v>0.5).count(); k>=n && y.len()-k>=n}
 
 // Ordered exactly as core::context and core::features. Keep the two feature blocks separate in telemetry.
-const FEATURE_NAMES: [&str; FEATURES] = [
+pub(crate) const FEATURE_NAMES: [&str; FEATURES] = [
     "dim_a", "dim_b", "dim_c", "rank_ratio", "target_gap",
     "density_a", "density_b", "density_c", "shared_a", "shared_b", "shared_c",
     "max_shared_group", "plateau_age", "last_reduction_rate", "last_reset_rate",
@@ -282,6 +282,7 @@ impl Dwell {
     pub fn locked_arm(&self)->Option<usize>{
         if self.remaining>0{self.arm}else{None}
     }
+    pub fn set_next_quanta(&mut self,n:usize){assert!(n>=1&&self.locked_arm().is_none());self.minimum=n;}
     pub fn record(&mut self,arm:usize){
         if let Some(locked)=self.locked_arm(){
             assert_eq!(arm,locked);
@@ -294,6 +295,7 @@ impl Dwell {
 
 pub struct Policy{
     pub method:Method,pub arms:Vec<Arm>,pub history:Vec<Observation>,
+    duration_importance:Vec<FeatureImportance>,duration_diagnostics:serde_json::Value,
     arm_limit:usize, stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, horizon:f64, pub fits:usize,pub train_ms:f64,
 }
 impl Policy{
@@ -303,7 +305,7 @@ impl Policy{
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
         if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
         let n=arms.len();
-        Self{method,arms,history:Vec::new(),arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
+        Self{method,arms,history:Vec::new(),duration_importance:vec![],duration_diagnostics:serde_json::Value::Null,arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
     }
     pub fn set_arm_limit(&mut self,limit:usize){assert!((8..=32).contains(&limit));assert!(self.arms.len()<=limit);self.arm_limit=limit;}
     pub fn restore(&mut self,arms:Vec<Arm>,history:Vec<Observation>){
@@ -317,12 +319,15 @@ impl Policy{
         self.models=Models::fit(&self.history,self.method,self.seed,self.horizon);
         self.train_ms+=t.elapsed().as_secs_f64()*1000.0;self.fits+=1;
     }
+    pub fn update_duration(&mut self,diagnostics:serde_json::Value,importance:Vec<FeatureImportance>,fit_ms:f64){
+        self.duration_diagnostics=diagnostics;self.duration_importance=importance;self.train_ms+=fit_ms;
+    }
     pub fn diagnostics(&self)->serde_json::Value{
-        serde_json::json!({"fits":self.fits,"training_ms":self.train_ms,"auc":self.models.auc,"brier":self.models.brier,"baseline_brier":self.models.baseline_brier,
+        serde_json::json!({"fits":self.fits,"training_ms":self.train_ms,"duration":self.duration_diagnostics,"auc":self.models.auc,"brier":self.models.brier,"baseline_brier":self.models.baseline_brier,
             "ridge_active":self.models.ridge.is_some(),"gbdt_active":self.models.tree.is_some(),"logistic_active":!self.models.horizons.is_empty(),"horizon_models":self.models.horizons.iter().map(|(h,_,a,b,p)|serde_json::json!({"seconds":h,"auc":a,"brier":b,"baseline_brier":p})).collect::<Vec<_>>(),"neural_active":self.models.neural.is_some()})
     }
     pub fn feature_importance(&self)->Vec<FeatureImportance>{
-        let mut rows=Vec::new();
+        let mut rows=self.duration_importance.clone();
         if let Some(m)=&self.models.tree{
             rows.extend(importance_rows(self.method,"GBDT","normalized split gain",&m.feature_gain));
         }
@@ -421,6 +426,7 @@ mod tests{
         let mut old=Dwell::new(1);
         for i in 0..10{assert_eq!(old.locked_arm(),None);old.record(i);}
         assert_eq!(old.decisions,10);assert_eq!(old.held_epochs,0);
+        old.set_next_quanta(3);old.record(7);assert_eq!(old.locked_arm(),Some(7));old.record(7);old.record(7);assert_eq!(old.locked_arm(),None);
     }
     #[test]fn evolution_portfolio_is_bounded(){
         for limit in [8,12]{
