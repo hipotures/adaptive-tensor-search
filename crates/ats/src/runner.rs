@@ -1,0 +1,277 @@
+//! Native CUDA orchestration. Budget accounting uses monotonic wall time.
+use crate::{Budget,core::{self,Arm,Case},policy::{Method,Observation,Policy},telemetry::{self,Publisher}};
+use anyhow::{bail,Context,Result};
+use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
+use rand::{seq::SliceRandom,SeedableRng,rngs::StdRng};
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Map,Value};
+use std::{collections::BTreeMap,fs,io::{BufRead,BufReader,Write},path::{Path,PathBuf},time::Instant};
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Manifest{
+    schema:u32,cases:Vec<Case>,methods:Vec<Method>,repeats:u32,budget:Budget,history:Option<PathBuf>,
+    created_utc:String,source_revision:String,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Outcome{
+    case:Case,method:Method,repeat:u32,seed:u64,start_hash:String,best_hash:String,
+    best_rank:usize,time_to_target_s:Option<f64>,wall_s:f64,kernel_s:f64,verify_s:f64,train_ms:f64,
+    launches:u64,flips:u64,reductions:u64,plus:u64,misses:u64,resets:u64,migrations:u64,reinitializations:u64,
+    observations:usize,warm_observations:usize,attempt:PathBuf,training_sources:Vec<Value>,diagnostics:Value,
+}
+impl Outcome{
+    fn row(&self)->Value{json!({"policy":self.method.name(),"start_rank":self.case.start_rank,"best_rank":self.best_rank,
+        "target":self.case.target,"hit":self.best_rank<=self.case.target,"wall_s":self.wall_s,"kernel_s":self.kernel_s,"time_to_target_s":self.time_to_target_s})}
+}
+#[derive(Default)]
+struct Count{flips:u64,misses:u64,plus:u64,resets:u64,reductions:u64}
+impl Count{
+    fn add_delta(&mut self,c:GpuCounters,prev:GpuCounters){
+        self.flips+=c.flips.saturating_sub(prev.flips);self.misses+=c.misses.saturating_sub(prev.misses);
+        self.plus+=c.plus.saturating_sub(prev.plus);self.resets+=c.resets.saturating_sub(prev.resets);
+        self.reductions+=c.reductions.saturating_sub(prev.reductions);
+    }
+}
+struct Pop{g:GpuSearch,arm:Arm,best:Scheme,last:GpuCounters}
+impl Pop{
+    fn new(s:&Scheme,a:Arm,walkers:u32,seed:u64)->Result<Self>{
+        if !a.valid(){bail!("invalid arm {}",a.label());}
+        let p=GpuParams{walks:walkers,wide:0,probes:32,slack:a.slack,target:0,plus_denom:0,flags:a.flags,ring:1,plateau:a.plateau,seed};
+        let g=GpuSearch::new(s,p).map_err(anyhow::Error::msg).context(a.label())?;
+        Ok(Self{g,arm:a,best:s.clone(),last:GpuCounters::default()})
+    }
+}
+fn pretty<T:Serialize>(path:&Path,v:&T)->Result<()>{core::atomic_write(path,&serde_json::to_vec_pretty(v)?)}
+fn log<T:Serialize>(f:&mut fs::File,v:&T)->Result<()>{serde_json::to_writer(&mut *f,v)?;f.write_all(b"\n")?;f.flush()?;Ok(())}
+fn scheme_hash(s:&Scheme)->String{core::digest(s.to_text("ats","canonical serialization").as_bytes())}
+fn source_revision(root:&Path)->String{
+    std::process::Command::new("git").args(["rev-parse","HEAD"]).current_dir(root).output().ok().filter(|o|o.status.success())
+        .map(|o|String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_else(||"unknown".into())
+}
+fn family(s:&str)->String{s.chars().take_while(|c|!c.is_ascii_digit()).collect()}
+fn collect_results(dir:&Path,out:&mut Vec<PathBuf>)->Result<()>{
+    for item in fs::read_dir(dir)?{let item=item?;let p=item.path();let ty=item.file_type()?;
+        if ty.is_dir(){collect_results(&p,out)?;}else if ty.is_file()&&p.file_name().and_then(|n|n.to_str())==Some("result.json"){out.push(p);}
+    }Ok(())
+}
+fn warm_history(path:Option<&Path>,case:&Case,method:Method)->Result<(Vec<Observation>,Vec<Value>)>{
+    let Some(path)=path else{return Ok((vec![],vec![]));};
+    let mut paths=Vec::new();collect_results(path,&mut paths)?;paths.sort();
+    let mut observations=Vec::new();let mut sources=Vec::new();
+    for p in paths{
+        let r:Outcome=serde_json::from_slice(&fs::read(&p)?)?;
+        if r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
+        // An attempt is a directory relative to the per-method trial directory.
+        let log_path=p.parent().unwrap().join(&r.attempt).join("observations.jsonl");
+        let bytes=fs::read(&log_path)?;
+        let mut count=0usize;
+        for line in BufReader::new(bytes.as_slice()).lines(){let o:Observation=serde_json::from_str(&line?)?;
+            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.after>o.before{bail!("invalid training observation: {}",log_path.display());}
+            observations.push(o);count+=1;
+        }
+        sources.push(json!({"case":r.case.id,"method":method.name(),"observations":count,"sha256":core::digest(&bytes),"training_wall_s":r.wall_s,"training_kernel_s":r.kernel_s}));
+    }
+    if observations.len()>512{observations.drain(..observations.len()-512);}
+    Ok((observations,sources))
+}
+fn data_row(m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,p:&Policy)->(String,Value){
+    let d=p.diagnostics();
+    (format!("progress-{}",m.name()),json!([{"time":telemetry::now(),"elapsed_s":elapsed,"kernel_s":kernel,"rank":best,
+        "flips_per_s":if kernel>0.0{Some(counts.flips as f64/kernel)}else{None},"flips_exact":counts.flips.to_string(),
+        "plateau_s":plateau,"training_ms":p.train_ms,"auc":d["auc"],"brier":d["brier"]}]))
+}
+fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,
+    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>){
+    let Some(publi)=publisher else{return};
+    let mut d=Map::new();let (k,v)=data_row(m,elapsed,kernel,best,counts,plateau,policy);d.insert(k,v);
+    let means=policy.means();
+    d.insert("arms".into(),json!(policy.arms.iter().enumerate().map(|(i,a)|json!({"policy":m.name(),"arm":a.label(),"samples":means[i].0,"discounted_reward":means[i].1,"selected":i==selected})).collect::<Vec<_>>()));
+    let mut hist=BTreeMap::new();for &r in ranks{*hist.entry(r).or_insert(0usize)+=1;}
+    d.insert("distribution".into(),json!(hist.into_iter().map(|(r,n)|json!({"rank":r,"count":n})).collect::<Vec<_>>()));
+    let mut summary:Vec<Value>=prior.iter().map(Outcome::row).collect();
+    summary.push(json!({"policy":m.name(),"start_rank":c.start_rank,"best_rank":best,"target":c.target,"hit":best<=c.target,"wall_s":elapsed,"kernel_s":kernel,"time_to_target_s":hit}));
+    d.insert("summary".into(),json!(summary));publi.emit(d,"running");
+}
+fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome])->Result<Outcome>{
+    let seed=b.seed.wrapping_add(repeat as u64);
+    let initial=c.load(root)?;
+    let start_hash=scheme_hash(&initial);
+    fs::create_dir_all(trial_dir)?;
+    let attempt=PathBuf::from(format!("attempt-{}",telemetry::id()));let dir=trial_dir.join(&attempt);fs::create_dir(&dir)?;
+    let mut epochs=fs::File::create(dir.join("epochs.jsonl"))?;
+    let mut obs_log=fs::File::create(dir.join("observations.jsonl"))?;
+    let mut events=fs::File::create(dir.join("improvements.jsonl"))?;
+    core::atomic_write(&dir.join("start.scheme.txt"),initial.to_text("start","benchmark input").as_bytes())?;
+    let (warm,sources)=warm_history(history,c,m)?;
+    let warm_n=warm.len();
+    let mut policy=Policy::new(m,seed,b.static_flags);
+    if !warm.is_empty(){policy.restore(policy.arms.clone(),warm);}
+    let mut best=initial.clone();
+    core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","initial verified").as_bytes())?;
+    let t0=Instant::now();
+    let mut last_improvement=0.0f64;let mut last_publish=-30.0f64;let mut kernel=0.0f64;let mut verify=0.0f64;
+    let mut counters=Count::default();let mut last_rate=0.0f64;let mut last_reset=0.0f64;
+    let mut time_to_target=None;let mut launches=0u64;let mut migrations=0u64;let mut reinit=0u64;
+    let mut epoch=0usize;let mut single:Option<Pop>=None;
+    let mut pops:Vec<Option<Pop>>=(0..policy.arms.len()).map(|_|None).collect();
+    let mut last_ranks=vec![];let mut selected=0usize;
+    println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
+    publish(publi,m,0.0,0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None);
+    while t0.elapsed().as_secs_f64()<b.seconds{
+        if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
+        let now=t0.elapsed().as_secs_f64();
+        let x=core::context(&best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
+        selected=policy.choose(&x,epoch);
+        let arm=policy.arms[selected];
+        let epoch_start=Instant::now();
+        let budget=b.quantum.min((b.seconds-now).max(0.0));
+        let derived_seed=seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15));
+        let pop=if m==Method::Population{
+            let slot=&mut pops[selected];
+            // Retain independent device states. Only re-seed the selected group on a bounded migration.
+            let migrate=slot.as_ref().is_some_and(|p|epoch%4==0&&p.best.rank()>best.rank()+1);
+            if slot.is_none()||migrate{if migrate{migrations+=1;}
+                *slot=Some(Pop::new(&best,arm,b.walkers/4,derived_seed)?);reinit+=1;}
+            slot.as_mut().unwrap()
+        }else{
+            if single.as_ref().is_none_or(|p|p.arm!=arm)||m==Method::Restart{
+                single=Some(Pop::new(&best,arm,b.walkers,derived_seed)?);reinit+=1;
+            }
+            single.as_mut().unwrap()
+        };
+        let before=pop.best.rank();
+        let context=core::context(&pop.best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
+        let mut epoch_kernel=0.0;let mut epoch_count=Count::default();
+        let mut steps=b.launch_steps;
+        // Limit normal launch duration to about 200 ms; a single launch is the non-preemptible unit.
+        while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<b.seconds{
+            if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
+            let r=pop.g.step(steps).map_err(anyhow::Error::msg)?;
+            launches+=1;let ks=f64::from(r.kernel_ms)/1000.0;kernel+=ks;epoch_kernel+=ks;
+            counters.add_delta(r.counters,pop.last);epoch_count.add_delta(r.counters,pop.last);pop.last=r.counters;
+            if ks>0.25{steps=((steps as f64*0.15/ks) as u64).max(1);}
+            else if ks<0.05{steps=steps.saturating_mul(2).min(b.launch_steps);}
+            if r.best_rank<pop.best.rank(){
+                let v0=Instant::now();let s=pop.g.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
+                if s.rank()!=r.best_rank{bail!("GPU reported rank inconsistent with returned scheme");}
+                s.verify().map_err(anyhow::Error::msg).context("GPU candidate verification")?;verify+=v0.elapsed().as_secs_f64();
+                pop.best=s;
+                if pop.best.rank()<best.rank(){
+                    best=pop.best.clone();last_improvement=t0.elapsed().as_secs_f64();
+                    if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
+                    core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
+                    log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
+                    println!("[{} / {}] verified rank {} at {:.3}s",c.id,m.name(),best.rank(),last_improvement);
+                }
+            }
+        }
+        let elapsed=epoch_start.elapsed().as_secs_f64();
+        if epoch_kernel>0.0{
+            last_rate=epoch_count.reductions as f64/(epoch_count.flips.max(1) as f64)*1000.0;
+            last_reset=epoch_count.resets as f64/(epoch_count.plus.max(1) as f64);
+            let o=Observation{arm,context,before,after:pop.best.rank(),elapsed,horizon:b.quantum,terminal:false};
+            log(&mut obs_log,&o)?;policy.observe(selected,o);
+            log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
+                "global_best":best.rank(),"local_best":pop.best.rank(),"flips":epoch_count.flips,"misses":epoch_count.misses,
+                "reductions":epoch_count.reductions,"plus":epoch_count.plus,"resets":epoch_count.resets,
+                "migrations":migrations,"reinitializations":reinit,"learning":policy.diagnostics()}))?;
+        }
+        let t=t0.elapsed().as_secs_f64();
+        if t-last_publish>=30.0||epoch==0{
+            last_ranks=pop.g.best_ranks().map_err(anyhow::Error::msg)?;
+            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target);
+            last_publish=t;
+        }
+        epoch+=1;
+    }
+    if let Some(p)=if m==Method::Population{pops.get(selected).and_then(Option::as_ref)}else{single.as_ref()}{
+        last_ranks=p.g.best_ranks().map_err(anyhow::Error::msg)?;
+    }
+    let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
+    let wall=t0.elapsed().as_secs_f64();
+    let outcome=Outcome{case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
+        best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms,
+        launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
+        observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:policy.diagnostics()};
+    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target);
+    pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":policy.diagnostics()}))?;
+    epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;
+    pretty(&trial_dir.join("result.json"),&outcome)?;
+    println!("[{} / {}] completed: rank={} wall={:.2}s kernel={:.2}s target_time={:?}",c.id,m.name(),best.rank(),wall,kernel,time_to_target);
+    Ok(outcome)
+}
+fn use_device(device:u32){std::env::set_var("CUDA_VISIBLE_DEVICES",device.to_string());}
+pub fn doctor(device:u32)->Result<()>{
+    use_device(device);
+    let s=Scheme::naive_in(Format::parse("sw4").map_err(anyhow::Error::msg)?,Ring::ZT);
+    for a in core::portfolio(){
+        let mut p=Pop::new(&s,a,128,1)?;
+        let r=p.g.step(64).map_err(anyhow::Error::msg)?;
+        let best=p.g.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
+        best.verify().map_err(anyhow::Error::msg)?;
+        println!("GPU smoke {} rank={} kernel_ms={:.3} kernel_info={:?}",a.label(),best.rank(),r.kernel_ms,p.g.kernel_info());
+    }
+    Ok(())
+}
+pub fn start(root:&Path,cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,budget:Budget)->Result<()>{
+    use_device(budget.device);
+    let root=fs::canonicalize(root)?;
+    let history=history.map(fs::canonicalize).transpose()?;
+    let run=root.join("work/runs").join(format!("ats-{}",telemetry::id()));
+    fs::create_dir_all(&run)?;
+    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root)};
+    pretty(&run.join("run.json"),&manifest)?;
+    println!("Campaign directory: {}",run.display());
+    execute(&root,&run,&manifest)
+}
+pub fn resume(root:&Path,run:&Path)->Result<()>{
+    let root=fs::canonicalize(root)?;let run=fs::canonicalize(run)?;
+    let manifest:Manifest=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
+    manifest.budget.validate()?;use_device(manifest.budget.device);
+    if manifest.schema!=1||manifest.source_revision!=source_revision(&root){bail!("resume requires the original source revision");}
+    if run.join("STOP").exists(){bail!("remove STOP explicitly before resuming");}
+    execute(&root,&run,&manifest)
+}
+fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
+    // One writer per campaign. Kernel-level state is not persisted across process restarts.
+    let lock=fs::OpenOptions::new().create(true).read(true).write(true).open(run.join("run.lock"))?;
+    #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("campaign is already active");}}
+    let spool=if manifest.budget.no_telemetry{None}else{match telemetry::configured_spool(){Ok(p)=>p,Err(e)=>{eprintln!("[MV] disabled: {e}");None}}};
+    let mut all=Vec::<Outcome>::new();
+    for c in &manifest.cases{
+        let seed=c.load(root)?;let seed_hash=scheme_hash(&seed);
+        for repeat in 0..manifest.repeats{
+            let repeat_dir=run.join(&c.id).join(format!("r{repeat:03}"));fs::create_dir_all(&repeat_dir)?;
+            let mut order=manifest.methods.clone();
+            order.shuffle(&mut StdRng::seed_from_u64(manifest.budget.seed.wrapping_add(repeat as u64)));
+            let publisher=spool.as_ref().and_then(|s|match Publisher::open(s,&format!("ATS {} repeat {}",c.id,repeat),&manifest.methods){Ok(p)=>{let _=pretty(&repeat_dir.join(format!("mv-{}.json",p.experiment_id)),&json!({"experiment_id":p.experiment_id}));Some(p)},Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}});
+            let mut done=Vec::<Outcome>::new();
+            for method in order{
+                let dir=repeat_dir.join(method.name());
+                let result=dir.join("result.json");
+                let r=if result.is_file(){
+                    let r:Outcome=serde_json::from_slice(&fs::read(&result)?)?;
+                    let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
+                    best.verify().map_err(anyhow::Error::msg)?;
+                    if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
+                    r
+                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done){
+                    Ok(r)=>r,
+                    Err(e)=>{
+                        let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
+                        if let Some(p)=&publisher{p.emit(Map::new(),if run.join("STOP").exists(){"interrupted"}else{"failed"});}
+                        return Err(e);
+                    }
+                }};
+                done.push(r.clone());all.push(r);
+                pretty(&run.join("summary.json"),&all)?;
+            }
+            if let Some(p)=&publisher{let mut d=Map::new();d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));p.emit(d,"completed");}
+        }
+    }
+    let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
+    for r in &all{report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} |\n",r.case.id,r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s,r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into())));}
+    core::atomic_write(&run.join("summary.md"),report.as_bytes())?;
+    println!("Completed {} trials. Results: {}",all.len(),run.join("summary.md").display());Ok(())
+}

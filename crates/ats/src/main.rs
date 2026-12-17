@@ -1,0 +1,130 @@
+mod core;
+mod policy;
+mod telemetry;
+#[cfg(feature="gpu")]
+mod runner;
+use anyhow::{bail,Result};
+use clap::{Parser,Subcommand};
+use std::path::PathBuf;
+use policy::Method;
+
+#[derive(Parser)]
+#[command(name="ats",version,about="Adaptive Tensor Search — reproducible Rust/CUDA experiments")]
+struct Cli{
+    #[arg(long,default_value=".")]
+    root:PathBuf,
+    #[command(subcommand)]
+    cmd:Cmd,
+}
+#[derive(clap::Args,Clone,Debug,serde::Serialize,serde::Deserialize)]
+struct Budget{
+    /// Wall seconds per trial (not total campaign time).
+    #[arg(long,default_value_t=45.0)]
+    seconds:f64,
+    #[arg(long,default_value_t=5.0)]
+    quantum:f64,
+    #[arg(long,default_value_t=4096)]
+    walkers:u32,
+    #[arg(long,default_value_t=2000)]
+    launch_steps:u64,
+    #[arg(long,default_value_t=1)]
+    seed:u64,
+    #[arg(long,default_value_t=0)]
+    device:u32,
+    #[arg(long)]
+    no_telemetry:bool,
+    #[arg(long)]
+    static_flags:Option<u32>,
+}
+impl Budget{
+    fn validate(&self)->Result<()>{
+        if !self.seconds.is_finite()||!self.quantum.is_finite()||self.seconds<1.0||self.quantum<0.25||self.quantum>self.seconds{bail!("require finite seconds >= 1 and 0.25 <= quantum <= seconds");}
+        if self.walkers<128||self.walkers>65536||self.walkers%4!=0{bail!("walkers must be a multiple of 4 in [128,65536]");}
+        if !(1..=200000).contains(&self.launch_steps){bail!("launch_steps must be in [1,200000]");}
+        if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}
+        Ok(())
+    }
+}
+#[derive(Subcommand)]
+enum Cmd{
+    Doctor{#[arg(long)]gpu:bool,#[arg(long,default_value_t=0)]device:u32},
+    List,
+    Benchmark{
+        #[arg(long,default_value="smoke")]
+        suite:String,
+        #[arg(long)]
+        case:Option<String>,
+        #[arg(long,default_value="all")]
+        policies:String,
+        #[arg(long,default_value_t=1)]
+        repeats:u32,
+        /// Optional directory of completed training campaigns. Same-family samples are excluded.
+        #[arg(long)]
+        history:Option<PathBuf>,
+        #[command(flatten)]
+        budget:Budget,
+    },
+    Search{
+        #[arg(long)]
+        format:String,
+        #[arg(long)]
+        start:Option<PathBuf>,
+        #[arg(long)]
+        target:Option<usize>,
+        #[arg(long,value_enum,default_value="contextual")]
+        policy:Method,
+        #[arg(long)]
+        history:Option<PathBuf>,
+        #[command(flatten)]
+        budget:Budget,
+    },
+    Resume{#[arg(long)]run:PathBuf},
+}
+fn methods(s:&str)->Result<Vec<Method>>{
+    use clap::ValueEnum;
+    if s=="all"{return Ok(Method::all());}
+    let mut m=Vec::new();
+    for x in s.split(','){let v=Method::from_str(x,true).map_err(anyhow::Error::msg)?;if m.contains(&v){bail!("duplicate policy {x}");}m.push(v);}
+    if m.is_empty(){bail!("empty policy selection");}Ok(m)
+}
+fn main()->Result<()>{
+    let cli=Cli::parse();
+    match cli.cmd{
+        Cmd::List=>{for c in core::cases(&cli.root)?{println!("{}\t{}\t{}\t{} -> {}",c.id,c.suite,c.format,c.start_rank,c.target);}for m in Method::all(){println!("policy\t{}",m.name());}Ok(())}
+        Cmd::Doctor{gpu,device}=>{
+            for c in core::cases(&cli.root)?{c.load(&cli.root)?;println!("verified {} (ZT rank {})",c.id,c.start_rank);}
+            mv_protocol::validate_definition(&telemetry::definition("doctor","ATS doctor",&Method::all()))?;
+            println!("telemetry definition: valid");
+            match telemetry::configured_spool(){Ok(Some(p))=>println!("MV spool: {} (exists={})",p.display(),p.is_dir()),Ok(None)=>println!("MV spool not configured"),Err(e)=>eprintln!("MV configuration error: {e}")};
+            if gpu{
+                #[cfg(feature="gpu")]{runner::doctor(device)?;}
+                #[cfg(not(feature="gpu"))]{let _=device;bail!("binary built without GPU support");}
+            }
+            Ok(())
+        }
+        Cmd::Benchmark{suite,case,policies,repeats,history,budget}=>{
+            budget.validate()?;if repeats==0||repeats>100{bail!("repeats must be in [1,100]");}
+            let selected:Vec<_>=core::cases(&cli.root)?.into_iter().filter(|c|case.as_ref().map_or(suite=="all"||c.suite==suite,|id|c.id==*id)).collect();
+            if selected.is_empty(){bail!("no matching benchmark cases");}
+            let methods=methods(&policies)?;
+            #[cfg(feature="gpu")]{runner::start(&cli.root,selected,methods,repeats,history,budget)}
+            #[cfg(not(feature="gpu"))]{let _=(methods,history,budget);bail!("benchmark requires a GPU-enabled build")}
+        }
+        Cmd::Search{format,start,target,policy,history,budget}=>{
+            use fmm::scheme::{Format,Ring,Scheme};
+            budget.validate()?;
+            let fmt=Format::parse(&format).map_err(anyhow::Error::msg)?;
+            let seed=match &start{Some(p)=>Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?,None=>Scheme::naive_in(fmt,Ring::ZT)};
+            seed.verify().map_err(anyhow::Error::msg)?;
+            if seed.fmt!=fmt||seed.ring!=Ring::ZT{bail!("search requires a matching ZT scheme");}
+            let c=core::Case{id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target:target.unwrap_or(seed.rank().saturating_sub(1))};
+            if c.target==0||c.target>=c.start_rank{bail!("target must be positive and below start rank");}
+            #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget)}
+            #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
+        }
+        Cmd::Resume{run}=>{
+            #[cfg(feature="gpu")]{runner::resume(&cli.root,&run)}
+            #[cfg(not(feature="gpu"))]{let _=run;bail!("resume requires a GPU-enabled build")}
+        }
+    }
+}
