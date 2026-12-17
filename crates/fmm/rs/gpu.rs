@@ -1,0 +1,696 @@
+//! Safe wrapper over the CUDA warp-per-walk F2 search (cuda/walk.cu).
+
+use crate::scheme::{Ring, Scheme};
+use crate::walk::Walker;
+use std::ffi::{CStr, c_char, c_void};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GpuParams {
+    pub walks: u32,
+    /// 0, 1 or 2 for 32-, 64- or 128-coordinate CUDA kernels.
+    pub wide: u32,
+    /// Probe rounds per step.
+    pub probes: u32,
+    pub slack: u32,
+    pub target: u32,
+    /// Plus transition with probability 1/plus_denom after a step without a flip (0 = off).
+    pub plus_denom: u32,
+    /// Bit 0: full settle (pairwise reduction scan after every move); bit 1: group reductions.
+    pub flags: u32,
+    /// 0 = F2, 1 = ZT, 2 = F3 (set from the start scheme by `GpuSearch::new`).
+    pub ring: u32,
+    /// Plus transition after this many steps without a reduction (0 = off).
+    pub plateau: u64,
+    pub seed: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuCounters {
+    pub flips: u64,
+    pub misses: u64,
+    pub plus: u64,
+    pub resets: u64,
+    pub reductions: u64,
+    pub groups: u64,
+}
+
+unsafe extern "C" {
+    fn fg_last_error() -> *const c_char;
+    fn fg_create(
+        p: *const GpuParams,
+        starts: *const u64,
+        ranks: *const u32,
+        offsets: *const u32,
+        n_starts: u32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn fg_slots(h: *mut c_void) -> i32;
+    fn fg_kernel_info(h: *mut c_void, out: *mut i32);
+    fn fg_build_flags() -> i32;
+    fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
+    fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
+    fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
+    fn fg_word_bytes(h: *mut c_void) -> i32;
+    fn fg_get_all(h: *mut c_void, which: i32, out: *mut c_void, ranks: *mut i32) -> i32;
+    fn fg_copy_walks(h: *mut c_void, pairs: *const i32, n: i32) -> i32;
+    fn fg_destroy(h: *mut c_void);
+}
+
+#[derive(Clone, Copy)]
+enum FactorLayout {
+    Binary32,
+    Binary64,
+    Binary128,
+    Signed32,
+    Signed64,
+    Signed128,
+    Five64,
+}
+
+impl FactorLayout {
+    fn new(width: usize, ring: Ring) -> Result<Self, String> {
+        match (ring, width) {
+            (Ring::F5, 0..=64) => Ok(Self::Five64),
+            (Ring::F5, _) => Err("CUDA F5 supports at most 64 coordinates per mode".into()),
+            (Ring::F2, 0..=32) => Ok(Self::Binary32),
+            (Ring::F2, 33..=64) => Ok(Self::Binary64),
+            (Ring::F2, _) => Ok(Self::Binary128),
+            (_, 0..=32) => Ok(Self::Signed32),
+            (_, 33..=64) => Ok(Self::Signed64),
+            (_, _) => Ok(Self::Signed128),
+        }
+    }
+
+    fn words(self) -> usize {
+        match self {
+            Self::Binary32 | Self::Binary64 | Self::Signed32 => 1,
+            Self::Binary128 | Self::Signed64 => 2,
+            Self::Signed128 | Self::Five64 => 4,
+        }
+    }
+
+    fn encode(self, p: u128, n: u128, two: u128, out: &mut Vec<u64>) -> Result<(), String> {
+        let word = |mask| u64::try_from(mask).map_err(|_| "factor exceeds CUDA word width");
+        match self {
+            Self::Binary32 => out.push(u64::from(u32::try_from(p).map_err(|_| "factor exceeds CUDA word width")?)),
+            Self::Binary64 => out.push(word(p)?),
+            Self::Binary128 => out.extend([p as u64, (p >> 64) as u64]),
+            Self::Signed32 => {
+                let p = u32::try_from(p).map_err(|_| "positive factor exceeds CUDA word width")?;
+                let n = u32::try_from(n).map_err(|_| "negative factor exceeds CUDA word width")?;
+                out.push(u64::from(p) | (u64::from(n) << 32));
+            }
+            Self::Signed64 => out.extend([word(p)?, word(n)?]),
+            Self::Signed128 => out.extend([p as u64, (p >> 64) as u64, n as u64, (n >> 64) as u64]),
+            Self::Five64 => out.extend([word(p & !two)?, word(n & !two)?, word(p & two)?, word(n & two)?]),
+        }
+        Ok(())
+    }
+
+    fn decode(self, f: &[u64]) -> (u128, u128, u128) {
+        let join = |lo, hi| u128::from(lo) | (u128::from(hi) << 64);
+        match self {
+            Self::Binary32 | Self::Binary64 => (f[0].into(), 0, 0),
+            Self::Binary128 => (join(f[0], f[1]), 0, 0),
+            Self::Signed32 => ((f[0] as u32).into(), (f[0] >> 32).into(), 0),
+            Self::Signed64 => (f[0].into(), f[1].into(), 0),
+            Self::Signed128 => (join(f[0], f[1]), join(f[2], f[3]), 0),
+            Self::Five64 => ((f[0] | f[2]).into(), (f[1] | f[3]).into(), (f[2] | f[3]).into()),
+        }
+    }
+}
+
+fn err() -> String {
+    unsafe { CStr::from_ptr(fg_last_error()) }.to_string_lossy().into_owned()
+}
+
+pub struct GpuSearch {
+    h: *mut c_void,
+    fmt: crate::scheme::Format,
+    ring: Ring,
+    layout: FactorLayout,
+    pub slots: usize,
+    pub walks: usize,
+}
+
+pub struct StepResult {
+    pub best_rank: usize,
+    pub best_walk: i32,
+    pub counters: GpuCounters,
+    pub kernel_ms: f32,
+}
+
+impl GpuSearch {
+    /// `start` is reduced on the host first (same invariant as the kernel maintains).
+    pub fn new(start: &Scheme, p: GpuParams) -> Result<Self, String> {
+        Self::new_multi(std::slice::from_ref(start), p)
+    }
+
+    /// Initialize walks round-robin from one or more schemes sharing the same `(fmt, ring)`.
+    pub fn new_multi(starts: &[Scheme], mut p: GpuParams) -> Result<Self, String> {
+        let first = starts.first().ok_or_else(|| "new_multi requires at least one scheme".to_string())?;
+        for s in starts.iter().skip(1) {
+            if s.fmt != first.fmt || s.ring != first.ring {
+                return Err(format!(
+                    "multi-start mismatch: expected ({}, {}), got ({}, {})",
+                    first.fmt, first.ring.name(), s.fmt, s.ring.name()
+                ));
+            }
+        }
+        let width = first.fmt.dims().into_iter().max().unwrap();
+        let layout = FactorLayout::new(width, first.ring)?;
+        p.ring = match first.ring {
+            Ring::F2 => 0,
+            Ring::ZT => 1,
+            Ring::F3 => 2,
+            Ring::F5 => 3,
+        };
+        p.wide = u32::from(width > 32) + u32::from(width > 64);
+        let mut flat = Vec::new();
+        let mut ranks = Vec::with_capacity(starts.len());
+        let mut offsets = Vec::with_capacity(starts.len());
+        for start in starts {
+            offsets.push(u32::try_from(flat.len()).map_err(|_| "CUDA start buffer exceeds ABI offset range")?);
+            let reduced;
+            let terms = if start.ring == Ring::F2 {
+                reduced = Walker::new(start, 0).terms;
+                &reduced
+            } else {
+                &start.terms
+            };
+            for (i, term) in terms.iter().enumerate() {
+                let neg = start.neg.get(i).copied().unwrap_or([0; 3]);
+                let two = start.two_at(i);
+                for c in 0..3 {
+                    layout.encode(term[c], neg[c], two[c], &mut flat)?;
+                }
+            }
+            ranks.push(u32::try_from(terms.len()).map_err(|_| "CUDA start rank exceeds ABI range")?);
+        }
+        let mut h = std::ptr::null_mut();
+        if unsafe { fg_create(&p, flat.as_ptr(), ranks.as_ptr(), offsets.as_ptr(), starts.len() as u32, &mut h) } != 0 {
+            return Err(err());
+        }
+        let word_bytes = unsafe { fg_word_bytes(h) } as usize;
+        if width > 64 && word_bytes != layout.words() * size_of::<u64>() {
+            unsafe { fg_destroy(h) };
+            return Err("CUDA library does not support 128-coordinate factors; rebuild it from source".into());
+        }
+        let slots = unsafe { fg_slots(h) } as usize;
+        Ok(GpuSearch { h, fmt: first.fmt, ring: first.ring, layout, slots, walks: p.walks as usize })
+    }
+
+    pub fn step(&mut self, steps: u64) -> Result<StepResult, String> {
+        let (mut best, mut walk, mut c, mut ms) = (0i32, 0i32, GpuCounters::default(), 0f32);
+        if unsafe { fg_step(self.h, steps, &mut best, &mut walk, &mut c, &mut ms) } != 0 {
+            return Err(err());
+        }
+        Ok(StepResult { best_rank: best as usize, best_walk: walk, counters: c, kernel_ms: ms })
+    }
+
+    /// [registers per thread, resident blocks per SM, warps per block, SMs, shared memory per block]
+    /// of the launched kernel; zeros before the first step.
+    /// Walk-changing build macros (bit 0 FMM_COMPACT, 1 lean warp draw, 2 lean lane RNG,
+    /// 3 FMM_SPEC_RNG, 4 FMM_SPLITMIX).
+    pub fn build_flags() -> i32 {
+        unsafe { fg_build_flags() }
+    }
+
+    pub fn kernel_info(&self) -> [i32; 5] {
+        let mut v = [0i32; 5];
+        unsafe { fg_kernel_info(self.h, v.as_mut_ptr()) };
+        v
+    }
+
+    pub fn best_ranks(&self) -> Result<Vec<i32>, String> {
+        let mut v = vec![0i32; self.walks];
+        if unsafe { fg_best_ranks(self.h, v.as_mut_ptr()) } != 0 {
+            return Err(err());
+        }
+        Ok(v)
+    }
+
+    /// Replace each `dst` walk by a copy of the best scheme of its `src` walk (disjoint sets).
+    pub fn copy_walks(&mut self, pairs: &[(i32, i32)]) -> Result<(), String> {
+        let flat: Vec<i32> = pairs.iter().flat_map(|&(d, s)| [d, s]).collect();
+        if unsafe { fg_copy_walks(self.h, flat.as_ptr(), pairs.len() as i32) } != 0 {
+            return Err(err());
+        }
+        Ok(())
+    }
+
+    fn empty_scheme(&self, rank: usize) -> Scheme {
+        Scheme {
+            fmt: self.fmt,
+            ring: self.ring,
+            terms: Vec::with_capacity(rank),
+            neg: if self.ring.is_signed() { Vec::with_capacity(rank) } else { Vec::new() },
+            two: if self.ring == Ring::F5 { Vec::with_capacity(rank) } else { Vec::new() },
+        }
+    }
+
+    fn append_term(&self, scheme: &mut Scheme, factors: [&[u64]; 3]) {
+        let [a, b, c] = factors.map(|f| self.layout.decode(f));
+        let p = [a.0, b.0, c.0];
+        let n = [a.1, b.1, c.1];
+        if p == [0; 3] && n == [0; 3] {
+            return;
+        }
+        scheme.terms.push(p);
+        if self.ring.is_signed() {
+            scheme.neg.push(n);
+        }
+        if self.ring == Ring::F5 {
+            scheme.two.push([a.2, b.2, c.2]);
+        }
+    }
+
+    /// Every walk's scheme: `best = false` its current state, `true` its best scheme so far.
+    pub fn all_schemes(&self, best: bool) -> Result<Vec<Scheme>, String> {
+        let per = self.slots * 3 * 32;
+        let cells = self.walks * per;
+        let mut ranks = vec![0i32; self.walks];
+        let lanes = self.layout.words();
+        let wb = unsafe { fg_word_bytes(self.h) };
+        let words = if wb == 4 {
+            let mut raw = vec![0u32; cells];
+            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            raw.into_iter().map(u64::from).collect()
+        } else {
+            let mut raw = vec![0u64; cells * lanes];
+            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            raw
+        };
+        let mut out = Vec::with_capacity(self.walks);
+        for (w, &rank) in ranks.iter().enumerate() {
+            let base = &words[w * per * lanes..(w + 1) * per * lanes];
+            let mut scheme = self.empty_scheme(rank as usize);
+            for slot in 0..self.slots {
+                for lane in 0..32 {
+                    self.append_term(&mut scheme, [0, 1, 2].map(|c| {
+                        let idx = ((slot * 3 + c) * 32 + lane) * lanes;
+                        &base[idx..idx + lanes]
+                    }));
+                }
+            }
+            debug_assert_eq!(scheme.rank(), rank as usize);
+            out.push(scheme);
+        }
+        Ok(out)
+    }
+
+    pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
+        if walk < 0 || walk as usize >= self.walks {
+            return Err(format!("invalid CUDA walk index {walk}"));
+        }
+        let cap = 32 * self.slots as u32;
+        let words = self.layout.words();
+        let mut buf = vec![0u64; 3 * words * cap as usize];
+        let mut n = 0u32;
+        if unsafe { fg_get_best(self.h, walk, buf.as_mut_ptr(), cap, &mut n) } != 0 {
+            return Err(err());
+        }
+        if n > cap {
+            return Err(format!("CUDA walk returned {n} terms for capacity {cap}"));
+        }
+        let mut scheme = self.empty_scheme(n as usize);
+        for c in buf[..3 * words * n as usize].chunks_exact(3 * words) {
+            self.append_term(&mut scheme, [&c[..words], &c[words..2 * words], &c[2 * words..]]);
+        }
+        Ok(scheme)
+    }
+}
+
+impl Drop for GpuSearch {
+    fn drop(&mut self) {
+        unsafe { fg_destroy(self.h) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheme::Format;
+
+    fn params(target: u32, plateau: u64, plus_denom: u32) -> GpuParams {
+        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, flags: 3, ring: 0, plateau, seed: 5 }
+    }
+
+    #[test]
+    fn gpu_128_coordinate_factors_and_large_slots() {
+        for (fmt, ring) in [
+            ("1x1x128", Ring::F2), ("1x1x128", Ring::F3), ("1x1x128", Ring::ZT),
+            ("ug9", Ring::F2), ("ug9", Ring::F3), ("ug10", Ring::F3),
+            ("ug10", Ring::ZT), ("sg10", Ring::ZT),
+        ] {
+            let start = Scheme::naive_in(Format::parse(fmt).unwrap(), ring);
+            let mut gpu = GpuSearch::new(&start, GpuParams {
+                walks: 32, flags: 11, ..params(0, 300, 4)
+            }).unwrap();
+            assert!(gpu.slots * 32 > start.rank());
+            let before = gpu.best_scheme(0).unwrap();
+            before.verify().unwrap();
+            let step = gpu.step(400).unwrap();
+            assert!(step.counters.flips > 0, "{fmt} {ring:?}");
+            let best = gpu.best_scheme(step.best_walk).unwrap();
+            assert_eq!(best.rank(), step.best_rank);
+            best.verify().unwrap();
+            let receiver = (step.best_walk + 1) % 32;
+            gpu.copy_walks(&[(receiver, step.best_walk)]).unwrap();
+            assert_eq!(gpu.best_scheme(receiver).unwrap(), best);
+            let current = gpu.all_schemes(false).unwrap();
+            current.first().unwrap().verify().unwrap();
+            current.last().unwrap().verify().unwrap();
+        }
+    }
+
+    /// Every walk's best scheme must verify and have the reported rank, under both plus policies,
+    /// for a narrow (u32) and a wide (u64) format.
+    #[test]
+    fn gpu_best_schemes_are_valid() {
+        for (fmt, plateau, denom, flags) in [((3, 3, 3), 200, 0, 1), ((4, 4, 4), 0, 4, 2), ((6, 6, 3), 300, 4, 3), ((5, 5, 5), 500, 4, 2)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, plateau, denom) }).unwrap();
+            for _ in 0..3 {
+                let r = g.step(20_000).unwrap();
+                assert!(r.counters.flips > 0);
+                for w in [0, 17, 63, r.best_walk] {
+                    let s = g.best_scheme(w).unwrap();
+                    s.verify().unwrap_or_else(|e| panic!("{f} walk {w}: {e}"));
+                }
+                let s = g.best_scheme(r.best_walk).unwrap();
+                assert_eq!(s.rank(), r.best_rank);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_all_schemes_are_valid() {
+        let start = Scheme::naive(Format::new(3, 3, 4).unwrap());
+        let mut g = GpuSearch::new(&start, params(0, 1000, 4)).unwrap();
+        g.step(20_000).unwrap();
+        for best in [false, true] {
+            let all = g.all_schemes(best).unwrap();
+            assert_eq!(all.len(), 64);
+            for s in &all {
+                s.verify().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_copy_walks_keeps_validity() {
+        let f = Format::new(4, 4, 4).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive(f), params(0, 1000, 4)).unwrap();
+        g.step(20_000).unwrap();
+        let br = g.best_ranks().unwrap();
+        let src = (0..br.len()).min_by_key(|&i| br[i]).unwrap() as i32;
+        let pairs: Vec<(i32, i32)> = (0..64).filter(|&w| w != src).map(|w| (w, src)).collect();
+        g.copy_walks(&pairs).unwrap();
+        let br2 = g.best_ranks().unwrap();
+        assert!(br2.iter().all(|&r| r == br[src as usize]));
+        g.step(20_000).unwrap();
+        for w in 0..64 {
+            g.best_scheme(w).unwrap().verify().unwrap();
+        }
+    }
+
+    /// ZT: every walk's best scheme is valid over Z, for several formats; finds Strassen's 7.
+    #[test]
+    fn gpu_zt_schemes_are_valid() {
+        for (fmt, plateau, denom) in [((2, 2, 2), 200, 4), ((3, 3, 3), 300, 4), ((4, 4, 4), 1000, 4), ((3, 4, 5), 500, 0)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let start = Scheme::naive_in(f, Ring::ZT);
+            let mut g = GpuSearch::new(&start, GpuParams { flags: 1, ..params(0, plateau, denom) }).unwrap();
+            for _ in 0..3 {
+                let r = g.step(20_000).unwrap();
+                assert!(r.counters.flips > 0, "{f}: no flips");
+                for w in [0, 31, 63, r.best_walk] {
+                    let s = g.best_scheme(w).unwrap();
+                    assert_eq!(s.ring, Ring::ZT);
+                    s.verify().unwrap_or_else(|e| panic!("{f} walk {w}: {e}"));
+                }
+                assert_eq!(g.best_scheme(r.best_walk).unwrap().rank(), r.best_rank);
+            }
+        }
+        let f = Format::new(2, 2, 2).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags: 1, ..params(7, 200, 4) }).unwrap();
+        let mut best = 8;
+        for _ in 0..20 {
+            best = g.step(20_000).unwrap().best_rank;
+            if best <= 7 {
+                break;
+            }
+        }
+        assert_eq!(best, 7, "Strassen rank over Z not found");
+    }
+
+    /// Shared-memory term storage (flags bit 3) runs exactly the same walk as register storage:
+    /// identical counters, ranks and schemes after several launches, for u32, u64 and ZT, with
+    /// random and cyclic probing and with lane shuffles (flags bit 4); all schemes stay valid.
+    #[test]
+    fn gpu_smem_matches_registers() {
+        if GpuSearch::build_flags() & 1 != 0 {
+            eprintln!("skipped: FMM_COMPACT remaps slots in the shared-memory kernels only");
+            return;
+        }
+        let cases = [((4, 4, 4), Ring::F2), ((5, 5, 5), Ring::F2), ((6, 6, 6), Ring::F2), ((4, 4, 5), Ring::ZT)];
+        for (fmt, ring) in cases {
+            for cyclic in [0u32, 4, 16, 20] {
+                let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+                let start = Scheme::naive_in(f, ring);
+                let run = |flags: u32| {
+                    let mut g = GpuSearch::new(&start, GpuParams { flags, ..params(0, 2000, 4) }).unwrap();
+                    let mut out = Vec::new();
+                    for _ in 0..3 {
+                        let c = g.step(20_000).unwrap().counters;
+                        out.push((c.flips, c.misses, c.plus, c.resets, c.reductions));
+                    }
+                    (out, g.best_ranks().unwrap(), g.all_schemes(false).unwrap())
+                };
+                let (cr, rr, sr) = run(1 | cyclic);
+                let (cs, rs, ss) = run(1 | cyclic | 8);
+                assert_eq!(cr, cs, "{f} {ring:?} cyclic={cyclic}: counters differ");
+                assert_eq!(rr, rs, "{f} {ring:?} cyclic={cyclic}: best ranks differ");
+                assert!(sr.iter().zip(&ss).all(|(a, b)| a.terms == b.terms), "{f}: schemes differ");
+                for s in &ss {
+                    s.verify().unwrap_or_else(|e| panic!("{f} {ring:?} cyclic={cyclic}: {e}"));
+                }
+                assert!(cr[2].0 > 0);
+            }
+        }
+    }
+
+    /// Full-settle invariant over F2 after many launches, for every storage/probe variant built in
+    /// (and for FMM_COMPACT builds, whose removals move terms between slots): no zero factor and
+    /// no two terms of a walk's current scheme agree in two modes; every scheme verifies.
+    #[test]
+    fn gpu_settle_invariant_holds() {
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((5, 5, 5), 9), ((6, 6, 6), 9), ((4, 4, 4), 13), ((5, 5, 4), 25), ((4, 4, 4), 1), ((5, 5, 5), 11), ((4, 4, 4), 11)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = match GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, 500, 4) }) {
+                // FMM_COMPACT builds reject lane shuffle with shared memory
+                Err(e) if flags & 16 != 0 && format!("{e}").contains("lane shuffle") => continue,
+                r => r.unwrap(),
+            };
+            for _ in 0..4 {
+                g.step(20_000).unwrap();
+            }
+            for s in g.all_schemes(false).unwrap() {
+                s.verify().unwrap_or_else(|e| panic!("{f} flags {flags}: {e}"));
+                for (i, a) in s.terms.iter().enumerate() {
+                    assert!(a.iter().all(|&x| x != 0), "{f} flags {flags}: zero factor");
+                    for b in &s.terms[i + 1..] {
+                        let same = (0..3).filter(|&d| a[d] == b[d]).count();
+                        assert!(same < 2, "{f} flags {flags}: two terms agree in {same} modes");
+                    }
+                }
+            }
+        }
+    }
+
+    /// ZT version of the settle invariant (covers ZT + shared memory, and ZT + compaction in
+    /// FMM_COMPACT builds): no zero factor, and no pair agreeing up to sign in two modes whose
+    /// merge (the kernel's rule: u_k += s_i s_j q_k on the remaining mode k) stays ternary.
+    #[test]
+    fn gpu_zt_settle_invariant_holds() {
+        let zneg = |(p, n): (u128, u128)| (n, p);
+        let zeq = |u: (u128, u128), v: (u128, u128)| if u == v { 1 } else if u == zneg(v) { -1 } else { 0 };
+        let ternary_sum = |u: (u128, u128), v: (u128, u128)| ((u.0 & v.0) | (u.1 & v.1)) == 0;
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((4, 4, 5), 9), ((3, 4, 5), 13), ((4, 4, 4), 1), ((4, 4, 4), 29)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags, ..params(0, 2000, 0) }).unwrap();
+            for _ in 0..4 {
+                g.step(20_000).unwrap();
+            }
+            for sch in g.all_schemes(false).unwrap() {
+                sch.verify().unwrap_or_else(|e| panic!("{f} flags {flags}: {e}"));
+                let items: Vec<[(u128, u128); 3]> = sch.terms.iter().zip(&sch.neg).map(|(p, n)| [(p[0], n[0]), (p[1], n[1]), (p[2], n[2])]).collect();
+                for (i, q) in items.iter().enumerate() {
+                    assert!(q.iter().all(|&(p, n)| (p | n) != 0), "{f} flags {flags}: zero factor");
+                    for u in &items[i + 1..] {
+                        let sg = [zeq(u[0], q[0]), zeq(u[1], q[1]), zeq(u[2], q[2])];
+                        if sg.iter().filter(|&&x| x != 0).count() < 2 {
+                            continue;
+                        }
+                        let k = if sg[0] == 0 { 0 } else if sg[1] == 0 { 1 } else { 2 };
+                        let sig = (0..3).filter(|&j| j != k).map(|j| sg[j]).product::<i32>();
+                        let add = if sig > 0 { q[k] } else { zneg(q[k]) };
+                        let add2 = if sig > 0 { u[k] } else { zneg(u[k]) };
+                        assert!(!ternary_sum(u[k], add) && !ternary_sum(q[k], add2), "{f} flags {flags}: mergeable pair left");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_finds_rank_23() {
+        let f = Format::new(3, 3, 3).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive(f), params(23, 1000, 0)).unwrap();
+        let mut best = 27;
+        for _ in 0..50 {
+            best = g.step(50_000).unwrap().best_rank;
+            if best <= 23 {
+                break;
+            }
+        }
+        assert_eq!(best, 23);
+    }
+
+    #[test]
+    fn gpu_f3_schemes_are_valid() {
+        for (fmt, flags) in [
+            (Format::new(3, 3, 3).unwrap(), 9u32),
+            (Format::Octonion, 9),
+            (Format::Octonion, 29),
+            (Format::new(3, 3, 3).unwrap(), 31),
+            (Format::Octonion, 31),
+        ] {
+            let start = Scheme::naive_in(fmt, Ring::F3);
+            let mut g = GpuSearch::new(&start, GpuParams { flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(5000).unwrap();
+            assert!(r.counters.flips > 0);
+            if flags & 2 != 0 {
+                assert!(r.counters.groups > 0, "{fmt} flags {flags}: expected F3 group reductions");
+            }
+            for w in 0..8 {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, Ring::F3);
+                s.verify().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_f5_schemes_are_valid() {
+        // D003: F5 walks (F3 kernel path with mod-5 factor sums) on narrow, wide and rectangular formats.
+        for (name, flags) in [("3x3x3", 9u32), ("3x3x3", 29), ("oct", 9), ("uw6", 29), ("kk6", 9), ("ug4x8", 29)] {
+            let f = Format::parse(name).unwrap();
+            let start = Scheme::naive_in(f, Ring::F5);
+            start.verify().unwrap();
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(20_000).unwrap();
+            assert!(r.counters.flips > 0, "{name}: expected flips");
+            // Sign-only matching (u ~ -u, not u ~ 2u) makes F5 walks descend slower than F3; only validity is asserted.
+            for w in [0, 7, r.best_walk] {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, Ring::F5);
+                s.verify().unwrap_or_else(|e| panic!("{name} F5 walk {w}: {e}"));
+            }
+            let all = g.all_schemes(true).unwrap();
+            assert_eq!(all.len(), 32);
+            for s in &all {
+                s.verify().unwrap_or_else(|e| panic!("{name} F5 all_schemes: {e}"));
+            }
+            let txt = all[0].to_text("t", "test");
+            assert_eq!(Scheme::parse(&txt).unwrap(), all[0]);
+            g.copy_walks(&[(1, 0)]).unwrap();
+            assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
+        }
+        // v23/v24: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1; 3947 = tempered, no density heating).
+        let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
+        let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 3947, slack: 4, ..params(0, 500, 0) }).unwrap();
+        let r = g.step(600_000).unwrap();
+        assert!(r.counters.flips > 0, "F5+groups: expected flips");
+        assert!(r.counters.groups > 0, "F5+groups: expected group reductions");
+        assert!(r.best_rank < start.rank(), "F5+groups 3x3x3 should reduce below 27, got {}", r.best_rank);
+        for s in g.all_schemes(true).unwrap() {
+            assert_eq!(s.ring, Ring::F5);
+            s.verify().unwrap_or_else(|e| panic!("F5+groups scheme invalid: {e}"));
+        }
+        // Verify full projective merge (u ~ 2u) in F5 settle: scale one term by (2a)(x)(2b)(x)(4c) = a(x)b(x)c.
+        let mut s2 = Scheme::naive_in(Format::new(2, 2, 2).unwrap(), Ring::F5);
+        // Add a dummy pair t0 + (-t0) where the copy is scaled (2 a0)(x)(2 b0)(x)(c0) = 4 t0 = -t0 mod 5,
+        // plus one valid copy t0, so only projective zeq(2u, u) merges them!
+        let a0 = s2.terms[0][0];
+        let b0 = s2.terms[0][1];
+        let c0 = s2.terms[0][2];
+        // t0 = (+1 a0)(x)(+1 b0)(x)(+1 c0); push (+2 a0)(x)(+2 b0)(x)(+1 c0) = 4 t0 = -t0, and (+1 a0)(x)(+1 b0)(x)(+1 c0)
+        // Net contribution = (-1 + 1) t0 = 0 mod 5, rank = 10 -> must verify and descend cleanly!
+        s2.terms.push([a0, b0, c0]); s2.neg.push([0, 0, 0]); s2.two.push([a0, b0, 0]);
+        s2.terms.push([a0, b0, c0]); s2.neg.push([0, 0, 0]); s2.two.push([0, 0, 0]);
+        s2.verify().unwrap();
+        let mut g2 = GpuSearch::new(&s2, GpuParams { walks: 32, flags: 4075, slack: 4, ..params(7, 500, 0) }).unwrap();
+        let r2 = g2.step(50_000).unwrap();
+        assert!(r2.best_rank <= 7, "F5 projective 2x2x2 should reach Strassen 7, got {}", r2.best_rank);
+        g2.best_scheme(r2.best_walk).unwrap().verify().unwrap();
+    }
+
+    #[test]
+    fn gpu_wide_signed_schemes_are_valid() {
+        for (name, ring, flags) in [("uw6", Ring::ZT, 29u32), ("uk6", Ring::ZT, 9), ("uw6", Ring::F3, 9), ("kk6", Ring::F3, 29)] {
+            let f = Format::parse(name).unwrap();
+            let start = Scheme::naive_in(f, ring);
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(5_000).unwrap();
+            assert!(r.counters.flips > 0, "{name} {ring:?}: expected flips");
+            for w in [0, 7, r.best_walk] {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, ring);
+                s.verify().unwrap_or_else(|e| panic!("{name} {ring:?} walk {w}: {e}"));
+            }
+            let all = g.all_schemes(true).unwrap();
+            assert_eq!(all.len(), 32);
+            all[0].verify().unwrap();
+            g.copy_walks(&[(1, 0)]).unwrap();
+            assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
+        }
+    }
+
+    #[test]
+    fn gpu_anchor_drift_and_multi_start() {
+        use std::collections::HashSet;
+        // 1) Multi-start initializes distinct walks from distinct schemes (different ranks & fingerprints).
+        let f = Format::new(3, 3, 3).unwrap();
+        let naive_f3 = Scheme::naive_in(f, Ring::F3);
+        let mut g0 = GpuSearch::new(&naive_f3, GpuParams { walks: 32, flags: 4075, slack: 4, ..params(23, 500, 0) }).unwrap();
+        let bw = g0.step(80_000).unwrap().best_walk;
+        let r23 = g0.best_scheme(bw).unwrap();
+        assert!(r23.rank() < naive_f3.rank());
+        let mut gm = GpuSearch::new_multi(&[naive_f3.clone(), r23.clone()], GpuParams { walks: 16, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
+        let br0 = gm.best_ranks().unwrap();
+        assert_eq!(br0[0] as usize, naive_f3.rank());
+        assert_eq!(br0[1] as usize, r23.rank());
+        gm.step(20_000).unwrap();
+        for s in gm.all_schemes(true).unwrap() {
+            s.verify().unwrap();
+        }
+        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0.
+        let s0_fp = r23.fingerprint();
+        let mut gd = GpuSearch::new(&r23, GpuParams { walks: 32, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
+        gd.step(40_000).unwrap();
+        let drifted: HashSet<u64> = gd.all_schemes(true).unwrap().into_iter().map(|s| {
+            s.verify().unwrap();
+            assert!(s.rank() <= r23.rank());
+            s.fingerprint()
+        }).collect();
+        assert!(drifted.len() > 1 || !drifted.contains(&s0_fp), "expected kAnchorDrift to diversify best_terms beyond single seed");
+    }
+}

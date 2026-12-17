@@ -1,0 +1,29 @@
+[package]
+name = "fmm"
+version = "0.1.0"
+edition = "2024"
+description = "Flip-graph search for matrix multiplication schemes (F2 reference core and CPU walker)"
+license = "MIT"
+publish = false
+
+[features]
+default = ["gpu"]
+# CUDA kernels (needs CUDA_HOME; build with --no-default-features for CPU only)
+gpu = []
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
+
+# Sources live in rs/ rather than src/: the repository ignores **/src/ (legacy source clones).
+[lib]
+path = "rs/lib.rs"
+
+[[bin]]
+name = "fmm"
+path = "rs/main.rs"
