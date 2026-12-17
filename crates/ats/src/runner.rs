@@ -501,7 +501,18 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 let result=(||->Result<Publisher>{
                     let identity=repeat_dir.join("mv-id.json");
                     let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
-                    Publisher::open_id(s,&format!("ATS {} {} {} reward dwell={}/{} cap={} joint={} migration={} repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),manifest.budget.dwell_mode.name(),manifest.budget.min_dwell_quanta,manifest.budget.max_arms,manifest.budget.joint_mode.name(),manifest.budget.migration_gap,repeat),&manifest.methods,eid)
+                    let b=&manifest.budget;
+                    let title=telemetry::trial_title(&c.format,c.start_rank,c.target,&manifest.methods,b.joint_mode.name(),repeat);
+                    let row=json!({"tensor":c.format,"start_rank":c.start_rank,"target_rank":c.target,
+                        "policies":manifest.methods.iter().map(|m|m.name()).collect::<Vec<_>>().join(", "),
+                        "joint_mode":b.joint_mode.name(),"seed":b.seed.wrapping_add(repeat as u64).to_string(),
+                        "budget_s":b.seconds,"quantum_s":b.quantum,"walkers":b.walkers,
+                        "walker_state":b.walker_state.name(),"reward":b.reward.name(),"repeat":repeat,
+                        "migration_gap":b.migration_gap,"catalog_publication":b.publish_catalog,
+                        "campaign":run.file_name().and_then(|n|n.to_str()).unwrap_or("unknown")});
+                    let def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
+                    let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+                    Publisher::open_with_initial(s,def,initial)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });

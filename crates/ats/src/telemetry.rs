@@ -103,6 +103,29 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":2,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
+/// Keep tensor identity first, even in a narrow experiment selector.
+pub fn trial_title(format:&str,start:usize,target:usize,methods:&[Method],joint:&str,repeat:u32)->String{
+    let policy=if methods.len()==1{
+        match (methods[0],joint){
+            (Method::FrontierMl,"learned")=>"Paired Ridge",
+            (Method::FrontierMl,"random")=>"Random Joint",
+            (m,_)=>m.name(),
+        }.to_owned()
+    }else{format!("{} policies",methods.len())};
+    format!("ATS | {format} | r{start} -> r{target} | {policy} | repeat {repeat}")
+}
+pub fn trial_definition(id:&str,title:&str,methods:&[Method],identity:&Value)->Value{
+    let mut d=definition(id,title,methods);
+    d["datasets"].as_array_mut().unwrap().push(json!({"id":"trial-identity","mode":"snapshot","dimensions":[
+        dim("tensor","string"),dim("start_rank","integer"),dim("target_rank","integer"),dim("policies","string"),
+        dim("joint_mode","string"),dim("seed","string"),number("budget_s","s",false),number("quantum_s","s",false),
+        dim("walkers","integer"),dim("walker_state","string"),dim("reward","string"),dim("repeat","integer"),
+        dim("migration_gap","integer"),dim("catalog_publication","boolean"),dim("campaign","string")]}));
+    d["widgets"].as_array_mut().unwrap().push(json!({"id":"trial-identity","title":"Experiment configuration","kind":"table","datasets":["trial-identity"]}));
+    d["layout"].as_array_mut().unwrap().insert(0,json!({"title":format!("{} | r{} -> r{}",identity["tensor"].as_str().unwrap_or("?"),identity["start_rank"],identity["target_rank"]),
+        "panels":[{"title":"Experiment identity","columns":1,"widgets":["trial-identity"]}]}));
+    d
+}
 pub fn paired_definition(id:&str)->Value{
     let widgets:Vec<Value>=[("groups","Completed matched groups"),("rollouts","Completed GPU rollouts"),("positive_horizons","Horizons with verified rank gains"),("kernel_s","Cumulative kernel seconds")].into_iter().map(|(field,title)|
         json!({"id":field,"title":title,"kind":"chart","datasets":["paired-progress"],"option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"value","scale":true},"series":[{"type":"line","showSymbol":false,"encode":{"x":"wall_s","y":field}}]}})).collect();
@@ -123,7 +146,8 @@ impl Publisher{
         let d=definition(&experiment_id,title,methods);
         Self::open_definition(root,d)
     }
-    pub fn open_definition(root:&Path,d:Value)->Result<Self>{
+    pub fn open_definition(root:&Path,d:Value)->Result<Self>{Self::open_with_initial(root,d,Map::new())}
+    pub fn open_with_initial(root:&Path,d:Value,initial_data:Map<String,Value>)->Result<Self>{
         if !root.is_absolute()||!root.is_dir(){bail!("MV_SPOOL must be an existing absolute directory");}
         mv_protocol::validate_definition(&d)?;
         let experiment_id=d["experiment_id"].as_str().context("missing experiment ID")?.to_owned();
@@ -136,7 +160,7 @@ impl Publisher{
             // Register before GPU initialization, data loading or the first timed checkpoint.
             // Empty datasets mean no observations yet, not a measured zero rank.
             let mid=id();
-            let initial=json!({"protocol_version":1,"experiment_id":experiment_id,"measurement_id":mid,"definition_version":1,"observed_at":now(),"status":"running","datasets":{}});
+            let initial=json!({"protocol_version":1,"experiment_id":experiment_id,"measurement_id":mid,"definition_version":1,"observed_at":now(),"status":"running","datasets":initial_data});
             mv_protocol::validate_measurement(&initial,&d)?;
             immutable(&dir.join("pending").join(format!("{mid}.json")),&initial)?;
         }
@@ -164,6 +188,25 @@ impl Drop for Publisher{fn drop(&mut self){self.tx.take();if let Some(t)=self.wo
 mod tests{
     use super::*;
     #[test]fn validates_paired_definition(){let d=paired_definition("paired-test");mv_protocol::validate_definition(&d).unwrap();let m=json!({"protocol_version":1,"experiment_id":"paired-test","measurement_id":"sample","definition_version":1,"observed_at":now(),"status":"completed","datasets":{"paired-progress":[{"wall_s":1.0,"kernel_s":0.9,"groups":1,"rollouts":8,"positive_horizons":24}]}});mv_protocol::validate_measurement(&m,&d).unwrap();}
+    #[test]fn trial_identity_visible_at_registration(){
+        let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
+        let methods=[Method::FrontierMl];
+        let title=trial_title("wt5",41,40,&methods,"learned",0);
+        assert_eq!(title,"ATS | wt5 | r41 -> r40 | Paired Ridge | repeat 0");
+        assert!(trial_title("ww5",64,63,&methods,"random",1).contains("Random Joint"));
+        let row=json!({"tensor":"wt5","start_rank":41,"target_rank":40,"policies":"frontier-ml","joint_mode":"learned",
+            "seed":"6","budget_s":180.0,"quantum_s":0.5,"walkers":4096,"walker_state":"persistent","reward":"local",
+            "repeat":0,"migration_gap":0,"catalog_publication":true,"campaign":"ats-test"});
+        let d=trial_definition("identity-test",&title,&methods,&row);
+        mv_protocol::validate_definition(&d).unwrap();
+        let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+        let p=Publisher::open_with_initial(&root,d,initial).unwrap();drop(p);
+        let dir=root.join("identity-test/pending");
+        let m:Value=serde_json::from_slice(&fs::read(fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(m["datasets"]["trial-identity"][0]["tensor"],"wt5");
+        assert_eq!(m["status"],"running");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn validates_definition(){mv_protocol::validate_definition(&definition("test-ats","Test",&Method::all())).unwrap();}
     #[test]fn compact_layout_and_complete_datasets(){
         let d=definition("test-ats","Test",&Method::all());
