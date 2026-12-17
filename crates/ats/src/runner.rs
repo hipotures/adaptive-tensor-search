@@ -95,12 +95,17 @@ struct Dashboard{
     arms:BTreeMap<String,Vec<Value>>,
     ranks:BTreeMap<String,Vec<Value>>,
     models:BTreeMap<String,Value>,
+    #[serde(default)]
+    importance:BTreeMap<String,Vec<Value>>,
 }
 impl Dashboard{
     fn datasets(&self,d:&mut Map<String,Value>){
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
+        for group in ["context","action"] {
+            d.insert(format!("importance-{group}"),json!(self.importance.values().flatten().filter(|v|v["group"]==group).collect::<Vec<_>>()));
+        }
     }
 }
 fn target_rows(prior:&[Outcome],current:Option<(&str,Option<f64>)>)->Value{
@@ -133,6 +138,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     let mut hist=BTreeMap::new();for &r in ranks{*hist.entry(r).or_insert(0usize)+=1;}
     dashboard.ranks.insert(m.name().into(),hist.into_iter().map(|(r,n)|json!({"policy":m.name(),"rank":r,"count":n,"share_pct":n as f64/ranks.len().max(1) as f64*100.0})).collect());
     dashboard.models.insert(m.name().into(),model_row(m,policy));
+    dashboard.importance.insert(m.name().into(),serde_json::to_value(policy.feature_importance()).expect("serializable feature importance").as_array().expect("importance array").clone());
     dashboard.datasets(&mut d);
     let mut summary:Vec<Value>=prior.iter().map(Outcome::row).collect();
     summary.push(json!({"policy":m.name(),"start_rank":c.start_rank,"best_rank":best,"target":c.target,"hit":best<=c.target,"wall_s":elapsed,"kernel_s":kernel,"time_to_target_s":hit}));
@@ -244,12 +250,14 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     if launches==0{bail!("trial exhausted budget before any GPU launch");}
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
+    let mut final_diagnostics=policy.diagnostics();
+    final_diagnostics["feature_importance"]=json!(policy.feature_importance());
     let outcome=Outcome{case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
-        observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:policy.diagnostics()};
+        observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
     publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample);
-    pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
+    pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;
     if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
     pretty(&trial_dir.join("result.json"),&outcome)?;
@@ -323,7 +331,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
                     best.verify().map_err(anyhow::Error::msg)?;
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
-                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}}
+                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}}
                     r
                 }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard){
                     Ok(r)=>r,

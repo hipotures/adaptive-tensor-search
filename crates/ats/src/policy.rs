@@ -1,7 +1,7 @@
 //! Independent policy implementations. The search engine and exact verifier are shared.
 use crate::core::{Arm, CONTEXT, FEATURES, features, portfolio};
 use ats_ml::{FastGbdt, GbdtParams, RidgeRegressor, LogisticL2Classifier, roc_auc_score};
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
@@ -95,10 +95,67 @@ impl Mlp{
 fn brier(y:&[f64],p:&[f64])->f64{y.iter().zip(p).map(|(a,b)|(a-b).powi(2)).sum::<f64>()/y.len().max(1) as f64}
 fn diverse(y:&[f64],n:usize)->bool{let k=y.iter().filter(|&&v|v>0.5).count(); k>=n && y.len()-k>=n}
 
+// Ordered exactly as core::context and core::features. Keep the two feature blocks separate in telemetry.
+const FEATURE_NAMES: [&str; FEATURES] = [
+    "dim_a", "dim_b", "dim_c", "rank_ratio", "target_gap",
+    "density_a", "density_b", "density_c", "shared_a", "shared_b", "shared_c",
+    "max_shared_group", "plateau_age", "last_reduction_rate", "last_reset_rate",
+    "Settle", "GroupReduce", "Cyclic", "Smem", "Shuffle", "BurstPlus", "AutoProbe",
+    "SparseLam", "AnnealLam", "SparsePlus", "OverlapPlus", "AdaptiveOverlap",
+    "SplitPlus", "MinModeOverlap", "DualOrient", "TrueSplit", "BigBurst", "AnchorDrift",
+    "slack", "plateau_limit",
+];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FeatureImportance {
+    pub policy: String,
+    pub model: String,
+    pub feature: String,
+    pub share_pct: f64,
+    pub raw_score: f64,
+    pub metric: String,
+    pub group: String,
+}
+fn importance_rows(policy: Method, model: &str, metric: &str, raw: &[f64]) -> Vec<FeatureImportance> {
+    let magnitude = |x: f64| if x.is_finite() { x.abs() } else { 0.0 };
+    let total: f64 = raw.iter().map(|&x| magnitude(x)).sum();
+    raw.iter().zip(FEATURE_NAMES).enumerate().map(|(i, (&x, name))| {
+        let v = magnitude(x);
+        FeatureImportance {
+            policy: policy.name().into(), model: format!("{} / {}", policy.name(), model),
+            feature: name.into(), share_pct: if total > 0.0 { 100.0*v/total } else { 0.0 },
+            raw_score: v, metric: metric.into(),
+            group: if i < CONTEXT { "context".into() } else { "action".into() },
+        }
+    }).collect()
+}
+// Reproducible, one-feature-at-a-time permutation on the chronological holdout.
+// Keep positive Brier loss increases only; the raw score is not a causal effect.
+fn permutation_brier(net: &Mlp, x: &[&[f64]], y: &[f64], seed: u64) -> Vec<f64> {
+    let base = brier(y, &x.iter().map(|r| net.predict(r)).collect::<Vec<_>>());
+    let mut scores = vec![0.0; FEATURES];
+    let mut rows: Vec<Vec<f64>> = x.iter().map(|r| r.to_vec()).collect();
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x4645415455524553);
+    for j in 0..FEATURES {
+        let mut column: Vec<f64> = x.iter().map(|r| r[j]).collect();
+        if column.iter().all(|v| *v == column[0]) { continue; }
+        let mut delta = 0.0;
+        for _ in 0..3 {
+            column.shuffle(&mut rng);
+            for (r, &v) in rows.iter_mut().zip(&column) { r[j] = v; }
+            let pred: Vec<f64> = rows.iter().map(|r| net.predict(r)).collect();
+            delta += brier(y, &pred) - base;
+        }
+        scores[j] = (delta / 3.0).max(0.0);
+        for (r, original) in rows.iter_mut().zip(x) { r[j] = original[j]; }
+    }
+    scores
+}
+
 #[derive(Default)]
 struct Models{
     ridge:Option<RidgeRegressor>, tree:Option<FastGbdt>, horizons:Vec<(f64,LogisticL2Classifier,f64,f64,f64)>, neural:Option<Mlp>,
-    auc:Option<f64>, brier:Option<f64>, baseline_brier:Option<f64>,
+    auc:Option<f64>, brier:Option<f64>, baseline_brier:Option<f64>, neural_importance:Vec<f64>,
 }
 impl Models{
     fn fit(rows:&[Observation],method:Method,seed:u64,horizon:f64)->Self{
@@ -139,7 +196,7 @@ impl Models{
                 for _ in 0..20{for _ in 0..tx.len(){let i=rng.gen_range(0..tx.len());net.update(tx[i],ty[i],0.025);}}
                 let p=vx.iter().map(|x|net.predict(x)).collect::<Vec<_>>();
                 auc=roc_auc_score(&vy,&p);br=brier(&vy,&p);
-                if auc>=0.65 && br<base{m.neural=Some(net);}
+                if auc>=0.65 && br<base{m.neural_importance=permutation_brier(&net,&vx,&vy,seed);m.neural=Some(net);}
             }else{
                 let model=LogisticL2Classifier::fit(&tx,&ty,10.0);
                 let mut p=model.predict_proba_batch(&vx);
@@ -194,6 +251,45 @@ impl Policy{
         serde_json::json!({"fits":self.fits,"training_ms":self.train_ms,"auc":self.models.auc,"brier":self.models.brier,"baseline_brier":self.models.baseline_brier,
             "ridge_active":self.models.ridge.is_some(),"gbdt_active":self.models.tree.is_some(),"logistic_active":!self.models.horizons.is_empty(),"horizon_models":self.models.horizons.iter().map(|(h,_,a,b,p)|serde_json::json!({"seconds":h,"auc":a,"brier":b,"baseline_brier":p})).collect::<Vec<_>>(),"neural_active":self.models.neural.is_some()})
     }
+    pub fn feature_importance(&self)->Vec<FeatureImportance>{
+        let mut rows=Vec::new();
+        if let Some(m)=&self.models.tree{
+            rows.extend(importance_rows(self.method,"GBDT","normalized split gain",&m.feature_gain));
+        }
+        if let Some(m)=&self.models.ridge{
+            rows.extend(importance_rows(self.method,"Ridge","absolute standardized coefficient",&m.weights));
+        }
+        // Only the requested horizon and shorter accepted models used in its monotone projection.
+        if self.models.horizons.iter().any(|(h,_,_,_,_)|(*h-self.horizon).abs()<1e-9){
+            for (h,m,_,_,_) in self.models.horizons.iter().filter(|(h,_,_,_,_)|*h<=self.horizon){
+                rows.extend(importance_rows(self.method,&format!("Logistic {h}s"),"absolute standardized logit coefficient",&m.weights[1..]));
+            }
+        }
+        if self.models.neural.is_some(){
+            rows.extend(importance_rows(self.method,"MLP","positive holdout permutation Brier increase",&self.models.neural_importance));
+        }
+        if self.method==Method::Contextual{
+            // Diagnostic for the expected-reward part of LinUCB, not the exploration bonus.
+            // Weight each arm's absolute coefficient by its observed context SD and sample count.
+            let mut raw=vec![0.0;CONTEXT];let mut total=0usize;
+            for (i,a) in self.arms.iter().enumerate(){
+                let obs:Vec<_>=self.history.iter().filter(|o|o.arm==*a&&o.label().is_some()&&(o.horizon-self.horizon).abs()<1e-9).collect();
+                if obs.len()<2{continue;}
+                let n=obs.len() as f64;let l=&self.lin[i];
+                for j in 0..CONTEXT{
+                    let mean=obs.iter().map(|o|o.context[j]).sum::<f64>()/n;
+                    let sd=(obs.iter().map(|o|(o.context[j]-mean).powi(2)).sum::<f64>()/n).sqrt();
+                    raw[j]+=n*dot(&l.inv[j+1],&l.b).abs()*sd;
+                }
+                total+=obs.len();
+            }
+            if total>0{
+                for x in &mut raw{*x/=total as f64;}
+                rows.extend(importance_rows(self.method,"LinUCB","sample-weighted absolute standardized reward coefficient",&raw));
+            }
+        }
+        rows
+    }
     pub fn means(&self)->Vec<(usize,f64)>{self.stats.iter().map(|s|(s.seen,s.mean())).collect()}
     pub fn choose(&mut self,x:&[f64;CONTEXT],epoch:usize)->usize{
         let mut rng=StdRng::seed_from_u64(self.seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15)));
@@ -244,6 +340,22 @@ mod tests{
         for m in Method::all(){let mut p=Policy::new(m,5,None,5.0);let x=[0.2;CONTEXT];
             for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None}});}
         }
+    }
+    #[test]fn importance_mapping_and_normalization(){
+        let mut scores=vec![0.0;FEATURES];scores[0]=1.0;scores[CONTEXT+17]=3.0;
+        let rows=importance_rows(Method::FrontierMl,"GBDT","test",&scores);
+        assert_eq!(rows.len(),35);assert_eq!(rows[0].feature,"dim_a");
+        assert_eq!(rows[CONTEXT+17].feature,"AnchorDrift");
+        assert_eq!(rows[CONTEXT+17].group,"action");
+        assert!((rows.iter().map(|r|r.share_pct).sum::<f64>()-100.0).abs()<1e-9);
+        assert_eq!(rows[0].share_pct,25.0);
+        assert!(importance_rows(Method::Neural,"MLP","test",&vec![0.0;FEATURES]).iter().all(|r|r.share_pct==0.0));
+        assert!(Policy::new(Method::Neural,1,None,0.5).feature_importance().is_empty());
+    }
+    #[test]fn permutation_constant_features(){
+        let net=Mlp::new(1);let a=vec![0.0;FEATURES];let b=vec![0.0;FEATURES];
+        let scores=permutation_brier(&net,&[a.as_slice(),b.as_slice()],&[0.0,1.0],1);
+        assert_eq!(scores,vec![0.0;FEATURES]);
     }
     #[test]fn censoring(){let mut o=Observation{arm:portfolio()[0],context:[0.0;CONTEXT],before:10,after:10,elapsed:1.0,horizon:5.0,terminal:false,first_gain_s:None};assert_eq!(o.label(),None);o.after=9;o.first_gain_s=Some(0.5);assert_eq!(o.label(),Some(1.0));}
     #[test]fn lin_learns(){let mut l=Lin::default();let x=[0.2;CONTEXT];let before=l.score(&x);for _ in 0..100{l.update(&x,1.0);}assert!(l.score(&x)>before);}

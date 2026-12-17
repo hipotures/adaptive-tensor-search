@@ -63,7 +63,10 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     datasets.push(json!({"id":"distribution-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("rank","integer"),dim("count","integer"),number("share_pct","%",false)]}));
     datasets.push(json!({"id":"target-cost","mode":"snapshot","dimensions":[dim("policy","string"),number("hit_s","s",true),number("censored_s","s",true)]}));
     datasets.push(json!({"id":"model-state","mode":"snapshot","dimensions":[dim("policy","string"),dim("observations","integer"),dim("positive_labels","integer"),dim("negative_labels","integer"),dim("censored_labels","integer"),dim("fits","integer"),dim("active_models","string")]}));
-    let widgets=vec![
+    for dataset in ["importance-context","importance-action"] {
+        datasets.push(json!({"id":dataset,"mode":"snapshot","dimensions":[dim("policy","string"),dim("model","string"),dim("feature","string"),number("share_pct","%",false),number("raw_score","",false),dim("metric","string"),dim("group","string")]}));
+    }
+    let mut widgets=vec![
         chart("rank-wall","Verified rank vs wall time",&ranks,"elapsed_s","rank","Wall time (s)",true,methods),
         chart("rank-kernel","Verified rank vs kernel time",&ranks,"kernel_s","rank","Kernel time (s)",true,methods),
         json!({"id":"target-time","title":"Time to target (lower is better)","kind":"chart","datasets":["target-cost"],"description":"Censored bars are elapsed budgets of unsuccessful completed trials, not observed hit times.","option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"category","inverse":true},"series":[{"type":"bar","name":"Target reached","stack":"target","encode":{"x":"hit_s","y":"policy"}},{"type":"bar","name":"Censored","stack":"target","encode":{"x":"censored_s","y":"policy"}}]}}),
@@ -82,12 +85,22 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
         json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for population policy; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
     ];
+    for (id,title,dataset) in [
+        ("importance-context","Feature importance: tensor and search state","importance-context"),
+        ("importance-action","Feature importance: flags and parameters","importance-action")
+    ] {
+        widgets.push(json!({"id":id,"title":title,"kind":"chart","datasets":[dataset],
+            "description":"Normalized within each model across all its features. GBDT split gain; Ridge/logistic standardized coefficients; MLP holdout permutation Brier increase; LinUCB expected-reward coefficients. Different metrics are not directly comparable. Missing model rows mean no accepted model or insufficient observations.",
+            "option":{"xAxis":{"type":"category","axisLabel":{"rotate":55}},"yAxis":{"type":"category"},
+                "visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},
+                "series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"feature","y":"model","value":"share_pct","tooltip":["policy","model","feature","share_pct","raw_score","metric"]}}]}}));
+    }
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
         "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
         {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":3,"widgets":["rank-wall","rank-kernel","target-time"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
         {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","interval-throughput","plateau"]},{"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}]},
-        {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
+        {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":2,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
 pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
@@ -147,6 +160,8 @@ mod tests{
             "target-cost":[{"policy":"static","hit_s":null,"censored_s":45.0},{"policy":"neural","hit_s":5.291,"censored_s":null}],
             "arms-v2":[{"policy":"static","arm":"f9-s4-p20000","samples":1,"discounted_reward":0.5,"kernel_s":4.9,"selected":true,"share_pct":100.0}],
             "distribution-v2":[{"policy":"static","rank":34,"count":4096,"share_pct":100.0}],
+            "importance-context":[{"policy":"frontier-ml","model":"frontier-ml / GBDT","feature":"rank_ratio","share_pct":75.0,"raw_score":0.75,"metric":"normalized split gain","group":"context"}],
+            "importance-action":[{"policy":"frontier-ml","model":"frontier-ml / GBDT","feature":"AnchorDrift","share_pct":25.0,"raw_score":0.25,"metric":"normalized split gain","group":"action"}],
             "model-state":[{"policy":"static","observations":1,"positive_labels":1,"negative_labels":0,"censored_labels":0,"fits":0,"active_models":"none"}],
             "summary":[{"policy":"static","start_rank":64,"best_rank":34,"target":33,"hit":false,"wall_s":45.0,"kernel_s":44.0,"time_to_target_s":null}]
         });
