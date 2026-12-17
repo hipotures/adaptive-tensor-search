@@ -249,7 +249,7 @@ impl Controller{
         let x=features(start,gains,now);
         // No extrapolation far past observed elapsed/plateau support.
         self.probability=self.model.as_ref().filter(|_|self.support.is_some_and(|(t,p)|x[2]<=t+0.05&&x[3]<=p+0.05)).map(|m|m.predict_proba_one(&x));
-        let recent=now-last<=self.opt.budget_check_interval;
+        let recent=!gains.is_empty()&&now-last<=self.opt.budget_check_interval;
         if !recent&&self.probability.is_some_and(|p|p<self.opt.budget_min_probability){
             self.reason="model-stop";return (false,true);
         }
@@ -288,6 +288,26 @@ mod tests{
         let b=budget(&["--budget-mode","plateau","--stagnation-limit","10"]);
         let mut c=Controller::new(&b,Method::Static,"ww5").unwrap();
         assert_eq!(c.deadline(0.0),180.0);assert!(!c.check(180.0,0.0,125,&[]).0);
+    }
+    #[test]fn learned_decision_cannot_override_minimum_or_hard_stop(){
+        let b=budget(&["--budget-mode","adaptive"]);
+        let mut c=Controller::new(&b,Method::Static,"ww5").unwrap();
+        c.support=Some((20.0,20.0));
+        c.model=Some(LogisticL2Classifier{l2:10.0,mean:vec![0.0;6],std:vec![1.0;6],weights:vec![-20.0,0.0,0.0,0.0,0.0,0.0,0.0]});
+        assert!(c.check(179.0,0.0,125,&[]).0);
+        assert!(!c.check(180.0,0.0,125,&[]).0);assert_eq!(c.reason,"model-stop");
+        let gains=[Gain{wall_s:170.0,rank:124}];
+        assert!(c.check(180.0,170.0,125,&gains).0);assert_eq!(c.reason,"recent-gain");
+        c.model.as_mut().unwrap().weights[0]=20.0;
+        assert!(c.check(210.0,170.0,125,&gains).0);assert_eq!(c.reason,"model-extend");
+        assert!(!c.check(470.0,170.0,125,&gains).0);assert_eq!(c.reason,"stagnation");
+    }
+    #[test]fn legacy_budget_defaults_to_fixed(){
+        let b=budget(&[]);
+        let mut v=serde_json::to_value(&b).unwrap();
+        for k in ["budget_mode","stagnation_limit","budget_check_interval","max_seconds","budget_min_probability","budget_data","budget_data_sha256"]{v.as_object_mut().unwrap().remove(k);}
+        let old:Budget=serde_json::from_value(v).unwrap();
+        assert_eq!(old.time_policy.budget_mode,Mode::Fixed);assert_eq!(old.time_policy.stagnation_limit,300.0);
     }
     #[test]fn nominal_checkpoint_and_censoring(){
         let t=Trace{id:"x".into(),format:"ww5".into(),settings:json!({}),revision:"r".into(),start_rank:125,best_rank:98,followup_s:245.0,

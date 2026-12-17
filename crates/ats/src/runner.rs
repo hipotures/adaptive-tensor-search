@@ -143,6 +143,7 @@ struct Dashboard{
     #[serde(default)]
     importance:BTreeMap<String,Vec<Value>>,
     #[serde(default)] budget_states:BTreeMap<String,Value>,
+    #[serde(default)] plan_progress:Option<Value>,
 }
 impl Dashboard{
     fn datasets(&self,d:&mut Map<String,Value>){
@@ -150,6 +151,7 @@ impl Dashboard{
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
         d.insert("budget-state".into(),json!(self.budget_states.values().collect::<Vec<_>>()));
+        if let Some(row)=&self.plan_progress{d.insert("plan-progress".into(),json!([row]));}
         for group in ["context","action"] {
             d.insert(format!("importance-{group}"),json!(self.importance.values().flatten().filter(|v|v["group"]==group).collect::<Vec<_>>()));
         }
@@ -512,6 +514,7 @@ pub fn resume(root:&Path,run:&Path)->Result<()>{
     execute(&root,&run,&manifest)
 }
 fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
+    if manifest.history.is_some()&&manifest.budget.time_policy.budget_data.is_some(){bail!("budget model requires cold-start policy settings; warm history is incompatible");}
     if manifest.budget.joint_mode!=paired::Mode::Off&&(manifest.methods.iter().any(|m|*m!=Method::FrontierMl)||manifest.history.is_some()){
         bail!("joint mode requires frontier-ml only and no online warm history");
     }
@@ -559,6 +562,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });
             let mut done=Vec::<Outcome>::new();let mut dashboard=Dashboard::default();
+            dashboard.plan_progress=Some(plan.row(first,slots,0)?);
             for method in order{
                 let dir=repeat_dir.join(method.name());
                 let result=dir.join("result.json");
@@ -573,15 +577,18 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
-                        if let Some(p)=&publisher{p.emit(Map::new(),if run.join("STOP").exists(){"interrupted"}else{"failed"});}
+                        if let Some(p)=&publisher{
+                            let mut d=Map::new();d.insert("plan-progress".into(),json!([plan.row(first,slots,done.len())?]));
+                            p.emit(d,if run.join("STOP").exists(){"interrupted"}else{"failed"});
+                        }
                         return Err(e);
                     }
                 }};
                 done.push(r.clone());all.push(r);
                 pretty(&run.join("summary.json"),&all)?;
+                dashboard.plan_progress=Some(plan.row(first,slots,done.len())?);
                 if let Some(p)=&publisher{
                     let mut d=Map::new();
-                    d.insert("plan-progress".into(),json!([plan.row(first,slots,done.len())?]));
                     d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));
                     d.insert("target-cost".into(),target_rows(&done,None));dashboard.datasets(&mut d);
                     // Durable trial result exists; count it even if the next trial fails.

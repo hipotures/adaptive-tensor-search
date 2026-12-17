@@ -223,15 +223,29 @@ mod tests{
         let mut d=trial_definition("identity-test",&title,&methods,&row);
         d["session"]=json!({"id":"session-test","title":"ML evaluation","group_id":"group-test","group_title":"Screening"});
         add_rank_reference(&mut d);
+        add_search_control(&mut d);
         assert!(d["description"].as_str().unwrap().contains("Seed: 6."));
         mv_protocol::validate_definition(&d).unwrap();
         let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
         initial.insert("rank-reference".into(),json!([{"naive_rank":75,"catalog_zt":41,"catalog_overall":40,"catalog_revision":"abc","catalog_sha256":"test"}]));
-        let p=Publisher::open_with_initial(&root,d,initial).unwrap();drop(p);
+        initial.insert("plan-progress".into(),json!([{"plan_id":"screen-test","total":60,"offset":0,"slots":1,"completed":0}]));
+        let p=Publisher::open_with_initial(&root,d.clone(),initial).unwrap();
+        let mut final_data=Map::new();
+        final_data.insert("plan-progress".into(),json!([{"plan_id":"screen-test","total":60,"offset":0,"slots":1,"completed":1}]));
+        final_data.insert("budget-state".into(),json!([{"policy":"frontier-ml","mode":"adaptive","minimum_s":180.0,"stagnation_limit_s":300.0,"maximum_s":null,"elapsed_s":480.1,"stagnation_s":300.1,"probability":null,"model_active":false,"reason":"stagnation","rank_at_minimum":41}]));
+        p.emit(final_data,"completed");drop(p);
         let dir=root.join("identity-test/pending");
-        let m:Value=serde_json::from_slice(&fs::read(fs::read_dir(dir).unwrap().next().unwrap().unwrap().path()).unwrap()).unwrap();
+        let mut samples=Vec::new();
+        for entry in fs::read_dir(dir).unwrap(){
+            let m:Value=serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            mv_protocol::validate_measurement(&m,&d).unwrap();samples.push(m);
+        }
+        let m=samples.iter().find(|m|m["status"]=="running").unwrap();
         assert_eq!(m["datasets"]["trial-identity"][0]["tensor"],"wt5");
-        assert_eq!(m["status"],"running");
+        assert_eq!(m["datasets"]["plan-progress"][0]["total"],60);
+        let m=samples.iter().find(|m|m["status"]=="completed").unwrap();
+        assert_eq!(m["datasets"]["plan-progress"][0]["completed"],1);
+        assert_eq!(m["datasets"]["budget-state"][0]["reason"],"stagnation");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn validates_definition(){mv_protocol::validate_definition(&definition("test-ats","Test",&Method::all())).unwrap();}
