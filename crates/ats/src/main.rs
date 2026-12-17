@@ -78,6 +78,10 @@ struct Budget{
     #[arg(long,value_enum,default_value="off")]
     #[serde(default)]
     joint_mode:paired::Mode,
+    /// Append Static Advanced with Min Mode Overlap to the joint portfolio.
+    #[arg(long)]
+    #[serde(default)]
+    min_mode_overlap: bool,
     #[arg(long)]
     #[serde(default)]
     paired_data:Option<PathBuf>,
@@ -114,6 +118,7 @@ impl Budget{
         if !(1..=64).contains(&self.min_dwell_quanta){bail!("min-dwell-quanta must be in [1,64]");}
         if self.dwell_mode!=duration::Mode::Fixed&&(self.walker_state!=WalkerState::Persistent||self.min_dwell_quanta!=1){bail!("random/learned dwell requires persistent state and min-dwell-quanta=1");}
         if self.joint_mode!=paired::Mode::Off&&(self.walker_state!=WalkerState::Persistent||self.dwell_mode!=duration::Mode::Fixed||self.min_dwell_quanta!=1||self.reward!=RewardMode::Local){bail!("joint mode requires persistent state, fixed dwell=1 and local reward");}
+        if self.min_mode_overlap && self.joint_mode==paired::Mode::Off {bail!("min-mode-overlap requires a joint selector");}
         if (self.joint_mode==paired::Mode::Learned)!=self.paired_data.is_some(){bail!("--paired-data is required only for learned joint mode");}
         if self.migration_gap>0&&self.walker_state!=WalkerState::Persistent{bail!("migration requires persistent state");}
         if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
@@ -133,6 +138,7 @@ enum Cmd{
     /// Verify a dataset and evaluate the frozen transfer model on CPU before using GPU time.
     EvaluatePaired{
         #[arg(long)]data:PathBuf,
+        #[arg(long)]min_mode_overlap:bool,
         #[arg(long)]target_format:String,
         #[arg(long,default_value_t=0.5)]quantum:f64,
         #[arg(long,default_value_t=4096)]walkers:u32,
@@ -184,11 +190,11 @@ fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
         Cmd::SessionNew{title}=>{println!("{}",session::create(&cli.root,&title)?);Ok(())},
-        Cmd::EvaluatePaired{data,target_format,quantum,walkers,launch_steps}=>{
+        Cmd::EvaluatePaired{data,min_mode_overlap,target_format,quantum,walkers,launch_steps}=>{
             let fmt=fmm::scheme::Format::parse(&target_format).map_err(anyhow::Error::msg)?;
             if std::fs::metadata(&data)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
             let digest=core::digest(&std::fs::read(&data)?);
-            let mut model=paired::Controller::new(paired::Mode::Learned,0);
+            let mut model=paired::Controller::new(paired::Mode::Learned,0,min_mode_overlap);
             model.load(&data,&digest,&fmt.to_string(),quantum,walkers,launch_steps)?;
             println!("{}",serde_json::to_string_pretty(&model.diagnostics())?);
             Ok(())

@@ -205,13 +205,14 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let (warm,sources)=warm_history(history,c,m,b)?;
     let warm_n=warm.len();
     let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
-    let mut joint=paired::Controller::new(b.joint_mode,seed);
+    let mut joint=paired::Controller::new(b.joint_mode,seed,b.min_mode_overlap);
     let mut joint_log=if b.joint_mode!=paired::Mode::Off{Some(fs::File::create(dir.join("joint-decisions.jsonl"))?)}else{None};
     if b.joint_mode==paired::Mode::Learned{
         joint.load(b.paired_data.as_deref().context("missing paired data")?,b.paired_sha256.as_deref().context("missing paired digest")?,&c.format,b.quantum,b.walkers,b.launch_steps)?;
         println!("[paired] {}",joint.diagnostics());
     }
     if b.joint_mode!=paired::Mode::Off{policy.update_joint(joint.diagnostics(),joint.importance(m),joint.train_ms);}
+    if b.min_mode_overlap {policy.restore(joint.arms.clone(),Vec::new());}
     let keep=persistent(m,b);
     if m==Method::Evolution{policy.set_arm_limit(b.max_arms);}
     let max_arms=if m==Method::Evolution{b.max_arms}else{policy.arms.len()};
@@ -583,7 +584,7 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
             for index in 0..config.groups_per_format{
                 if index%3==0{input=naive.clone();}
                 let seed=config.seed.wrapping_add(ds.groups.len() as u64);
-                let mut arms=core::portfolio();arms.shuffle(&mut StdRng::seed_from_u64(seed^0x504149524544));
+                let mut arms=paired::portfolio(config.min_mode_overlap);arms.shuffle(&mut StdRng::seed_from_u64(seed^0x504149524544));
                 let mut group=paired::Group{format:fmt.to_string(),index,seed,input:input.to_text("ats","paired input"),input_hash:paired::hash(&input),rollouts:vec![]};
                 for arm in arms{
                     let t=Instant::now();let mut pop=Pop::new(&input,arm,config.walkers,seed)?;
@@ -623,7 +624,7 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
                     }
                 }
                 // Resolve equal-rank winners by actual rollout order, matching the loader.
-                let best=group.rollouts.iter().filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank).context("empty paired group")?;
+                let best=group.rollouts.iter().filter(|r|!config.min_mode_overlap||r.arm.flags & 8192 == 0).filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank).context("empty paired group")?;
                 let winner=paired::checked(&best.scheme,fmt)?;
                 println!("[paired] {} group {} rank {} -> {}",fmt,index,input.rank(),winner.rank());
                 input=winner;ds.groups.push(group);ds.wall_s=start.elapsed().as_secs_f64();
