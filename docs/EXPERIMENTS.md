@@ -35,3 +35,7 @@ Publication is opt-in. The verified incumbent is durably queued before continuin
 ## Reward ablation
 
 Local, Global and Hybrid use the same search engine and policy implementation. Local rewards local incumbent gains; Global rewards only trial-wide verified incumbent gains; Hybrid adds a quarter-weight local gain only when no global improvement occurs and the local result reaches within one rank of the global incumbent at epoch entry. All event times refer to exact verification. Classifier labels follow the selected objective and incomplete no-event horizons remain censored. Do not mix training histories from different reward modes. The feature vector and the maximum number of arms remain unchanged to isolate this intervention. Compare final rank and censored time-to-target, not reward sums across modes.
+
+## Scheduling ablation
+
+Keep the observation horizon fixed while varying scheduling blocks (minimum consecutive epochs) and the total Evolution arm cap independently. The default 1/32 preserves historical behavior. Dwell affects persistent adaptive and random policies only; a selected arm remains unchanged for the block, with observations and fitting still performed each epoch. The cap bounds Evolution mutation and resident contexts. Record actual arm switches, decisions, held epochs and final verified rank. Compare cap-only, dwell-only and combined interventions with equal budgets and matched seeds. This is a fixed block experiment, not yet adaptive-duration scheduling.

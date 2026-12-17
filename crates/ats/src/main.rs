@@ -57,6 +57,14 @@ struct Budget{
     #[arg(long,value_enum,default_value="local")]
     #[serde(default)]
     reward:RewardMode,
+    /// Maximum total configurations for Evolution; initial portfolio contains eight.
+    #[arg(long,default_value_t=32)]
+    #[serde(default="default_max_arms")]
+    max_arms:usize,
+    /// Minimum consecutive observation quanta per selection in persistent adaptive mode.
+    #[arg(long,default_value_t=1)]
+    #[serde(default="default_min_dwell_quanta")]
+    min_dwell_quanta:usize,
     /// Conservative upper bound on estimated persistent GPU allocations, not free VRAM.
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
@@ -67,11 +75,16 @@ struct Budget{
     publish_catalog:bool,
 }
 fn default_resident_limit()->u64{8192}
+fn default_max_arms()->usize{32}
+fn default_min_dwell_quanta()->usize{1}
 impl Budget{
     fn validate(&self)->Result<()>{
         if !self.seconds.is_finite()||!self.quantum.is_finite()||self.seconds<1.0||self.quantum<0.25||self.quantum>self.seconds{bail!("require finite seconds >= 1 and 0.25 <= quantum <= seconds");}
         if self.walkers<128||self.walkers>65536||self.walkers%4!=0{bail!("walkers must be a multiple of 4 in [128,65536]");}
         if !(1..=200000).contains(&self.launch_steps){bail!("launch_steps must be in [1,200000]");}
+        if !(8..=32).contains(&self.max_arms){bail!("max-arms must be in [8,32]");}
+        if !(1..=64).contains(&self.min_dwell_quanta){bail!("min-dwell-quanta must be in [1,64]");}
+        if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
         if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}
         Ok(())

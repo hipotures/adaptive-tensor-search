@@ -80,6 +80,17 @@ Pass `--reward local|global|hybrid` to benchmark or search. Local is the histori
 
 All observations retain local and global before/after ranks and first event times. Diagnostics report local, global and near-frontier-only epochs, positive labels and reward sum. History is accepted only from matching reward modes and walker-state modes. Old observations and manifests default to Local; new modes require global event evidence. Dashboard titles identify the reward mode. This ablation deliberately leaves context features, arm limits, CUDA and scheduling unchanged. Compare equal time budgets and matched seeds; a sparse global signal may make model activation harder.
 
+## Scheduling ablation
+
+Two independent controls retain the original behavior by default:
+
+- `--max-arms 32` limits the total number of Evolution configurations (8–32, including the eight initial arms). Once the cap is reached, new mutations stop; existing populations remain intact. Other policies are unaffected.
+- `--min-dwell-quanta 1` selects a new arm every observation epoch as before. In persistent adaptive/random mode, `--min-dwell-quanta 4 --quantum 0.5` keeps a selected arm for four consecutive observation epochs, nominally two seconds, except at trial termination. The model still receives each 0.5-second observation and refits at its original cadence. Static and original Population controls are unchanged. This is a fixed minimum scheduling block, not a learned duration policy.
+
+The allocation estimate uses the selected Evolution cap. Selection decisions, forced continuation epochs, actual arm switches and effective controls are retained in epoch/final diagnostics. Warm history excludes mismatched effective scheduling settings. Dashboard titles include both controls. No CUDA, feature vector or reward calculation is changed.
+
+Compare cap-only, dwell-only and combined variants against the historical Local persistent result, using identical starting schemes, seeds and trial budgets. A lower cap changes the available arm portfolio; longer dwell changes the timing of exploration and mutation opportunities. Neither is assumed superior before measurement.
+
 ## Results and resume
 
 The program prints the campaign directory under work/runs. Each trial stores its exact start and best schemes, epoch decisions, verified improvement times, observations and controller diagnostics. A compact summary.json and summary.md are regenerated after trials. The raw workspace is ignored by git. Preserve compact results and verified witnesses deliberately rather than committing the entire work tree.

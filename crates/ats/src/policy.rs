@@ -265,9 +265,36 @@ impl Models{
         (!p.is_empty()).then(||p.iter().sum::<f64>()/p.len() as f64)
     }
 }
+/// Schedule a block of consecutive observation epochs without changing the model horizon.
+/// At the block boundary the policy may select the same arm again.
+pub struct Dwell {
+    minimum: usize,
+    arm: Option<usize>,
+    remaining: usize,
+    pub decisions: u64,
+    pub held_epochs: u64,
+}
+impl Dwell {
+    pub fn new(minimum: usize) -> Self {
+        assert!(minimum>=1);
+        Self{minimum,arm:None,remaining:0,decisions:0,held_epochs:0}
+    }
+    pub fn locked_arm(&self)->Option<usize>{
+        if self.remaining>0{self.arm}else{None}
+    }
+    pub fn record(&mut self,arm:usize){
+        if let Some(locked)=self.locked_arm(){
+            assert_eq!(arm,locked);
+            self.remaining-=1;self.held_epochs+=1;
+        }else{
+            self.arm=Some(arm);self.remaining=self.minimum-1;self.decisions+=1;
+        }
+    }
+}
+
 pub struct Policy{
     pub method:Method,pub arms:Vec<Arm>,pub history:Vec<Observation>,
-    stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, horizon:f64, pub fits:usize,pub train_ms:f64,
+    arm_limit:usize, stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, horizon:f64, pub fits:usize,pub train_ms:f64,
 }
 impl Policy{
     pub fn new(method:Method,seed:u64,static_flags:Option<u32>,horizon:f64)->Self{
@@ -276,8 +303,9 @@ impl Policy{
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
         if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
         let n=arms.len();
-        Self{method,arms,history:Vec::new(),stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
+        Self{method,arms,history:Vec::new(),arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
     }
+    pub fn set_arm_limit(&mut self,limit:usize){assert!((8..=32).contains(&limit));assert!(self.arms.len()<=limit);self.arm_limit=limit;}
     pub fn restore(&mut self,arms:Vec<Arm>,history:Vec<Observation>){
         self.arms=arms;self.stats=vec![Stats::default();self.arms.len()];self.lin=vec![Lin::default();self.arms.len()];
         for o in &history{if o.label().is_none()||(o.horizon-self.horizon).abs()>1e-9{continue;}if let Some(i)=self.arms.iter().position(|a|*a==o.arm){self.stats[i].add(o.reward());self.lin[i].update(&o.context,o.reward());}}
@@ -342,7 +370,7 @@ impl Policy{
         if matches!(self.method,Method::Static|Method::StaticAdvanced|Method::Restart){return 0;}
         if self.method==Method::Random{return rng.gen_range(0..self.arms.len());}
         if let Some(i)=self.stats.iter().position(|s|s.seen==0){return i;}
-        if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<32{
+        if self.method==Method::Evolution && epoch%5==0 && self.arms.len()<self.arm_limit{
             let i=(0..self.stats.len()).max_by(|&a,&b|self.stats[a].mean().total_cmp(&self.stats[b].mean())).unwrap();
             let parent=self.arms[i];
             let mut candidates=Vec::new();
@@ -383,6 +411,28 @@ impl Policy{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn dwell_preserves_observation_epochs(){
+        let mut d=Dwell::new(4);
+        for i in 0..10{
+            assert_eq!(d.locked_arm(),if i%4==0{None}else{Some(i/4)});
+            d.record(i/4);
+        }
+        assert_eq!(d.decisions,3);assert_eq!(d.held_epochs,7);
+        let mut old=Dwell::new(1);
+        for i in 0..10{assert_eq!(old.locked_arm(),None);old.record(i);}
+        assert_eq!(old.decisions,10);assert_eq!(old.held_epochs,0);
+    }
+    #[test]fn evolution_portfolio_is_bounded(){
+        for limit in [8,12]{
+            let mut p=Policy::new(Method::Evolution,5,None,0.5);p.set_arm_limit(limit);
+            let x=[0.2;CONTEXT];
+            for e in 0..100{
+                let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());assert!(p.arms.len()<=limit);
+                p.observe(i,Observation{arm:a,context:x,before:80,after:79,elapsed:0.5,horizon:0.5,terminal:false,first_gain_s:Some(0.1),reward_mode:RewardMode::Local,global:None});
+            }
+            assert_eq!(p.arms.len(),limit);
+        }
+    }
     #[test]fn all_policies_choose_legal_arms(){
         for m in Method::all(){let mut p=Policy::new(m,5,None,5.0);let x=[0.2;CONTEXT];
             for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None},reward_mode:RewardMode::Local,global:None});}

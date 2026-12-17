@@ -1,5 +1,5 @@
 //! Native CUDA orchestration. Budget accounting uses monotonic wall time.
-use crate::{Budget,WalkerState,catalog,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress},telemetry::{self,Publisher}};
+use crate::{Budget,WalkerState,catalog,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress,Dwell},telemetry::{self,Publisher}};
 use anyhow::{bail,Context,Result};
 use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
 use rand::{seq::SliceRandom,SeedableRng,rngs::StdRng};
@@ -94,6 +94,9 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
         if r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
         let old=r.diagnostics["walker_state"].as_str().unwrap_or(if method==Method::Population{"population"}else if matches!(method,Method::Static|Method::StaticAdvanced){"continuous"}else{"restart"});
         if old!=effective_state(method,b)||r.diagnostics["reward_mode"].as_str().unwrap_or("local")!=b.reward.name(){continue;}
+        let effective_dwell=if persistent(method,b){b.min_dwell_quanta}else{1};
+        let effective_limit=if method==Method::Evolution{b.max_arms}else{32};
+        if r.diagnostics["min_dwell_quanta"].as_u64().unwrap_or(1)!=effective_dwell as u64||r.diagnostics["max_arms"].as_u64().unwrap_or(32)!=effective_limit as u64{continue;}
         // An attempt is a directory relative to the per-method trial directory.
         let log_path=p.parent().unwrap().join(&r.attempt).join("observations.jsonl");
         let bytes=fs::read(&log_path)?;
@@ -195,7 +198,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let warm_n=warm.len();
     let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
     let keep=persistent(m,b);
-    let max_arms=if m==Method::Evolution{32}else{policy.arms.len()};
+    if m==Method::Evolution{policy.set_arm_limit(b.max_arms);}
+    let max_arms=if m==Method::Evolution{b.max_arms}else{policy.arms.len()};
+    let mut dwell=Dwell::new(if keep{b.min_dwell_quanta}else{1});
     let estimated_bytes=if keep{worst_resident_bytes(&initial,b.walkers,max_arms)}else{0};
     if keep&&estimated_bytes>b.resident_limit_mib*1024*1024{
         bail!("persistent allocation upper estimate {} MiB exceeds --resident-limit-mib {}; reduce --walkers or explicitly raise the limit",estimated_bytes.div_ceil(1024*1024),b.resident_limit_mib);
@@ -219,11 +224,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
         let x=core::context(&best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
-        selected=if keep{
+        let forced_continuation=dwell.locked_arm().is_some();
+        selected=if let Some(i)=dwell.locked_arm(){i}else if keep{
             let fresh=core::context(&best,initial.rank(),c.target,0.0,0.0,0.0);
             let contexts:Vec<_>=pops.iter().map(|p|p.as_ref().map_or(fresh,|p|p.context(initial.rank(),c.target))).collect();
             policy.choose_contexts(&fresh,&contexts,epoch)
         }else{policy.choose(&x,epoch)};
+        dwell.record(selected);
         let switched=previous_arm.is_some_and(|i|i!=selected);
         if switched{state.arm_switches+=1;}
         previous_arm=Some(selected);
@@ -309,7 +316,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             if !o.valid_progress(){bail!("inconsistent verified reward events");}
             let reward=o.reward();let reward_label=o.label();
             log(&mut obs_log,&o)?;policy.observe(selected,o);
-            log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
+            log(&mut epochs,&json!({"epoch":epoch,"arm":arm,"forced_continuation":forced_continuation,"selection_decisions":dwell.decisions,"wall_s":t0.elapsed().as_secs_f64(),"epoch_wall_s":elapsed,"epoch_kernel_s":epoch_kernel,
                 "reward_mode":b.reward.name(),"reward":reward,"reward_label":reward_label,"global_before":global_before,"global_best":best.rank(),"local_best":pop.best.rank(),"walker_state":effective_state(m,b),"state":state,"flips":epoch_count.flips,"misses":epoch_count.misses,
                 "reductions":epoch_count.reductions,"plus":epoch_count.plus,"resets":epoch_count.resets,
                 "migrations":migrations,"reinitializations":reinit,"learning":policy.diagnostics(),"arm_kernel_s":arm_kernel}))?;
@@ -331,6 +338,10 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     final_diagnostics["feature_importance"]=json!(policy.feature_importance());
     final_diagnostics["walker_state"]=json!(effective_state(m,b));
     final_diagnostics["reward_mode"]=json!(b.reward.name());
+    final_diagnostics["min_dwell_quanta"]=json!(if keep{b.min_dwell_quanta}else{1});
+    final_diagnostics["max_arms"]=json!(if m==Method::Evolution{b.max_arms}else{32});
+    final_diagnostics["selection_decisions"]=json!(dwell.decisions);
+    final_diagnostics["held_epochs"]=json!(dwell.held_epochs);
     let local_rows=&policy.history[warm_n..];
     final_diagnostics["reward_events"]=json!({
         "local_gain_epochs":local_rows.iter().filter(|o|o.first_gain_s.is_some()).count(),
@@ -422,7 +433,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 let result=(||->Result<Publisher>{
                     let identity=repeat_dir.join("mv-id.json");
                     let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
-                    Publisher::open_id(s,&format!("ATS {} {} {} reward repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),repeat),&manifest.methods,eid)
+                    Publisher::open_id(s,&format!("ATS {} {} {} reward dwell={} cap={} repeat {}",c.id,manifest.budget.walker_state.name(),manifest.budget.reward.name(),manifest.budget.min_dwell_quanta,manifest.budget.max_arms,repeat),&manifest.methods,eid)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });
