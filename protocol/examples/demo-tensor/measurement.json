@@ -1,0 +1,93 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "demo-tensor",
+  "measurement_id": "sample-000001",
+  "definition_version": 1,
+  "observed_at": "2026-12-11T12:00:00.000Z",
+  "status": "running",
+  "datasets": {
+    "progress": [
+      {
+        "time": "2026-12-11T12:00:00.000Z",
+        "rank": 16,
+        "gpu": 70,
+        "residual": 1,
+        "iterations": 100000
+      }
+    ],
+    "distribution": [
+      {
+        "candidate_rank": 10,
+        "count": 0
+      },
+      {
+        "candidate_rank": 11,
+        "count": 5
+      },
+      {
+        "candidate_rank": 12,
+        "count": 26
+      },
+      {
+        "candidate_rank": 13,
+        "count": 72
+      },
+      {
+        "candidate_rank": 14,
+        "count": 100
+      },
+      {
+        "candidate_rank": 15,
+        "count": 72
+      },
+      {
+        "candidate_rank": 16,
+        "count": 26
+      }
+    ],
+    "branches": [
+      {
+        "branch": "B1",
+        "verified": 180,
+        "pending": 20,
+        "cpu": 49,
+        "states": "109283746105234589124"
+      },
+      {
+        "branch": "B2",
+        "verified": 157,
+        "pending": 27,
+        "cpu": 47.5,
+        "states": "109283722513474976287"
+      },
+      {
+        "branch": "B3",
+        "verified": 134,
+        "pending": 34,
+        "cpu": 43,
+        "states": "109283698921715363450"
+      },
+      {
+        "branch": "B4",
+        "verified": 111,
+        "pending": 41,
+        "cpu": 35.5,
+        "states": "109283675329955750613"
+      },
+      {
+        "branch": "B5",
+        "verified": 88,
+        "pending": 48,
+        "cpu": 25,
+        "states": "109283651738196137776"
+      },
+      {
+        "branch": "B6",
+        "verified": 65,
+        "pending": 55,
+        "cpu": 11.5,
+        "states": "109283628146436524939"
+      }
+    ]
+  }
+}

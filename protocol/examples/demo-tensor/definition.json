@@ -1,0 +1,392 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "demo-tensor",
+  "version": 1,
+  "title": "Tensor rank search",
+  "description": "Synthetic measurements for demonstration.",
+  "datasets": [
+    {
+      "id": "progress",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "time",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "rank",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 1,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "gpu",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "nullable": true
+        },
+        {
+          "id": "residual",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "notation": "scientific",
+          "precision": 2
+        },
+        {
+          "id": "iterations",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        }
+      ]
+    },
+    {
+      "id": "distribution",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "candidate_rank",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 1,
+          "max": null,
+          "quantization": 1
+        },
+        {
+          "id": "count",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "quantization": 1
+        }
+      ]
+    },
+    {
+      "id": "branches",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "branch",
+          "type": "string"
+        },
+        {
+          "id": "verified",
+          "type": "integer"
+        },
+        {
+          "id": "pending",
+          "type": "integer"
+        },
+        {
+          "id": "cpu",
+          "type": "number",
+          "unit": "h",
+          "precision": 1
+        },
+        {
+          "id": "states",
+          "type": "string",
+          "label": "States (exact)"
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "rank",
+      "title": "Best rank",
+      "kind": "kpi",
+      "datasets": [
+        "progress"
+      ],
+      "field": "rank",
+      "reduce": "last"
+    },
+    {
+      "id": "iters",
+      "title": "Iterations",
+      "kind": "kpi",
+      "datasets": [
+        "progress"
+      ],
+      "field": "iterations",
+      "reduce": "last"
+    },
+    {
+      "id": "dual",
+      "title": "Objective, utilization and work",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": [
+          {
+            "name": "Rank",
+            "type": "value",
+            "scale": true,
+            "minInterval": 1,
+            "position": "left"
+          },
+          {
+            "name": "GPU %",
+            "type": "value",
+            "min": 0,
+            "max": 100,
+            "position": "right"
+          },
+          {
+            "type": "value",
+            "position": "right",
+            "name": "Iterations",
+            "offset": 76,
+            "minInterval": 1
+          }
+        ],
+        "series": [
+          {
+            "name": "Best rank",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "rank"
+            },
+            "step": "end",
+            "yAxisIndex": 0
+          },
+          {
+            "name": "GPU utilization",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "gpu"
+            },
+            "yAxisIndex": 1,
+            "markLine": {
+              "data": [
+                {
+                  "yAxis": 90,
+                  "name": "90% target"
+                }
+              ]
+            }
+          },
+          {
+            "name": "Iterations",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "iterations"
+            },
+            "yAxisIndex": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "residual",
+      "title": "Residual error",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "time"
+        },
+        "yAxis": {
+          "type": "log",
+          "min": 1e-12,
+          "max": 1,
+          "interval": 3,
+          "name": "Residual"
+        },
+        "series": [
+          {
+            "name": "Residual",
+            "type": "line",
+            "showSymbol": false,
+            "encode": {
+              "x": "time",
+              "y": "residual"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "dist",
+      "title": "Latest candidate distribution",
+      "kind": "chart",
+      "datasets": [
+        "distribution"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category",
+          "name": "Rank"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1,
+          "name": "Count"
+        },
+        "series": [
+          {
+            "type": "bar",
+            "encode": {
+              "x": "candidate_rank",
+              "y": "count"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "error",
+      "title": "Residual",
+      "kind": "kpi",
+      "datasets": [
+        "progress"
+      ],
+      "field": "residual",
+      "reduce": "last"
+    },
+    {
+      "id": "load",
+      "title": "GPU utilization",
+      "kind": "kpi",
+      "datasets": [
+        "progress"
+      ],
+      "field": "gpu",
+      "reduce": "last"
+    },
+    {
+      "id": "branches",
+      "title": "Branch progress",
+      "datasets": [
+        "branches"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": [
+          {
+            "type": "value",
+            "min": 0,
+            "minInterval": 1,
+            "name": "Leaves"
+          },
+          {
+            "type": "value",
+            "position": "right",
+            "name": "CPU h"
+          }
+        ],
+        "series": [
+          {
+            "name": "Verified",
+            "type": "bar",
+            "encode": {
+              "x": "branch",
+              "y": "verified"
+            },
+            "stack": "leaves"
+          },
+          {
+            "name": "Pending",
+            "type": "bar",
+            "encode": {
+              "x": "branch",
+              "y": "pending"
+            },
+            "stack": "leaves"
+          },
+          {
+            "type": "line",
+            "name": "CPU time",
+            "encode": {
+              "x": "branch",
+              "y": "cpu"
+            },
+            "yAxisIndex": 1
+          }
+        ]
+      }
+    },
+    {
+      "kind": "table",
+      "id": "states",
+      "title": "Branch totals",
+      "datasets": [
+        "branches"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Overview",
+      "panels": [
+        {
+          "title": "Latest state",
+          "columns": 4,
+          "widgets": [
+            "rank",
+            "iters",
+            "load",
+            "error"
+          ]
+        },
+        {
+          "title": "Search progress",
+          "columns": 1,
+          "widgets": [
+            "dual"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Diagnostics",
+      "panels": [
+        {
+          "title": "Convergence and distribution",
+          "columns": 2,
+          "widgets": [
+            "residual",
+            "dist"
+          ]
+        },
+        {
+          "title": "Verification",
+          "columns": 2,
+          "widgets": [
+            "branches",
+            "states"
+          ]
+        }
+      ]
+    }
+  ]
+}
