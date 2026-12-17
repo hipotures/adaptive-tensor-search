@@ -23,3 +23,7 @@ All policies share FMM and a restricted legal ZT arm catalog. Rank improvement o
 5. Increase repeat count and budget only after confirming the smoke results. Preserve negative results.
 6. Compare static continuous vs restart and adaptive policies at identical budgets. Do not mix warm-start with cold-start cost accounting.
 7. Only then add cross-ring lifting and per-warp adaptive CUDA scheduling.
+
+## Persistent state intervention
+
+The opt-in persistent mode holds an independent FMM handle per arm and schedules one handle at a time. It keeps active walkers fixed relative to restart mode, but permits more resident memory. New arms inherit the current verified incumbent; existing handles are not migrated or replaced. Context features describe the arm's own incumbent and active time. Local rank gain remains the policy reward; epoch records separately retain global rank progression. This initial comparison bundles context alignment and state retention; a later factorial ablation can isolate these effects. Compare repeated seeds and report reuse, reinitializations, kernel time, and peak resident walkers as well as rank. The conservative allocation cap is not free-memory detection.

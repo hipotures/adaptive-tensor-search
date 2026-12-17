@@ -62,7 +62,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     datasets.push(json!({"id":"summary","mode":"snapshot","dimensions":[dim("policy","string"),dim("start_rank","integer"),dim("best_rank","integer"),dim("target","integer"),dim("hit","boolean"),number("wall_s","s",false),number("kernel_s","s",false),number("time_to_target_s","s",true)]}));
     datasets.push(json!({"id":"distribution-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("rank","integer"),dim("count","integer"),number("share_pct","%",false)]}));
     datasets.push(json!({"id":"target-cost","mode":"snapshot","dimensions":[dim("policy","string"),number("hit_s","s",true),number("censored_s","s",true)]}));
-    datasets.push(json!({"id":"model-state","mode":"snapshot","dimensions":[dim("policy","string"),dim("observations","integer"),dim("positive_labels","integer"),dim("negative_labels","integer"),dim("censored_labels","integer"),dim("fits","integer"),dim("active_models","string")]}));
+    datasets.push(json!({"id":"model-state","mode":"snapshot","dimensions":[dim("policy","string"),dim("observations","integer"),dim("positive_labels","integer"),dim("negative_labels","integer"),dim("censored_labels","integer"),dim("fits","integer"),dim("state_reuses","integer"),dim("reinitializations","integer"),dim("resident_contexts","integer"),dim("active_models","string")]}));
     for dataset in ["importance-context","importance-action"] {
         datasets.push(json!({"id":dataset,"mode":"snapshot","dimensions":[dim("policy","string"),dim("model","string"),dim("feature","string"),number("share_pct","%",false),number("raw_score","",false),dim("metric","string"),dim("group","string")]}));
     }
@@ -83,7 +83,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         json!({"id":"model-state","title":"Learning readiness and active models","kind":"table","datasets":["model-state"]}),
         json!({"id":"allocation","title":"GPU allocation by policy and arm (%)","kind":"chart","datasets":["arms-v2"],"option":{"xAxis":{"type":"category","axisLabel":{"rotate":45}},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":6,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"arm","y":"policy","value":"share_pct","tooltip":["policy","arm","kernel_s","share_pct","samples","discounted_reward"]}}]}}),
         json!({"id":"summary","title":"Completed and current trials","kind":"table","datasets":["summary"]}),
-        json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for population policy; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
+        json!({"id":"distribution","title":"Sampled best ranks by policy (%)","kind":"chart","datasets":["distribution-v2"],"description":"All initialized walker groups for persistent and population policies; latest sample for each policy.","option":{"xAxis":{"type":"category"},"yAxis":{"type":"category"},"visualMap":{"min":0,"max":100,"dimension":3,"calculable":true,"orient":"horizontal"},"series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"rank","y":"policy","value":"share_pct","tooltip":["policy","rank","count","share_pct"]}}]}})
     ];
     for (id,title,dataset) in [
         ("importance-context","Feature importance: tensor and search state","importance-context"),
@@ -162,7 +162,7 @@ mod tests{
             "distribution-v2":[{"policy":"static","rank":34,"count":4096,"share_pct":100.0}],
             "importance-context":[{"policy":"frontier-ml","model":"frontier-ml / GBDT","feature":"rank_ratio","share_pct":75.0,"raw_score":0.75,"metric":"normalized split gain","group":"context"}],
             "importance-action":[{"policy":"frontier-ml","model":"frontier-ml / GBDT","feature":"AnchorDrift","share_pct":25.0,"raw_score":0.25,"metric":"normalized split gain","group":"action"}],
-            "model-state":[{"policy":"static","observations":1,"positive_labels":1,"negative_labels":0,"censored_labels":0,"fits":0,"active_models":"none"}],
+            "model-state":[{"policy":"static","observations":1,"positive_labels":1,"negative_labels":0,"censored_labels":0,"fits":0,"state_reuses":0,"reinitializations":1,"resident_contexts":1,"active_models":"none"}],
             "summary":[{"policy":"static","start_rank":64,"best_rank":34,"target":33,"hit":false,"wall_s":45.0,"kernel_s":44.0,"time_to_target_s":null}]
         });
         let m=json!({"protocol_version":1,"experiment_id":"test-ats","measurement_id":"sample","definition_version":1,"observed_at":now(),"status":"completed","datasets":datasets});

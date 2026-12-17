@@ -292,6 +292,10 @@ impl Policy{
     }
     pub fn means(&self)->Vec<(usize,f64)>{self.stats.iter().map(|s|(s.seen,s.mean())).collect()}
     pub fn choose(&mut self,x:&[f64;CONTEXT],epoch:usize)->usize{
+        self.choose_contexts(x,&[],epoch)
+    }
+    /// The fallback describes a newly initialized arm. Existing arms can supply their own context.
+    pub fn choose_contexts(&mut self,x:&[f64;CONTEXT],contexts:&[[f64;CONTEXT]],epoch:usize)->usize{
         let mut rng=StdRng::seed_from_u64(self.seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15)));
         if matches!(self.method,Method::Static|Method::StaticAdvanced|Method::Restart){return 0;}
         if self.method==Method::Random{return rng.gen_range(0..self.arms.len());}
@@ -322,6 +326,7 @@ impl Policy{
         let mut best=(0,f64::NEG_INFINITY);
         for i in 0..self.arms.len(){
             let s=&self.stats[i];
+            let x=contexts.get(i).unwrap_or(x);
             let mut score=if self.method==Method::Contextual {self.lin[i].score(x)}else{s.sample(&mut rng)};
             if let Some(p)=self.models.value(&features(x,self.arms[i]),self.horizon){score=0.5*score+0.5*p;}
             if score>best.1{best=(i,score);}

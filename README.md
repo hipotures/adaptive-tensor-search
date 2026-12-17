@@ -60,6 +60,20 @@ The per-trial wall budget is independent of the number of cases or policies. Ins
 
 The known target is used as a metric, not as a stopping witness. The algorithm never reads target solutions. Each trial has independent learning state. Warm-start history is explicit, limited to completed training trials of the same policy and excludes the evaluation tensor family. Warm-start fitting is charged to the trial wall budget; the original training campaign cost is separately reported in provenance. Models may remain inactive when there are too few labels or the validation gates fail.
 
+## Persistent walker experiment
+
+The historical default `--walker-state restart` keeps the original single-context behavior. The opt-in `--walker-state persistent` applies to frontier-ml, contextual, neural, evolution and random. Every new arm starts from the current verified incumbent, then retains its entire device-resident state (current and best terms, ranks, RNG, counters and plateau state). Returning to an arm does not reinitialize it. No eviction or migration is performed in this mode. Static, restart-control and the original four-group population policy are unchanged.
+
+```bash
+target/release/ats benchmark --suite training --policies frontier-ml,contextual,neural,evolution --seconds 60 --quantum 0.5 --walkers 4096 --walker-state persistent
+```
+
+The same active walker count is used as the historical mode. Inactive contexts occupy VRAM but do not execute kernels. Up to 8 or 32 resident contexts may exist, depending on the policy. A conservative estimate of FMM device allocations is checked against `--resident-limit-mib` (default 8192); this is not a measurement of available device memory. The CLI fails if the limit is exceeded instead of silently evicting contexts. Keep the GPU dedicated to the experiment.
+
+Persistent policies score each initialized arm using its own current best scheme and active-time search context, rather than the global incumbent context. The first visit uses the incumbent with zero local plateau and rates. Observations still reward local verified rank reduction; global rank reduction is logged separately. This changes both state retention and context semantics; compare to the historical restart mode as a combined architecture intervention, not a pure one-variable causal ablation. The final diagnostics record switches, reuse, reinitializations, peak resident contexts/walkers and the allocation estimate. Historical training data from a different state mode is excluded.
+
+Use the same seeds and budgets for a paired restart-mode reference; previous results remain usable as preliminary comparisons. The GPU doctor alternates two resident contexts and checks verified rank/counter continuity.
+
 ## Results and resume
 
 The program prints the campaign directory under work/runs. Each trial stores its exact start and best schemes, epoch decisions, verified improvement times, observations and controller diagnostics. A compact summary.json and summary.md are regenerated after trials. The raw workspace is ignored by git. Preserve compact results and verified witnesses deliberately rather than committing the entire work tree.

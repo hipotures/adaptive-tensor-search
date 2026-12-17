@@ -17,6 +17,18 @@ struct Cli{
     #[command(subcommand)]
     cmd:Cmd,
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,clap::ValueEnum,serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="kebab-case")]
+enum WalkerState {
+    /// Historical mode: changing arms restarts the single population.
+    #[default]
+    Restart,
+    /// Preserve a separate device-resident search state for every selected arm.
+    Persistent,
+}
+impl WalkerState {
+    fn name(self)->&'static str{match self{Self::Restart=>"restart",Self::Persistent=>"persistent"}}
+}
 #[derive(clap::Args,Clone,Debug,serde::Serialize,serde::Deserialize)]
 struct Budget{
     /// Wall seconds per trial (not total campaign time).
@@ -36,12 +48,22 @@ struct Budget{
     no_telemetry:bool,
     #[arg(long)]
     static_flags:Option<u32>,
+    /// State management for adaptive and random policies (population and static controls unchanged).
+    #[arg(long,value_enum,default_value="restart")]
+    #[serde(default)]
+    walker_state:WalkerState,
+    /// Conservative upper bound on estimated persistent GPU allocations, not free VRAM.
+    #[arg(long,default_value_t=8192)]
+    #[serde(default="default_resident_limit")]
+    resident_limit_mib:u64,
 }
+fn default_resident_limit()->u64{8192}
 impl Budget{
     fn validate(&self)->Result<()>{
         if !self.seconds.is_finite()||!self.quantum.is_finite()||self.seconds<1.0||self.quantum<0.25||self.quantum>self.seconds{bail!("require finite seconds >= 1 and 0.25 <= quantum <= seconds");}
         if self.walkers<128||self.walkers>65536||self.walkers%4!=0{bail!("walkers must be a multiple of 4 in [128,65536]");}
         if !(1..=200000).contains(&self.launch_steps){bail!("launch_steps must be in [1,200000]");}
+        if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
         if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}
         Ok(())
     }
