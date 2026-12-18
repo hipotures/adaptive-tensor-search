@@ -6,6 +6,8 @@ mod catalog;
 mod duration;
 mod paired;
 mod session;
+mod time_budget;
+mod screen;
 #[cfg(feature="gpu")]
 mod runner;
 use anyhow::{bail,Result};
@@ -40,6 +42,9 @@ struct Budget{
     /// Wall seconds per trial (not total campaign time).
     #[arg(long,default_value_t=45.0)]
     seconds:f64,
+    #[command(flatten)]
+    #[serde(flatten)]
+    time_policy:time_budget::Options,
     #[arg(long,default_value_t=5.0)]
     quantum:f64,
     #[arg(long,default_value_t=4096)]
@@ -112,6 +117,7 @@ fn default_min_dwell_quanta()->usize{1}
 impl Budget{
     fn validate(&self)->Result<()>{
         if !self.seconds.is_finite()||!self.quantum.is_finite()||self.seconds<1.0||self.quantum<0.25||self.quantum>self.seconds{bail!("require finite seconds >= 1 and 0.25 <= quantum <= seconds");}
+        self.time_policy.validate(self.seconds)?;
         if self.walkers<128||self.walkers>65536||self.walkers%4!=0{bail!("walkers must be a multiple of 4 in [128,65536]");}
         if !(1..=200000).contains(&self.launch_steps){bail!("launch_steps must be in [1,200000]");}
         if !(8..=32).contains(&self.max_arms){bail!("max-arms must be in [8,32]");}
@@ -143,6 +149,17 @@ enum Cmd{
         #[arg(long,default_value_t=0.5)]quantum:f64,
         #[arg(long,default_value_t=4096)]walkers:u32,
         #[arg(long,default_value_t=2000)]launch_steps:u64,
+    },
+    /// Freeze completed fixed-budget trajectories for the trial-wide ML controller.
+    PrepareBudgetData{#[arg(long,required=true)]run:Vec<PathBuf>,#[arg(long)]out:PathBuf},
+    /// Plan a sequential matrix of tensor formats, algorithms and repeats.
+    Screen{
+        #[arg(long)]formats:String,
+        #[arg(long,default_value="static-advanced,random-joint,paired-ridge")]algorithms:String,
+        #[arg(long,default_value_t=1)]repeats:u32,
+        /// Optional directory containing verified <format>.scheme.txt starting witnesses.
+        #[arg(long)]start_dir:Option<PathBuf>,
+        #[command(flatten)]budget:Budget,
     },
     Benchmark{
         #[arg(long,default_value="smoke")]
@@ -190,6 +207,14 @@ fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
         Cmd::SessionNew{title}=>{println!("{}",session::create(&cli.root,&title)?);Ok(())},
+        Cmd::PrepareBudgetData{run,out}=>time_budget::prepare(&run,&out),
+        Cmd::Screen{formats,algorithms,repeats,start_dir,mut budget}=>{
+            budget.publish_catalog &= !budget.no_publish_catalog;
+            let context=cli.session.resolve(&cli.root)?;
+            let jobs=screen::jobs(&formats,&algorithms,repeats,start_dir.as_deref(),&budget,context.catalog.as_deref())?;
+            #[cfg(feature="gpu")]{screen::execute(&cli.root,jobs,repeats,context)}
+            #[cfg(not(feature="gpu"))]{let _=(jobs,context);bail!("screen requires GPU support")}
+        }
         Cmd::EvaluatePaired{data,min_mode_overlap,target_format,quantum,walkers,launch_steps}=>{
             let fmt=fmm::scheme::Format::parse(&target_format).map_err(anyhow::Error::msg)?;
             if std::fs::metadata(&data)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}

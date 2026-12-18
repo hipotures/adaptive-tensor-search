@@ -20,7 +20,18 @@ pub struct Options{
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Identity{ id:String,title:String }
 #[derive(Clone,Debug,Default)]
-pub struct RunContext{pub session:Option<Value>,pub catalog:Option<Vec<u8>>}
+pub struct RunContext{pub session:Option<Value>,pub catalog:Option<Vec<u8>>,pub plan:Option<Plan>}
+/// A contiguous slot range in an immutable campaign plan. Offset is zero-based.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct Plan{pub id:String,pub total:usize,pub offset:usize}
+impl Plan{
+    pub fn row(&self,first:usize,slots:usize,completed:usize)->Result<Value>{
+        let offset=self.offset.checked_add(first).context("plan offset overflow")?;
+        if !mv_protocol::valid_id(&self.id)||self.total==0||self.total>1_000_000||slots==0||completed>slots||
+            offset.checked_add(slots).is_none_or(|end|end>self.total){bail!("invalid plan slot range");}
+        Ok(json!({"plan_id":self.id,"total":self.total,"offset":offset,"slots":slots,"completed":completed}))
+    }
+}
 fn title(s:&str)->Result<&str>{
     let s=s.trim();if s.is_empty()||s.len()>256{bail!("session/group title must contain 1–256 UTF-8 bytes");}Ok(s)
 }
@@ -55,7 +66,7 @@ impl Options{
             if !value["formats"].is_object()||value["head_commit"].as_str().filter(|s|!s.is_empty()).is_none(){bail!("invalid RaD catalog snapshot");}
             Ok(raw)
         }).transpose()?;
-        Ok(RunContext{session,catalog})
+        Ok(RunContext{session,catalog,plan:None})
     }
 }
 /// Reference values are supplied once, not refreshed during the experiment.
@@ -92,6 +103,11 @@ mod tests{
         assert_eq!(row["catalog_zt"],64);assert_eq!(row["catalog_revision"],"abc");
         assert!(rank_reference("ww5",124,Some(bytes)).is_err());
         assert!(rank_reference("ww5",125,None).unwrap()["catalog_zt"].is_null());
+    }
+    #[test]fn plan_slots_are_bounded(){
+        let p=Plan{id:"plan-1".into(),total:60,offset:12};
+        assert_eq!(p.row(3,5,2).unwrap()["offset"],15);
+        assert!(p.row(47,2,0).is_err());assert!(p.row(0,1,2).is_err());
     }
     #[test]fn stable_groups_and_new_sessions(){
         let root=std::env::temp_dir().join(telemetry::id());fs::create_dir(&root).unwrap();

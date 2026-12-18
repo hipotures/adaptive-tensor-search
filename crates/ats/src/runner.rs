@@ -13,6 +13,7 @@ struct Manifest{
     created_utc:String,source_revision:String,
     #[serde(default)] session:Option<Value>,
     #[serde(default)] rank_references:BTreeMap<String,Value>,
+    #[serde(default)] plan:Option<crate::session::Plan>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Outcome{
@@ -141,12 +142,16 @@ struct Dashboard{
     models:BTreeMap<String,Value>,
     #[serde(default)]
     importance:BTreeMap<String,Vec<Value>>,
+    #[serde(default)] budget_states:BTreeMap<String,Value>,
+    #[serde(default)] plan_progress:Option<Value>,
 }
 impl Dashboard{
     fn datasets(&self,d:&mut Map<String,Value>){
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
+        d.insert("budget-state".into(),json!(self.budget_states.values().collect::<Vec<_>>()));
+        if let Some(row)=&self.plan_progress{d.insert("plan-progress".into(),json!([row]));}
         for group in ["context","action"] {
             d.insert(format!("importance-{group}"),json!(self.importance.values().flatten().filter(|v|v["group"]==group).collect::<Vec<_>>()));
         }
@@ -202,6 +207,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut events=fs::File::create(dir.join("improvements.jsonl"))?;
     core::atomic_write(&dir.join("start.scheme.txt"),initial.to_text("start","benchmark input").as_bytes())?;
     let t0=Instant::now();
+    let mut time_control=crate::time_budget::Controller::new(b,m,&c.format)?;
+    let mut budget_log=fs::File::create(dir.join("budget-decisions.jsonl"))?;
+    let mut gains=Vec::<crate::time_budget::Gain>::new();
     let (warm,sources)=warm_history(history,c,m,b)?;
     let warm_n=warm.len();
     let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
@@ -239,14 +247,23 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut progress=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
     let mut rank_events=vec![rank_row(0.0,0.0,initial.rank())];let mut previous_sample=(0u64,0.0f64);
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
+    dashboard.budget_states.insert(m.name().into(),time_control.row(m,t0.elapsed().as_secs_f64(),0.0,initial.rank(),&gains));
     publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
-    while t0.elapsed().as_secs_f64()<b.seconds{
+    loop{
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
+        let (keep_search,decision)=time_control.check(now,last_improvement,initial.rank(),&gains);
+        if decision{
+            let row=time_control.row(m,now,last_improvement,initial.rank(),&gains);
+            log(&mut budget_log,&row)?;
+            println!("[budget] {} {} rank={} wall={:.2}s plateau={:.2}s p={:?}",m.name(),time_control.reason,best.rank(),now,now-last_improvement,time_control.probability);
+        }
+        if !keep_search{break;}
+        let remaining=(time_control.deadline(last_improvement)-now).max(0.0);
         let x=core::context(&best,initial.rank(),c.target,(now-last_improvement).max(0.0),last_rate,last_reset);
         let forced_continuation=dwell.locked_arm().is_some();
         selected=if let Some(i)=dwell.locked_arm(){i}else if b.joint_mode!=paired::Mode::Off{
-            let (i,q,mut record)=joint.choose(&best,b.quantum,(b.seconds-now).max(0.0));
+            let (i,q,mut record)=joint.choose(&best,b.quantum,remaining);
             dwell.set_next_quanta(q);record["epoch"]=json!(epoch);record["wall_s"]=json!(now);
             record["local_rank"]=json!(pops.get(i).and_then(|p|p.as_ref()).map(|p|p.best.rank()));
             log(joint_log.as_mut().unwrap(),&record)?;
@@ -264,7 +281,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             }else{
                 duration::state(&core::context(&best,initial.rank(),c.target,0.0,0.0,0.0),arm,0,initial.rank(),0.0,0.0,0.0,state.arm_switches as f64/now.max(b.quantum))
             };
-            let block=duration.choose(&base,arm,b.quantum,(b.seconds-now).max(0.0),now);
+            let block=duration.choose(&base,arm,b.quantum,remaining,now);
             dwell.set_next_quanta(block.quanta);duration_block=Some(block);
         }
         dwell.record(selected);
@@ -275,7 +292,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let arm=policy.arms[selected];
         arm_kernel.resize(policy.arms.len(),0.0);
         let epoch_start=Instant::now();
-        let budget=b.quantum.min((b.seconds-now).max(0.0));
+        let budget=b.quantum.min(remaining);
         let derived_seed=seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15));
         let global_before=best.rank();
         let pop=if keep{
@@ -313,7 +330,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let mut epoch_kernel=0.0;let mut epoch_count=Count::default();let mut first_gain_s=None;let mut first_global_gain_s=None;let mut first_near_gain_s=None;
         let mut steps=b.launch_steps;
         // Limit normal launch duration to about 200 ms; a single launch is the non-preemptible unit.
-        while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<b.seconds{
+        while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<time_control.deadline(last_improvement){
             if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
             let r=pop.g.step(steps).map_err(anyhow::Error::msg)?;
             launches+=1;let ks=f64::from(r.kernel_ms)/1000.0;kernel+=ks;epoch_kernel+=ks;
@@ -332,6 +349,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 if pop.best.rank()<best.rank(){
                     if first_global_gain_s.is_none(){first_global_gain_s=Some(gain_time);}
                     best=pop.best.clone();last_improvement=t0.elapsed().as_secs_f64();
+                    gains.push(crate::time_budget::Gain{wall_s:last_improvement,rank:best.rank()});
                     if publi.is_some(){rank_events.push(rank_row(last_improvement,kernel,best.rank()));}
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
@@ -379,6 +397,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let t=t0.elapsed().as_secs_f64();
         if t-last_publish>=30.0||epoch==0{
             last_ranks=if keep||m==Method::Population{pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()}else{pop.g.best_ranks().map_err(anyhow::Error::msg)?};
+            dashboard.budget_states.insert(m.name().into(),time_control.row(m,t,last_improvement,initial.rank(),&gains));
             publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
             last_publish=t;
         }
@@ -395,6 +414,12 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
     let mut final_diagnostics=policy.diagnostics();
+    let budget_row=time_control.row(m,wall,last_improvement,initial.rank(),&gains);
+    final_diagnostics["time_budget"]=budget_row.clone();
+    final_diagnostics["budget_validation"]=time_control.validation.clone();
+    final_diagnostics["budget_train_ms"]=json!(time_control.train_ms);
+    final_diagnostics["budget_checks"]=json!(time_control.checks);
+    dashboard.budget_states.insert(m.name().into(),budget_row);
     final_diagnostics["feature_importance"]=json!(policy.feature_importance());
     final_diagnostics["walker_state"]=json!(effective_state(m,b));
     final_diagnostics["reward_mode"]=json!(b.reward.name());
@@ -417,12 +442,12 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     final_diagnostics["estimated_resident_upper_bytes"]=json!(estimated_bytes);
     final_diagnostics["walkers_per_context"]=json!(if m==Method::Population{b.walkers/4}else{b.walkers});
     let outcome=Outcome{case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
-        best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms,
+        best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms+time_control.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
     publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
-    epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
+    epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;budget_log.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
     if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
     pretty(&trial_dir.join("result.json"),&outcome)?;
     println!("[{} / {}] completed: rank={} wall={:.2}s kernel={:.2}s target_time={:?}",c.id,m.name(),best.rank(),wall,kernel,time_to_target);
@@ -465,6 +490,7 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         let bytes=fs::read(path)?;let pinned=run.join("inputs/paired-data.json");
         core::atomic_write(&pinned,&bytes)?;budget.paired_sha256=Some(core::digest(&bytes));budget.paired_data=Some(pinned);
     }
+    crate::time_budget::pin(&mut budget,&run)?;
     let mut rank_references=BTreeMap::new();
     if let Some(bytes)=&context.catalog{core::atomic_write(&run.join("inputs/rank-catalog.json"),bytes)?;}
     for c in &mut cases{
@@ -475,7 +501,7 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
         c.seed=Some(path);
     }
-    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root),session:context.session,rank_references};
+    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root),session:context.session,rank_references,plan:context.plan};
     pretty(&run.join("run.json"),&manifest)?;
     println!("Campaign directory: {}",run.display());
     execute(&root,&run,&manifest)
@@ -489,6 +515,7 @@ pub fn resume(root:&Path,run:&Path)->Result<()>{
     execute(&root,&run,&manifest)
 }
 fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
+    if manifest.history.is_some()&&manifest.budget.time_policy.budget_data.is_some(){bail!("budget model requires cold-start policy settings; warm history is incompatible");}
     if manifest.budget.joint_mode!=paired::Mode::Off&&(manifest.methods.iter().any(|m|*m!=Method::FrontierMl)||manifest.history.is_some()){
         bail!("joint mode requires frontier-ml only and no online warm history");
     }
@@ -498,9 +525,14 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
     let spool=if manifest.budget.no_telemetry{None}else{match telemetry::configured_spool(){Ok(p)=>p,Err(e)=>{eprintln!("[MV] disabled: {e}");None}}};
     let _catalog=catalog::LivePublisher::enabled(root,manifest.budget.publish_catalog);
     let mut all=Vec::<Outcome>::new();
-    for c in &manifest.cases{
+    let total=manifest.cases.len().checked_mul(manifest.repeats as usize).and_then(|n|n.checked_mul(manifest.methods.len())).context("plan size overflow")?;
+    let plan=manifest.plan.clone().unwrap_or(crate::session::Plan{id:run.file_name().and_then(|n|n.to_str()).context("invalid campaign name")?.into(),total,offset:0});
+    plan.row(0,total,0)?;
+    for (case_index,c) in manifest.cases.iter().enumerate(){
         let seed=c.load(root)?;let seed_hash=scheme_hash(&seed);
         for repeat in 0..manifest.repeats{
+            let first=(case_index*manifest.repeats as usize+repeat as usize)*manifest.methods.len();
+            let slots=manifest.methods.len();
             let repeat_dir=run.join(&c.id).join(format!("r{repeat:03}"));fs::create_dir_all(&repeat_dir)?;
             let mut order=manifest.methods.clone();
             order.shuffle(&mut StdRng::seed_from_u64(manifest.budget.seed.wrapping_add(repeat as u64)));
@@ -519,6 +551,8 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         "campaign":run.file_name().and_then(|n|n.to_str()).unwrap_or("unknown")});
                     let mut def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
                     let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+                    telemetry::add_search_control(&mut def);
+                    initial.insert("plan-progress".into(),json!([plan.row(first,slots,0)?]));
                     if let Some(session)=&manifest.session{def["session"]=session.clone();}
                     if let Some(reference)=manifest.rank_references.get(&c.format){
                         telemetry::add_rank_reference(&mut def);
@@ -529,6 +563,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
             });
             let mut done=Vec::<Outcome>::new();let mut dashboard=Dashboard::default();
+            dashboard.plan_progress=Some(plan.row(first,slots,0)?);
             for method in order{
                 let dir=repeat_dir.join(method.name());
                 let result=dir.join("result.json");
@@ -537,20 +572,30 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
                     best.verify().map_err(anyhow::Error::msg)?;
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
-                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}}
+                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}if let Some(v)=saved.budget_states.get(k){dashboard.budget_states.insert(k.into(),v.clone());}}
                     r
                 }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
-                        if let Some(p)=&publisher{p.emit(Map::new(),if run.join("STOP").exists(){"interrupted"}else{"failed"});}
+                        if let Some(p)=&publisher{
+                            let mut d=Map::new();d.insert("plan-progress".into(),json!([plan.row(first,slots,done.len())?]));
+                            p.emit(d,if run.join("STOP").exists(){"interrupted"}else{"failed"});
+                        }
                         return Err(e);
                     }
                 }};
                 done.push(r.clone());all.push(r);
                 pretty(&run.join("summary.json"),&all)?;
+                dashboard.plan_progress=Some(plan.row(first,slots,done.len())?);
+                if let Some(p)=&publisher{
+                    let mut d=Map::new();
+                    d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));
+                    d.insert("target-cost".into(),target_rows(&done,None));dashboard.datasets(&mut d);
+                    // Durable trial result exists; count it even if the next trial fails.
+                    p.emit(d,if done.len()==slots{"completed"}else{"running"});
+                }
             }
-            if let Some(p)=&publisher{let mut d=Map::new();d.insert("summary".into(),json!(done.iter().map(Outcome::row).collect::<Vec<_>>()));d.insert("target-cost".into(),target_rows(&done,None));dashboard.datasets(&mut d);p.emit(d,"completed");}
         }
     }
     let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---:|---|---:|---:|---:|---:|---:|---:|\n");

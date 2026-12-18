@@ -215,7 +215,7 @@ pub fn flush(root:&Path)->Result<usize>{flush_to(root,None,false)}
 pub fn flush_verbose(root:&Path)->Result<usize>{flush_to(root,None,true)}
 /// Retain configuration without leaking local filesystem paths.
 pub fn public_budget(mut budget:Value)->Value{
-    if let Some(b)=budget.as_object_mut(){b.remove("paired_data");b.remove("out");}
+    if let Some(b)=budget.as_object_mut(){b.remove("paired_data");b.remove("budget_data");b.remove("out");}
     budget
 }
 /// Recover completed, locally verified improvements without resuming the search.
