@@ -143,7 +143,14 @@ enum Cmd{
     Doctor{#[arg(long)]gpu:bool,#[arg(long,default_value_t=0)]device:u32},
     List,
     /// Create a new research session; print its ID for subsequent runs.
-    SessionNew{#[arg(long)]title:String},
+    SessionNew{
+        #[arg(long)]title:String,
+        /// Total number of planned trials across the entire session.
+        #[arg(long,required_unless_present="open",conflicts_with="open",value_parser=clap::value_parser!(u32).range(1..=1_000_000))]
+        planned_trials:Option<u32>,
+        /// Explicitly create a session without a fixed trial total.
+        #[arg(long)]open:bool,
+    },
     /// Collect matched, independently verified fresh-start arm-duration episodes.
     CollectPaired{#[command(flatten)]config:paired::Collection},
     /// Verify a dataset and evaluate the frozen transfer model on CPU before using GPU time.
@@ -213,13 +220,17 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
-        Cmd::SessionNew{title}=>{println!("{}",cli.session.create(&cli.root,&title)?);Ok(())},
+        Cmd::SessionNew{title,planned_trials,open:_}=>{println!("{}",cli.session.create(&cli.root,&title,planned_trials)?);Ok(())},
         Cmd::PrepareBudgetData{run,out}=>time_budget::prepare(&run,&out),
         Cmd::Screen{formats,algorithms,repeats,start_dir,mut budget}=>{
             budget.publish_catalog &= !budget.no_publish_catalog;
             let context=cli.session.resolve(&cli.root)?;
             let jobs=screen::jobs(&formats,&algorithms,repeats,start_dir.as_deref(),&budget,context.catalog.as_deref())?;
-            #[cfg(feature="gpu")]{screen::execute(&cli.root,jobs,repeats,context)}
+            #[cfg(feature="gpu")]{
+                let total=session::trial_count(jobs.len(),1,repeats)?;
+                let context=context.ensure_plan(&cli.root,"ATS Screening",total)?;
+                screen::execute(&cli.root,jobs,repeats,context)
+            }
             #[cfg(not(feature="gpu"))]{let _=(jobs,context);bail!("screen requires GPU support")}
         }
         Cmd::EvaluatePaired{data,min_mode_overlap,extra_arm,target_format,quantum,walkers,launch_steps}=>{
@@ -256,7 +267,11 @@ fn main()->Result<()>{
             let selected:Vec<_>=core::cases(&cli.root)?.into_iter().filter(|c|case.as_ref().map_or(suite=="all"||c.suite==suite,|id|c.id==*id)).collect();
             if selected.is_empty(){bail!("no matching benchmark cases");}
             let methods=methods(&policies)?;
-            #[cfg(feature="gpu")]{runner::start(&cli.root,selected,methods,repeats,history,budget,cli.session.resolve(&cli.root)?)}
+            #[cfg(feature="gpu")]{
+                let total=session::trial_count(selected.len(),methods.len(),repeats)?;
+                let context=cli.session.resolve(&cli.root)?.ensure_plan(&cli.root,"ATS Benchmark",total)?;
+                runner::start(&cli.root,selected,methods,repeats,history,budget,context)
+            }
             #[cfg(not(feature="gpu"))]{let _=(methods,history,budget);bail!("benchmark requires a GPU-enabled build")}
         }
         Cmd::Search{format,start,target,policy,history,mut budget}=>{
@@ -287,6 +302,19 @@ fn main()->Result<()>{
 #[cfg(test)]
 mod publication_cli_tests{
     use super::*;
+    #[test]fn new_session_requires_a_positive_trial_count(){
+        assert!(Cli::try_parse_from(["ats","session-new","--title","Evaluation"]).is_err());
+        for invalid in ["0","-1","1000001"]{
+            assert!(Cli::try_parse_from(["ats","session-new","--title","Evaluation","--planned-trials",invalid]).is_err());
+        }
+        let cli=Cli::try_parse_from(["ats","session-new","--title","Evaluation","--planned-trials","24"]).unwrap();
+        let Cmd::SessionNew{planned_trials,..}=cli.cmd else{panic!("wrong command")};
+        assert_eq!(planned_trials,Some(24));
+        let cli=Cli::try_parse_from(["ats","session-new","--title","Evaluation","--open"]).unwrap();
+        let Cmd::SessionNew{planned_trials,open,..}=cli.cmd else{panic!("wrong command")};
+        assert!(open&&planned_trials.is_none());
+        assert!(Cli::try_parse_from(["ats","session-new","--title","Evaluation","--open","--planned-trials","24"]).is_err());
+    }
     #[test]fn publication_default_and_legacy_flag(){
         for (args,want) in [(vec!["ats","benchmark"],true),(vec!["ats","benchmark","--publish-catalog"],true),(vec!["ats","benchmark","--no-publish-catalog"],false),
             (vec!["ats","search","--format","ww5"],true),(vec!["ats","search","--format","ww5","--no-publish-catalog"],false)]{

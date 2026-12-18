@@ -276,12 +276,15 @@ pub fn validate_definition(v: &Value) -> Result<()> {
     ensure!(!text(&v["title"])?.is_empty(), "empty title");
     opt_text(v, "description")?;
     if let Some(session) = v.get("session") {
-        object(session, &["id","title","group_id","group_title"], &[])?;
+        object(session, &["id","title","group_id","group_title"], &["planned_trials"])?;
         id(&session["id"])?;
         id(&session["group_id"])?;
         for field in ["title","group_title"] {
             let name=text(&session[field])?;
             ensure!(!name.trim().is_empty() && name.len()<=256, "invalid session title");
+        }
+        if let Some(total)=session.get("planned_trials") {
+            ensure!(total.as_u64().is_some_and(|n|(1..=1_000_000).contains(&n)), "invalid session planned trials");
         }
     }
     let datasets = named(&v["datasets"])?;
@@ -585,6 +588,22 @@ mod tests {
         assert!(compatible(&old,&d).is_err());
         let mut next=d.clone();next["version"]=serde_json::json!(2);assert!(compatible(&d,&next).is_ok());
         next["session"]["group_id"]=serde_json::json!("bad/path");assert!(validate_definition(&next).is_err());
+    }
+    #[test]
+    fn planned_session_trials_are_optional_bounded_and_immutable() {
+        let mut d:Value=serde_json::from_str(include_str!("../../../protocol/examples/demo-tensor/definition.json")).unwrap();
+        d["session"]=serde_json::json!({"id":"session-1","title":"ML evaluation","group_id":"group-1","group_title":"Evaluation"});
+        validate_definition(&d).unwrap();
+        d["session"]["planned_trials"]=serde_json::json!(24);
+        validate_definition(&d).unwrap();
+        let mut next=d.clone();next["version"]=serde_json::json!(2);
+        assert!(compatible(&d,&next).is_ok());
+        next["session"]["planned_trials"]=serde_json::json!(25);
+        assert!(compatible(&d,&next).is_err());
+        for invalid in [serde_json::json!(0),serde_json::json!(-1),serde_json::json!(1.5),serde_json::json!(1000001),serde_json::json!("24"),Value::Null] {
+            next["session"]["planned_trials"]=invalid;
+            assert!(validate_definition(&next).is_err());
+        }
     }
     #[test]
     fn rejects_ambiguous_documents() {

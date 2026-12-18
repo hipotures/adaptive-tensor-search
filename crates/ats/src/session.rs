@@ -7,7 +7,7 @@ use crate::{core,telemetry};
 
 #[derive(Clone,Debug,Default,clap::Args)]
 pub struct Options{
-    /// ID returned by session-new. Membership is opt-in.
+    /// ID returned by session-new; benchmark and screen create a session if absent.
     #[arg(long,global=true,requires="experiment")]
     session:Option<String>,
     /// Research experiment group within the session (reuse the same name).
@@ -18,7 +18,12 @@ pub struct Options{
     catalog_snapshot:Option<PathBuf>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
-struct Identity{ id:String,title:String,#[serde(default)] catalog:Option<String> }
+struct Identity{
+    id:String,title:String,
+    #[serde(default)] catalog:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] planned_trials:Option<u32>,
+    #[serde(default)] open:bool,
+}
 #[derive(Clone,Debug,Default)]
 pub struct RunContext{pub session:Option<Value>,pub catalog:Option<Vec<u8>>,pub plan:Option<Plan>}
 /// A contiguous slot range in an immutable campaign plan. Offset is zero-based.
@@ -39,13 +44,54 @@ fn path(root:&Path,id:&str)->Result<PathBuf>{
     if !mv_protocol::valid_id(id)||!id.starts_with("session-"){bail!("invalid session ID");}
     Ok(root.join("work/sessions").join(format!("{id}.json")))
 }
-fn create(root:&Path,name:&str,catalog:Vec<u8>)->Result<String>{
+fn create(root:&Path,name:&str,catalog:Vec<u8>,planned_trials:Option<u32>)->Result<String>{
+    if planned_trials.is_some_and(|n|!(1..=1_000_000).contains(&n)){bail!("planned trials must be in [1, 1000000]");}
     let id=format!("session-{}",telemetry::id());
-    let identity=Identity{id:id.clone(),title:title(name)?.to_owned(),catalog:Some(String::from_utf8(catalog)?)};
+    let identity=Identity{id:id.clone(),title:title(name)?.to_owned(),catalog:Some(String::from_utf8(catalog)?),planned_trials,open:planned_trials.is_none()};
     let p=path(root,&id)?;
     if p.exists(){bail!("session already exists");}
     core::atomic_write(&p,&serde_json::to_vec_pretty(&identity)?)?;
     Ok(id)
+}
+fn membership(id:&str,name:&str,group:&str,planned_trials:Option<u32>)->Result<Value>{
+    let name=title(name)?;let group=title(group)?;
+    let mut session=json!({"id":id,"title":name,"group_id":format!("group-{}",&core::digest(group.as_bytes())[..32]),"group_title":group});
+    if let Some(total)=planned_trials{
+        if !(1..=1_000_000).contains(&total){bail!("invalid session planned trials");}
+        session["planned_trials"]=json!(total);
+    }
+    Ok(session)
+}
+pub fn trial_count(cases:usize,policies:usize,repeats:u32)->Result<u32>{
+    let total=cases.checked_mul(policies).and_then(|n|n.checked_mul(repeats as usize)).context("trial count overflow")?;
+    if !(1..=1_000_000).contains(&total){bail!("trial count must be in [1, 1000000]");}
+    Ok(total as u32)
+}
+impl RunContext{
+    pub fn ensure_plan(mut self,root:&Path,name:&str,total:u32)->Result<Self>{
+        if !(1..=1_000_000).contains(&total){bail!("invalid session planned trials");}
+        if let Some(session)=&mut self.session{
+            let id=session["id"].as_str().context("missing session ID")?;
+            let p=path(root,id)?;
+            let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(p.with_extension("lock"))?;
+            lock.lock()?;
+            let mut identity:Identity=serde_json::from_slice(&fs::read(&p)?)?;
+            if identity.id!=id{bail!("session identity mismatch");}
+            // A legacy session can acquire a plan before a new campaign. An
+            // explicitly open session remains open for later independent work.
+            if identity.planned_trials.is_none()&&!identity.open{
+                identity.planned_trials=Some(total);
+                core::atomic_write(&p,&serde_json::to_vec_pretty(&identity)?)?;
+            }
+            *session=membership(id,&identity.title,session["group_title"].as_str().context("missing group title")?,identity.planned_trials)?;
+        }else{
+            let catalog=self.catalog.clone().context("missing pinned catalog")?;
+            let id=create(root,name,catalog,Some(total))?;
+            self.session=Some(membership(&id,name,name,Some(total))?);
+            println!("Research session: {id} ({total} planned trials)");
+        }
+        Ok(self)
+    }
 }
 fn validate_catalog(raw:Vec<u8>)->Result<Vec<u8>>{
     if raw.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
@@ -61,8 +107,8 @@ impl Options{
         }else{crate::catalog::snapshot(root).context("fetch RaD rank catalog; use --catalog-snapshot for offline runs")?};
         validate_catalog(raw)
     }
-    pub fn create(&self,root:&Path,name:&str)->Result<String>{
-        create(root,name,self.snapshot(root)?)
+    pub fn create(&self,root:&Path,name:&str,planned_trials:Option<u32>)->Result<String>{
+        create(root,name,self.snapshot(root)?,planned_trials)
     }
     pub fn resolve(&self,root:&Path)->Result<RunContext>{
         let mut catalog=None;
@@ -84,8 +130,7 @@ impl Options{
                     pinned
                 };
                 catalog=Some(pinned);
-                let name=title(&identity.title)?;let group=title(group)?;
-                Some(json!({"id":id,"title":name,"group_id":format!("group-{}",&core::digest(group.as_bytes())[..32]),"group_title":group}))
+                Some(membership(id,&identity.title,group,identity.planned_trials)?)
             },
             (None,None)=>None,
             _=>bail!("--session and --experiment must be supplied together"),
@@ -146,11 +191,27 @@ mod tests{
     #[test]fn stable_groups_and_new_sessions(){
         let root=std::env::temp_dir().join(telemetry::id());fs::create_dir(&root).unwrap();
         let bytes=br#"{"head_commit":"abc","formats":{}}"#.to_vec();
-        let id=create(&root,"ML Engine Evaluation",bytes.clone()).unwrap();
+        let id=create(&root,"ML Engine Evaluation",bytes.clone(),Some(24)).unwrap();
         let opts=Options{session:Some(id.clone()),experiment:Some("Naive screening".into()),catalog_snapshot:None};
         let a=opts.resolve(&root).unwrap().session.unwrap();let b=opts.resolve(&root).unwrap().session.unwrap();
-        assert_eq!(a,b);assert_ne!(id,create(&root,"ML Engine Evaluation",bytes.clone()).unwrap());
-        assert_eq!(opts.resolve(&root).unwrap().catalog,Some(bytes));
+        assert_eq!(a,b);assert_eq!(a["planned_trials"],24);
+        assert_ne!(id,create(&root,"ML Engine Evaluation",bytes.clone(),Some(1)).unwrap());
+        assert_eq!(opts.resolve(&root).unwrap().catalog,Some(bytes.clone()));
+        let file=path(&root,&id).unwrap();
+        let mut legacy:Value=serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(legacy["planned_trials"],24);
+        legacy.as_object_mut().unwrap().remove("planned_trials");
+        core::atomic_write(&file,&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(opts.resolve(&root).unwrap().session.unwrap().get("planned_trials").is_none());
+        let inferred=opts.resolve(&root).unwrap().ensure_plan(&root,"Benchmark",trial_count(4,3,2).unwrap()).unwrap();
+        assert_eq!(inferred.session.unwrap()["planned_trials"],24);
+        assert_eq!(opts.resolve(&root).unwrap().ensure_plan(&root,"Benchmark",12).unwrap().session.unwrap()["planned_trials"],24);
+        let automatic=RunContext{catalog:Some(bytes.clone()),..Default::default()}.ensure_plan(&root,"Screen",trial_count(4,3,2).unwrap()).unwrap();
+        assert_eq!(automatic.session.unwrap()["planned_trials"],24);
+        let open=create(&root,"Open session",bytes,None).unwrap();
+        let open_opts=Options{session:Some(open),experiment:Some("Screen".into()),catalog_snapshot:None};
+        assert!(open_opts.resolve(&root).unwrap().ensure_plan(&root,"Screen",24).unwrap().session.unwrap().get("planned_trials").is_none());
+        assert!(trial_count(usize::MAX,2,2).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

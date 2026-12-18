@@ -221,7 +221,7 @@ mod tests{
             "seed":"6","budget_s":180.0,"quantum_s":0.5,"walkers":4096,"walker_state":"persistent","reward":"local",
             "repeat":0,"migration_gap":0,"catalog_publication":true,"campaign":"ats-test"});
         let mut d=trial_definition("identity-test",&title,&methods,&row);
-        d["session"]=json!({"id":"session-test","title":"ML evaluation","group_id":"group-test","group_title":"Screening"});
+        d["session"]=json!({"id":"session-test","title":"ML evaluation","group_id":"group-test","group_title":"Screening","planned_trials":60});
         add_rank_reference(&mut d);
         add_search_control(&mut d);
         assert!(d["description"].as_str().unwrap().contains("Seed: 6."));
@@ -230,6 +230,8 @@ mod tests{
         initial.insert("rank-reference".into(),json!([{"naive_rank":75,"catalog_zt":41,"catalog_overall":40,"catalog_revision":"abc","catalog_sha256":"test"}]));
         initial.insert("plan-progress".into(),json!([{"plan_id":"screen-test","total":60,"offset":0,"slots":1,"completed":0}]));
         let p=Publisher::open_with_initial(&root,d.clone(),initial).unwrap();
+        let registered:Value=serde_json::from_slice(&fs::read(root.join("identity-test/definitions/00000001.json")).unwrap()).unwrap();
+        assert_eq!(registered["session"]["planned_trials"],60);
         let mut final_data=Map::new();
         final_data.insert("plan-progress".into(),json!([{"plan_id":"screen-test","total":60,"offset":0,"slots":1,"completed":1}]));
         final_data.insert("budget-state".into(),json!([{"policy":"frontier-ml","mode":"adaptive","minimum_s":180.0,"stagnation_limit_s":300.0,"maximum_s":null,"elapsed_s":480.1,"stagnation_s":300.1,"probability":null,"model_active":false,"reason":"stagnation","rank_at_minimum":41}]));

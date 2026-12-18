@@ -40,7 +40,8 @@
         "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,80}$"},
         "title": {"type": "string", "minLength": 1, "maxLength": 256},
         "group_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,80}$"},
-        "group_title": {"type": "string", "minLength": 1, "maxLength": 256}
+        "group_title": {"type": "string", "minLength": 1, "maxLength": 256},
+        "planned_trials": {"type": "integer", "minimum": 1, "maximum": 1000000}
       }
     },
     "datasets": {

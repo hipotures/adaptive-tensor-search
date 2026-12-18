@@ -205,7 +205,7 @@ a claim of a world record or a proof of minimality.
 Create a new session once and reuse its ID across independent invocations:
 
 ```bash
-session=$(target/release/ats session-new --title "ML Engine Evaluation")
+session=$(target/release/ats session-new --title "ML Engine Evaluation" --planned-trials 1)
 target/release/ats search --session "$session" --experiment "Naive screening" --format ww5 --policy static-advanced --seconds 180 --quantum 0.5
 ```
 
@@ -213,7 +213,15 @@ The optional session metadata is pinned in the campaign manifest and immutable
 dashboard definition. Reuse an experiment group title for comparable trials;
 different titles create distinct groups. Existing runs remain unassigned.
 A session becomes visible when its first dashboard registers. The dashboard
-list reports observed trials, not future planned jobs. Use
+list uses `--planned-trials` as the session-wide total, including all planned
+trials in its groups. `session-new` requires this count unless `--open` explicitly
+declares an unfinished or unknown plan. Benchmark and screen automatically
+create a session with a total derived from the selected cases or formats,
+policies or algorithms, and repeats if no session is supplied. They also fill
+an unset legacy session total before starting the campaign; explicitly open
+sessions remain open. Older archives and open sessions use observed trials or
+the existing frozen campaign plan. Run short preflight searches separately
+with `--no-telemetry` or in their own session so they do not count as research trials.
 `session-new` obtains and pins the current RaD catalog via `gh`. All subsequent
 session runs reuse those exact bytes. Supply `--catalog-snapshot path/to/rank-catalog.json`
 when creating an offline session or selecting a historical catalog; standalone
