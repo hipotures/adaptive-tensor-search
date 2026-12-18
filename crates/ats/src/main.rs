@@ -187,6 +187,7 @@ enum Cmd{
         format:String,
         #[arg(long)]
         start:Option<PathBuf>,
+        /// Explicit target rank; defaults to improving the pinned ZT record.
         #[arg(long)]
         target:Option<usize>,
         #[arg(long,value_enum,default_value="contextual")]
@@ -198,7 +199,7 @@ enum Cmd{
     },
     Resume{#[arg(long)]run:PathBuf},
     /// Import completed trials and/or retry the durable catalog queue without CUDA.
-    PublishCatalog{#[arg(long)]run:Vec<PathBuf>},
+    PublishCatalog{#[arg(long)]run:Vec<PathBuf>,#[arg(long)]paired_data:Vec<PathBuf>},
     /// Export compact, independently verified and path-redacted evidence for Git.
     Export{#[arg(long)]run:PathBuf,#[arg(long)]out:PathBuf,#[arg(long)]include_observations:bool},
 }
@@ -212,7 +213,7 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
-        Cmd::SessionNew{title}=>{println!("{}",session::create(&cli.root,&title)?);Ok(())},
+        Cmd::SessionNew{title}=>{println!("{}",cli.session.create(&cli.root,&title)?);Ok(())},
         Cmd::PrepareBudgetData{run,out}=>time_budget::prepare(&run,&out),
         Cmd::Screen{formats,algorithms,repeats,start_dir,mut budget}=>{
             budget.publish_catalog &= !budget.no_publish_catalog;
@@ -266,13 +267,16 @@ fn main()->Result<()>{
             let seed=match &start{Some(p)=>Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?,None=>Scheme::naive_in(fmt,Ring::ZT)};
             seed.verify().map_err(anyhow::Error::msg)?;
             if seed.fmt!=fmt||seed.ring!=Ring::ZT{bail!("search requires a matching ZT scheme");}
-            let c=core::Case{id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target:target.unwrap_or(seed.rank().saturating_sub(1))};
+            let context=cli.session.resolve(&cli.root)?;
+            let format=fmt.to_string();
+            let target=match target{Some(value)=>value,None=>session::improvement_target(&format,Scheme::naive_in(fmt,Ring::ZT).rank(),seed.rank(),context.catalog.as_deref())?};
+            let c=core::Case{id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target};
             if c.target==0||c.target>=c.start_rank{bail!("target must be positive and below start rank");}
-            #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,cli.session.resolve(&cli.root)?)}
-            #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget);bail!("search requires a GPU-enabled build")}
+            #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,context)}
+            #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget,context);bail!("search requires a GPU-enabled build")}
         }
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
-        Cmd::PublishCatalog{run}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
+        Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{
             #[cfg(feature="gpu")]{runner::resume(&cli.root,&run)}
             #[cfg(not(feature="gpu"))]{let _=run;bail!("resume requires a GPU-enabled build")}
@@ -295,6 +299,6 @@ mod publication_cli_tests{
         assert!(Cli::try_parse_from(["ats","search","--format","ww5","--session","session-test"]).is_err());
         assert!(Cli::try_parse_from(["ats","search","--format","ww5","--session","session-test","--experiment","Naive screening"]).is_ok());
         let cli=Cli::try_parse_from(["ats","publish-catalog","--run","ats-one","--run","ats-two"]).unwrap();
-        let Cmd::PublishCatalog{run}=cli.cmd else{panic!("wrong command")};assert_eq!(run.len(),2);
+        let Cmd::PublishCatalog{run,..}=cli.cmd else{panic!("wrong command")};assert_eq!(run.len(),2);
     }
 }

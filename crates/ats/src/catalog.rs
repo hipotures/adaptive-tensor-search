@@ -15,7 +15,7 @@ const DIRS:[&str;3]=[
 ];
 const HTTPS:&str="https://github.com/hipotures/rad.git";
 const SSH:&str="git@github.com:hipotures/rad.git";
-const OPS:[&str;19]=["uu","ut","st","kt","wt","ul","us","uw","uk","ug","gt","sg","wg","kg","ss","sw","ww","sk","kk"];
+const OPS:[&str;21]=["uu","ut","st","kt","wt","ul","us","uw","uk","ug","gt","sg","wg","kg","ss","sw","ww","sk","kk","sl","kw"];
 
 fn format_parts(s:&str)->Option<(&str,usize)>{
     let op=s.get(..2)?;
@@ -102,6 +102,10 @@ fn command(dir:&Path,program:&str,args:&[&str])->Result<String>{
     Ok(String::from_utf8(output.stdout)?)
 }
 fn git(dir:&Path,args:&[&str])->Result<String>{command(dir,"git",args)}
+pub fn snapshot(root:&Path)->Result<Vec<u8>>{
+    Ok(command(root,"gh",&["api","-H","Accept: application/vnd.github.raw+json",
+        "repos/hipotures/rad/contents/matrix-multiplication-flip-graph/rank-catalog.json?ref=main"])?.into_bytes())
+}
 struct Checkout(PathBuf);
 impl Drop for Checkout{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 fn checkout(q:&Path,url:&str)->Result<Checkout>{
@@ -270,6 +274,42 @@ pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
         }
     }
     println!("[catalog] imported {campaign}: {completed} completed trial(s), {eligible} eligible improvement(s), {queued} newly queued");
+    Ok(queued)
+}
+
+/// Recover the best retained verified horizon per supported format.
+pub fn import_paired(root:&Path,path:&Path)->Result<usize>{
+    if fs::metadata(path)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
+    let raw=fs::read(path)?;
+    let ds:crate::paired::Dataset=serde_json::from_slice(&raw)?;
+    if ds.schema!=1{bail!("unsupported paired dataset schema");}
+    let mut best=BTreeMap::new();
+    for group in &ds.groups{
+        if format_parts(&group.format).is_none(){continue;}
+        for rollout in &group.rollouts{
+            for snapshot in &rollout.snapshots{
+                if best.get(&group.format).is_none_or(|(_,_,s):&(&crate::paired::Group,&crate::paired::Rollout,&crate::paired::Snapshot)|snapshot.rank<s.rank){
+                    best.insert(group.format.clone(),(group,rollout,snapshot));
+                }
+            }
+        }
+    }
+    let mut queued=0;
+    for (name,(group,rollout,snapshot)) in best{
+        let fmt=Format::parse(&name).map_err(anyhow::Error::msg)?;
+        let input=crate::paired::checked(&group.input,fmt)?;
+        if crate::paired::hash(&input)!=group.input_hash{bail!("paired input hash mismatch");}
+        let scheme=crate::paired::checked(&snapshot.scheme,fmt)?;
+        if scheme.rank()!=snapshot.rank{bail!("paired snapshot rank mismatch");}
+        if scheme.rank()>=Scheme::naive_in(fmt,Ring::ZT).rank(){continue;}
+        let provenance=json!({"source_revision":ds.source_revision,"dataset_sha256":core::digest(&raw),
+            "format":name,"policy":"collect-paired","group":group.index,"seed":group.seed,"arm":rollout.arm,
+            "start_rank":input.rank(),"start_hash":group.input_hash,"quanta":snapshot.quanta,
+            "rollout_wall_s":snapshot.wall_s,"rollout_kernel_s":snapshot.kernel_s,"budget":public_budget(json!(ds.config)),
+            "recovered":true,"timestamp_source":"archive import time"});
+        if enqueue(root,&scheme,provenance)?{queued+=1;}
+    }
+    println!("[catalog] imported paired dataset: {queued} newly queued candidate(s)");
     Ok(queued)
 }
 

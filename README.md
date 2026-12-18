@@ -214,11 +214,14 @@ dashboard definition. Reuse an experiment group title for comparable trials;
 different titles create distinct groups. Existing runs remain unassigned.
 A session becomes visible when its first dashboard registers. The dashboard
 list reports observed trials, not future planned jobs. Use
-`--catalog-snapshot path/to/rank-catalog.json` on search/benchmark to pin
-historical catalog ranks and hash; the actual naive rank is independently
-computed even when no snapshot is provided. Keep the same snapshot for a
-controlled comparison. The live catalog refresh never changes the historical
-baseline. Session metadata requires a session-aware MV server (0.1.18+).
+`session-new` obtains and pins the current RaD catalog via `gh`. All subsequent
+session runs reuse those exact bytes. Supply `--catalog-snapshot path/to/rank-catalog.json`
+when creating an offline session or selecting a historical catalog; standalone
+searches without a snapshot obtain the current catalog at startup. `search`
+defaults to one rank below the pinned ZT record (and below the starting rank).
+An explicit `--target` overrides this; formats without ZT records require one.
+The live catalog refresh never changes the historical baseline. Session metadata
+requires a session-aware MV server (0.1.18+).
 
 ## Monitoring
 

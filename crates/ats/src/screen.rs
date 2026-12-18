@@ -30,9 +30,7 @@ pub fn jobs(formats:&str,algorithms:&str,repeats:u32,start_dir:Option<&Path>,bas
         let initial=if let Some(p)=&seed{Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?}else{naive.clone()};
         initial.verify().map_err(anyhow::Error::msg)?;
         if initial.fmt!=fmt||initial.ring!=Ring::ZT||initial.rank()<2{bail!("invalid screen input {name}");}
-        let reference=session::rank_reference(&name,naive.rank(),catalog)?;
-        let record=reference["catalog_zt"].as_u64().unwrap_or(initial.rank() as u64) as usize;
-        let target=record.saturating_sub(1).min(initial.rank()-1).max(1);
+        let target=session::improvement_target(&name,naive.rank(),initial.rank(),catalog)?;
         let case=Case{id:"custom".into(),suite:"frontier".into(),format:name,seed,start_rank:initial.rank(),target};
         for &(method,joint) in &modes{
             let mut budget=base.clone();budget.joint_mode=joint;
@@ -96,10 +94,12 @@ mod tests{
     #[test]fn plan_matrix(){
         let cli=crate::Cli::try_parse_from(["ats","screen","--formats","wt5,kt6","--algorithms","static-advanced,random-joint","--repeats","3","--walker-state","persistent"]).unwrap();
         let crate::Cmd::Screen{formats,algorithms,repeats,budget,..}=cli.cmd else{panic!()};
-        let jobs=jobs(&formats,&algorithms,repeats,None,&budget,None).unwrap();
+        let catalog=br#"{"head_commit":"test","formats":{"wt":{"5":{"naive":75,"best_zt":{"rank":41}}},"kt":{"6":{"naive":90,"best_zt":{"rank":53}}}}}"#;
+        let jobs=jobs(&formats,&algorithms,repeats,None,&budget,Some(catalog)).unwrap();
         assert_eq!(jobs.len()*repeats as usize,12);
         assert_eq!(jobs[0].case.start_rank,75);
+        assert_eq!(jobs[0].case.target,40);
         assert_eq!(jobs[1].budget.joint_mode,paired::Mode::Random);
-        assert!(super::jobs("wt5,wt5","static",1,None,&budget,None).is_err());
+        assert!(super::jobs("wt5,wt5","static",1,None,&budget,Some(catalog)).is_err());
     }
 }

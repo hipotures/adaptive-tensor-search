@@ -196,7 +196,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     publi.emit(d,"running");
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
-    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str)->Result<Outcome>{
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str,catalog_bound:Option<u64>)->Result<Outcome>{
     let seed=b.seed.wrapping_add(repeat as u64);
     let initial=c.load(root)?;
     let start_hash=scheme_hash(&initial);
@@ -355,7 +355,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
                     log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
-                    if b.publish_catalog{
+                    if b.publish_catalog&&catalog_bound.is_none_or(|rank|(best.rank() as u64)<rank){
                         let provenance=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
                             "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,"arm_seed":derived_seed,
                             "epoch":epoch,"arm":arm,"start_rank":initial.rank(),"start_hash":start_hash,
@@ -575,7 +575,8 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
                     if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}if let Some(v)=saved.budget_states.get(k){dashboard.budget_states.insert(k.into(),v.clone());}}
                     r
-                }else{match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision){
+                }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_zt"].as_u64());
+                    match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));

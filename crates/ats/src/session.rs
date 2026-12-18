@@ -1,4 +1,4 @@
-//! Research session identity and pinned catalog references. No network or GPU.
+//! Research session identity and pinned catalog references.
 use anyhow::{bail,Context,Result};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
@@ -18,7 +18,7 @@ pub struct Options{
     catalog_snapshot:Option<PathBuf>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
-struct Identity{ id:String,title:String }
+struct Identity{ id:String,title:String,#[serde(default)] catalog:Option<String> }
 #[derive(Clone,Debug,Default)]
 pub struct RunContext{pub session:Option<Value>,pub catalog:Option<Vec<u8>>,pub plan:Option<Plan>}
 /// A contiguous slot range in an immutable campaign plan. Offset is zero-based.
@@ -39,35 +39,66 @@ fn path(root:&Path,id:&str)->Result<PathBuf>{
     if !mv_protocol::valid_id(id)||!id.starts_with("session-"){bail!("invalid session ID");}
     Ok(root.join("work/sessions").join(format!("{id}.json")))
 }
-pub fn create(root:&Path,name:&str)->Result<String>{
+fn create(root:&Path,name:&str,catalog:Vec<u8>)->Result<String>{
     let id=format!("session-{}",telemetry::id());
-    let identity=Identity{id:id.clone(),title:title(name)?.to_owned()};
+    let identity=Identity{id:id.clone(),title:title(name)?.to_owned(),catalog:Some(String::from_utf8(catalog)?)};
     let p=path(root,&id)?;
     if p.exists(){bail!("session already exists");}
     core::atomic_write(&p,&serde_json::to_vec_pretty(&identity)?)?;
     Ok(id)
 }
+fn validate_catalog(raw:Vec<u8>)->Result<Vec<u8>>{
+    if raw.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
+    let value:Value=serde_json::from_slice(&raw)?;
+    if !value["formats"].is_object()||value["head_commit"].as_str().filter(|s|!s.is_empty()).is_none(){bail!("invalid RaD catalog snapshot");}
+    Ok(raw)
+}
 impl Options{
+    fn snapshot(&self,root:&Path)->Result<Vec<u8>>{
+        let raw=if let Some(p)=&self.catalog_snapshot{
+            if fs::metadata(p)?.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
+            fs::read(p)?
+        }else{crate::catalog::snapshot(root).context("fetch RaD rank catalog; use --catalog-snapshot for offline runs")?};
+        validate_catalog(raw)
+    }
+    pub fn create(&self,root:&Path,name:&str)->Result<String>{
+        create(root,name,self.snapshot(root)?)
+    }
     pub fn resolve(&self,root:&Path)->Result<RunContext>{
+        let mut catalog=None;
         let session=match (&self.session,&self.experiment){
             (Some(id),Some(group))=>{
-                let identity:Identity=serde_json::from_slice(&fs::read(path(root,id)?)?)?;
+                let p=path(root,id)?;
+                let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(p.with_extension("lock"))?;
+                lock.lock()?;
+                let mut identity:Identity=serde_json::from_slice(&fs::read(&p)?)?;
                 if identity.id!=*id{bail!("session identity mismatch");}
+                let pinned=if let Some(raw)=&identity.catalog{
+                    let pinned=validate_catalog(raw.as_bytes().to_vec())?;
+                    if self.catalog_snapshot.is_some() && self.snapshot(root)?!=pinned{bail!("catalog snapshot differs from the pinned session catalog");}
+                    pinned
+                }else{
+                    let pinned=self.snapshot(root)?;
+                    identity.catalog=Some(String::from_utf8(pinned.clone())?);
+                    core::atomic_write(&p,&serde_json::to_vec_pretty(&identity)?)?;
+                    pinned
+                };
+                catalog=Some(pinned);
                 let name=title(&identity.title)?;let group=title(group)?;
                 Some(json!({"id":id,"title":name,"group_id":format!("group-{}",&core::digest(group.as_bytes())[..32]),"group_title":group}))
             },
             (None,None)=>None,
             _=>bail!("--session and --experiment must be supplied together"),
         };
-        let catalog=self.catalog_snapshot.as_ref().map(|p|->Result<Vec<u8>>{
-            if fs::metadata(p)?.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
-            let raw=fs::read(p)?;
-            let value:Value=serde_json::from_slice(&raw)?;
-            if !value["formats"].is_object()||value["head_commit"].as_str().filter(|s|!s.is_empty()).is_none(){bail!("invalid RaD catalog snapshot");}
-            Ok(raw)
-        }).transpose()?;
+        if catalog.is_none(){catalog=Some(self.snapshot(root)?);}
         Ok(RunContext{session,catalog,plan:None})
     }
+}
+pub fn improvement_target(format:&str,naive:usize,start:usize,catalog:Option<&[u8]>)->Result<usize>{
+    if start<2{bail!("target requires start rank of at least two");}
+    let reference=rank_reference(format,naive,catalog)?;
+    let record=reference["catalog_zt"].as_u64().with_context(||format!("no catalog ZT rank for {format}; specify an explicit target"))? as usize;
+    Ok(record.saturating_sub(1).min(start-1).max(1))
 }
 /// Reference values are supplied once, not refreshed during the experiment.
 pub fn rank_reference(format:&str,naive:usize,catalog:Option<&[u8]>)->Result<Value>{
@@ -101,6 +132,9 @@ mod tests{
         let bytes=br#"{"head_commit":"abc","formats":{"ww":{"5":{"naive":125,"best_zt":{"rank":64},"best_overall":{"rank":64}}}}}"#;
         let row=rank_reference("ww5",125,Some(bytes)).unwrap();
         assert_eq!(row["catalog_zt"],64);assert_eq!(row["catalog_revision"],"abc");
+        assert_eq!(improvement_target("ww5",125,125,Some(bytes)).unwrap(),63);
+        assert_eq!(improvement_target("ww5",125,60,Some(bytes)).unwrap(),59);
+        assert!(improvement_target("ww5",125,125,None).is_err());
         assert!(rank_reference("ww5",124,Some(bytes)).is_err());
         assert!(rank_reference("ww5",125,None).unwrap()["catalog_zt"].is_null());
     }
@@ -111,10 +145,12 @@ mod tests{
     }
     #[test]fn stable_groups_and_new_sessions(){
         let root=std::env::temp_dir().join(telemetry::id());fs::create_dir(&root).unwrap();
-        let id=create(&root,"ML Engine Evaluation").unwrap();
+        let bytes=br#"{"head_commit":"abc","formats":{}}"#.to_vec();
+        let id=create(&root,"ML Engine Evaluation",bytes.clone()).unwrap();
         let opts=Options{session:Some(id.clone()),experiment:Some("Naive screening".into()),catalog_snapshot:None};
         let a=opts.resolve(&root).unwrap().session.unwrap();let b=opts.resolve(&root).unwrap().session.unwrap();
-        assert_eq!(a,b);assert_ne!(id,create(&root,"ML Engine Evaluation").unwrap());
+        assert_eq!(a,b);assert_ne!(id,create(&root,"ML Engine Evaluation",bytes.clone()).unwrap());
+        assert_eq!(opts.resolve(&root).unwrap().catalog,Some(bytes));
         fs::remove_dir_all(root).unwrap();
     }
 }
