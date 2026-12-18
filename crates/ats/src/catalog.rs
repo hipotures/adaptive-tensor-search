@@ -58,6 +58,38 @@ pub fn enqueue(root:&Path,s:&Scheme,provenance:Value)->Result<bool>{
     if q.join("done").join(&name).is_file()||q.join("pending").join(&name).is_file(){return Ok(false);}
     write_json(&q.join("pending").join(name),&c)?;Ok(true)
 }
+/// A rational lift is queued separately from ZT candidates. Its source is
+/// retained for independent verification and provenance, never as a catalog record.
+#[derive(Serialize,Deserialize)]
+struct RationalCandidate{
+    input:String,terms:crate::lifting::RationalTerms,sha256:String,
+    discovered_utc:String,provenance:Value,
+}
+impl RationalCandidate{
+    fn validate(&self)->Result<Scheme>{
+        let input=Scheme::parse(&self.input).map_err(anyhow::Error::msg)?;
+        input.verify().map_err(anyhow::Error::msg)?;
+        if input.ring==Ring::ZT||format_parts(&input.fmt.to_string()).is_none(){
+            bail!("unsupported rational lift source");
+        }
+        crate::lifting::verify_rational(&input,&self.terms)?;
+        let text=crate::lifting::rational_text(&input,&self.terms,"ats");
+        if text.len()>1024*1024||core::digest(text.as_bytes())!=self.sha256{bail!("rational candidate mismatch");}
+        Ok(input)
+    }
+}
+pub fn enqueue_rational(root:&Path,input:&Scheme,terms:&crate::lifting::RationalTerms,provenance:Value)->Result<bool>{
+    if format_parts(&input.fmt.to_string()).is_none(){return Ok(false);}
+    let text=crate::lifting::rational_text(input,terms,"ats");
+    let c=RationalCandidate{input:input.to_text("ats","lift input"),terms:terms.clone(),
+        sha256:core::digest(text.as_bytes()),discovered_utc:telemetry::now(),provenance};
+    c.validate()?;
+    let q=queue_dir(root);
+    let name=format!("{}-{}-q.json",input.fmt,c.sha256);
+    if q.join("done").join(&name).is_file()||q.join("pending-rational").join(&name).is_file(){return Ok(false);}
+    write_json(&q.join("pending-rational").join(name),&c)?;
+    Ok(true)
+}
 fn twin(s:&Scheme)->Result<Option<Scheme>>{
     let name=s.fmt.to_string();
     let Some((op,n))=format_parts(&name) else{return Ok(None)};
@@ -132,12 +164,16 @@ fn checkout(q:&Path,url:&str)->Result<Checkout>{
     }
     Ok(c)
 }
-fn independent(repo:&Path,fmt:&str,path:&Path)->Result<(u64,bool)>{
+fn independent_ring(repo:&Path,fmt:&str,path:&Path)->Result<(u64,String)>{
     let (op,n)=format_parts(fmt).context("unsupported verification format")?;
     let text=command(repo,"python3",&["matrix-multiplication-flip-graph/catalog/verify.py",op,&n.to_string(),path.to_str().context("non-UTF8 scheme path")?])?;
     let field=|k:&str|text.split_whitespace().find_map(|x|x.strip_prefix(k));
     if field("mismatches=")!=Some("0"){bail!("independent verification did not report zero mismatches");}
-    Ok((field("rank=").context("missing verified rank")?.parse()?,field("ring=")==Some("Z_T")))
+    Ok((field("rank=").context("missing verified rank")?.parse()?,field("ring=").context("missing verified ring")?.to_owned()))
+}
+fn independent(repo:&Path,fmt:&str,path:&Path)->Result<(u64,bool)>{
+    let (rank,ring)=independent_ring(repo,fmt,path)?;
+    Ok((rank,ring=="Z_T"))
 }
 fn named_rank(name:&str,fmt:&str)->Option<u64>{
     let rest=name.strip_prefix(fmt)?.strip_prefix("_r")?;
@@ -196,11 +232,52 @@ fn publish_one(repo:&Path,catalog:&Value,c:&Candidate,s:&Scheme,staged:&mut Vec<
     staged.extend([rel.clone(),meta]);bounds.insert(fmt.clone(),rank);
     Ok(json!({"format":fmt,"rank":rank,"status":"published","path":rel}))
 }
+fn publish_rational(repo:&Path,catalog:&Value,c:&RationalCandidate,input:&Scheme,staged:&mut Vec<String>,bounds:&mut BTreeMap<String,u64>)->Result<Value>{
+    let fmt=input.fmt.to_string();let rank=input.rank() as u64;
+    let (op,n)=format_parts(&fmt).context("unsupported rational format")?;
+    let overall=&catalog["formats"][op][n.to_string()]["best_overall"];
+    if rank>=input.fmt.naive_rank() as u64{
+        return Ok(json!({"format":fmt,"rank":rank,"status":"not_below_naive"}));
+    }
+    // A rational witness improves the characteristic-zero overall bound.
+    // Finite-field catalog entries cannot suppress this publication.
+    let known=overall["ring"].as_str().is_some_and(|r|r=="Z_T"||r=="Z"||r=="Q"||r.starts_with("Z[1/"))
+        && overall["rank"].as_u64().is_some_and(|r|r<=rank);
+    if known||bounds.get(&fmt).is_some_and(|r|*r<=rank)||already_bounded(repo,catalog,&fmt,rank)?{
+        return Ok(json!({"format":fmt,"rank":rank,"status":"existing_bound"}));
+    }
+    // The rank catalog can lag behind its authoritative tracked witnesses.
+    for dir in DIRS{
+        for rel in git(repo,&["ls-files","--",dir])?.lines(){
+            let path=Path::new(rel);
+            let Some(name)=path.file_name().and_then(|n|n.to_str()) else{continue};
+            if !named_rank(name,&fmt).is_some_and(|r|r<=rank){continue;}
+            let text=fs::read_to_string(repo.join(path))?;
+            if text.lines().any(|l|matches!(l.trim(),"# field=F2"|"# field=F3"|"# field=F5")){continue;}
+            let (checked,_)=independent_ring(repo,&fmt,path)?;
+            if checked<=rank{return Ok(json!({"format":fmt,"rank":rank,"status":"existing_bound"}));}
+        }
+    }
+    let base=format!("{}_r{}_ats{}_q",fmt,rank,&c.sha256[..24]);
+    let rel=format!("{IMPORT}/{base}.scheme.txt");
+    let meta=format!("{IMPORT}/{base}.json");
+    if repo.join(&rel).exists()||repo.join(&meta).exists(){bail!("unexpected catalog filename collision");}
+    let body=crate::lifting::rational_text(input,&c.terms,&base);
+    core::atomic_write(&repo.join(&rel),body.as_bytes())?;
+    let (checked,ring)=independent_ring(repo,&fmt,Path::new(&rel))?;
+    if checked!=rank||ring=="Z_T"||matches!(ring.as_str(),"F2"|"F3"|"F5"){bail!("independent rational rank/ring mismatch");}
+    let record=json!({"schema":1,"repository":"https://github.com/hipotures/adaptive-tensor-search",
+        "format":fmt,"rank":rank,"ring":ring,"sha256":c.sha256,"discovered_utc":c.discovered_utc,
+        "provenance":c.provenance,"verification":"Rust exact rational identity and RaD independent rational verifier"});
+    core::atomic_write(&repo.join(&meta),&serde_json::to_vec_pretty(&record)?)?;
+    staged.extend([rel.clone(),meta]);bounds.insert(fmt.clone(),rank);
+    Ok(json!({"format":fmt,"rank":rank,"ring":ring,"status":"published","path":rel}))
+}
 fn push_verified(repo:&Path,paths:&[String])->Result<String>{
     let mut args=vec!["add","--"];args.extend(paths.iter().map(String::as_str));
     git(repo,&args)?;
     command(repo,"python3",&["tools/archive_workspace.py","audit","--staged-only"])?;
-    git(repo,&["commit","-m","Record independently verified ATS ternary rank bounds"])?;
+    git(repo,&["commit","-m","Record independently verified ATS characteristic-zero rank bounds"])?;
     let commit=git(repo,&["rev-parse","HEAD"])?.trim().to_owned();
     // Never force or rebase a stale decision: retain pending entries and re-evaluate on a fresh checkout.
     git(repo,&["push","origin","HEAD:refs/heads/main"])?;
@@ -321,18 +398,27 @@ pub fn import_paired(root:&Path,path:&Path)->Result<usize>{
 fn flush_to(root:&Path,test_remote:Option<&str>,verbose:bool)->Result<usize>{
     let q=queue_dir(root);
     let pending=q.join("pending");
-    if !pending.is_dir(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
+    let rational_pending=q.join("pending-rational");
+    if !pending.is_dir()&&!rational_pending.is_dir(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(q.join("publisher.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("another ATS catalog publisher is active");}}
     let mut batch=Vec::new();
-    for entry in fs::read_dir(&pending)?{
+    if pending.is_dir(){for entry in fs::read_dir(&pending)?{
         let entry=entry?;let p=entry.path();
         if !entry.file_type()?.is_file()||p.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
         let c:Candidate=serde_json::from_slice(&fs::read(&p)?)?;
         let s=c.validate()?;
         batch.push((p,c,s));
-    }
-    if batch.is_empty(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
+    }}
+    let mut rational_batch=Vec::new();
+    if rational_pending.is_dir(){for entry in fs::read_dir(&rational_pending)?{
+        let entry=entry?;let p=entry.path();
+        if !entry.file_type()?.is_file()||p.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
+        let c:RationalCandidate=serde_json::from_slice(&fs::read(&p)?)?;
+        let input=c.validate()?;
+        rational_batch.push((p,c,input));
+    }}
+    if batch.is_empty()&&rational_batch.is_empty(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     // Keep at most the lowest rank per format; deterministic ties. All pending
     // candidates receive receipts, even if superseded by a better candidate.
     batch.sort_by(|a,b|a.1.rank.cmp(&b.1.rank).then(a.1.sha256.cmp(&b.1.sha256)));
@@ -347,13 +433,19 @@ fn flush_to(root:&Path,test_remote:Option<&str>,verbose:bool)->Result<usize>{
         if let Some(t)=twin(s)?{outcomes.push(publish_one(repo,&catalog,c,&t,&mut staged,&mut bounds)?);}
         receipts.push((p.clone(),json!({"candidate":c.sha256,"format":c.format,"rank":c.rank,"outcomes":outcomes,"checked_utc":telemetry::now()})));
     }
+    rational_batch.sort_by(|a,b|a.2.rank().cmp(&b.2.rank()).then(a.1.sha256.cmp(&b.1.sha256)));
+    for (p,c,input) in &rational_batch{
+        let outcome=publish_rational(repo,&catalog,c,input,&mut staged,&mut bounds)?;
+        receipts.push((p.clone(),json!({"candidate":c.sha256,"format":input.fmt.to_string(),"rank":input.rank(),
+            "outcomes":[outcome],"checked_utc":telemetry::now()})));
+    }
     let commit=if staged.is_empty(){None}else{Some(push_verified(repo,&staged)?)};
     for (p,mut record) in receipts{
         record["rad_commit"]=json!(commit);
         write_json(&q.join("done").join(p.file_name().context("missing queue filename")?),&record)?;
         fs::remove_file(p)?;
     }
-    println!("[catalog] processed {} candidate(s), published {} witness(es), RaD commit={}",batch.len(),staged.len()/2,commit.as_deref().unwrap_or("none (no new bounds)"));
+    println!("[catalog] processed {} candidate(s), published {} witness(es), RaD commit={}",batch.len()+rational_batch.len(),staged.len()/2,commit.as_deref().unwrap_or("none (no new bounds)"));
     Ok(staged.len()/2)
 }
 pub struct LivePublisher{stop:Option<Sender<()>>,worker:Option<thread::JoinHandle<()>>}
@@ -391,6 +483,24 @@ mod tests{
             assert!(!enqueue(&root,&s,json!({})).unwrap());
         }
         assert!(!root.exists());
+    }
+    #[test]fn rational_queue_retains_source_ring_and_exact_coefficients(){
+        let root=std::env::temp_dir().join(telemetry::id());
+        let input=Scheme::naive_in(Format::parse("ww4").unwrap(),Ring::F3);
+        let mut terms=fmm::f3lift::f3_support_lift_attempts(&input,1).rational.unwrap();
+        // Gauge one exact factor by 2 and another by 1/2.
+        for (num,_) in &mut terms[0][0]{*num*=2;}
+        for (_,den) in &mut terms[0][2]{*den*=2;}
+        assert!(enqueue_rational(&root,&input,&terms,json!({})).unwrap());
+        assert!(!enqueue_rational(&root,&input,&terms,json!({})).unwrap());
+        let pending=queue_dir(&root).join("pending-rational");
+        let p=fs::read_dir(pending).unwrap().next().unwrap().unwrap().path();
+        let candidate:RationalCandidate=serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+        assert_eq!(candidate.validate().unwrap().ring,Ring::F3);
+        assert!(!queue_dir(&root).join("pending").exists());
+        terms[0][0][0].1=0;
+        assert!(enqueue_rational(&root,&input,&terms,json!({})).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]fn catalog_threshold_and_filename(){
         let c=json!({"formats":{"ww":{"5":{"best_overall":{"rank":64,"ring":"Z[1/2]"},"best_zt":{"rank":65}}},"kk":{"5":{"best_overall":{"rank":45,"ring":"Z_T"},"best_zt":null}}}});

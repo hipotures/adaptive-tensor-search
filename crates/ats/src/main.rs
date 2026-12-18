@@ -1,4 +1,5 @@
 mod core;
+mod lifting;
 mod policy;
 mod telemetry;
 mod export;
@@ -42,6 +43,10 @@ struct Budget{
     #[arg(long,value_enum,default_value="zt")]
     #[serde(default)]
     ring:core::SearchRing,
+    /// Try a characteristic-zero lift after each finite-field trial.
+    #[arg(long)]
+    #[serde(default)]
+    auto_lift:bool,
     /// Wall seconds per trial (not total campaign time).
     #[arg(long,default_value_t=45.0)]
     seconds:f64,
@@ -223,6 +228,8 @@ enum Cmd{
         #[command(flatten)]
         budget:Budget,
     },
+    /// Lift a verified finite-field witness on CPU.
+    Lift{#[arg(long)]input:PathBuf,#[arg(long)]publish_catalog:bool},
     Resume{#[arg(long)]run:PathBuf},
     /// Import completed trials and/or retry the durable catalog queue without CUDA.
     PublishCatalog{#[arg(long)]run:Vec<PathBuf>,#[arg(long)]paired_data:Vec<PathBuf>},
@@ -309,6 +316,7 @@ fn main()->Result<()>{
             #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,context)}
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget,context);bail!("search requires a GPU-enabled build")}
         }
+        Cmd::Lift{input,publish_catalog}=>lifting::command(&cli.root,&input,publish_catalog),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{

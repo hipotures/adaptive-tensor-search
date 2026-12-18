@@ -591,6 +591,16 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         return Err(e);
                     }
                 }};
+                if manifest.budget.auto_lift && c.ring!=core::SearchRing::Zt {
+                    let attempt_dir=dir.join(&r.attempt);
+                    if !attempt_dir.join("lift.json").is_file(){
+                        let best=crate::export::scheme(&attempt_dir.join("best.scheme.txt"),r.best_rank as u64,&r.best_hash,&c.format,c.ring.engine())?;
+                        let report=crate::lifting::run(root,&best,&attempt_dir,manifest.budget.publish_catalog,
+                            json!({"source_revision":manifest.source_revision,"campaign":run.file_name().and_then(|n|n.to_str()),
+                                "case":c.id,"repeat":repeat,"policy":method.name(),"seed":r.seed}))?;
+                        println!("[lift] {}",report);
+                    }
+                }
                 done.push(r.clone());all.push(r);
                 pretty(&run.join("summary.json"),&all)?;
                 dashboard.plan_progress=Some(plan.row(first,slots,done.len())?);
