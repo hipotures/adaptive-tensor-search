@@ -72,7 +72,7 @@ fn twin(s:&Scheme)->Result<Option<Scheme>>{
 fn best_zt(catalog:&Value,fmt:&str)->Option<u64>{
     let (op,n)=format_parts(fmt)?;
     let cell=&catalog["formats"][op][n.to_string()];
-    let a=cell["best_zt"]["rank"].as_u64();
+    let a=(cell["best_zt"]["ring"].as_str().is_none_or(|r|r=="Z_T")).then(||cell["best_zt"]["rank"].as_u64()).flatten();
     let b=(cell["best_overall"]["ring"]=="Z_T").then(||cell["best_overall"]["rank"].as_u64()).flatten();
     a.into_iter().chain(b).min()
 }
@@ -250,7 +250,7 @@ pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
                 let r:Value=serde_json::from_slice(&fs::read(&result)?)?;
                 let number=|k:&str|r[k].as_u64().with_context(||format!("missing integer {k}"));
                 let field=|k:&str|r[k].as_str().with_context(||format!("missing string {k}"));
-                if r["case"]["id"]!=case.id||r["case"]["format"]!=case.format||r["case"]["start_rank"]!=case.start_rank
+                if serde_json::from_value::<core::Case>(r["case"].clone())?.ring!=case.ring||r["case"]["id"]!=case.id||r["case"]["format"]!=case.format||r["case"]["start_rank"]!=case.start_rank
                     ||r["case"]["target"]!=case.target||r["method"]!=method.name()||number("repeat")?!=repeat||number("seed")?!=seed.wrapping_add(repeat){
                     bail!("completed result does not match manifest: {}",result.display());
                 }
@@ -258,11 +258,11 @@ pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
                 if !attempt.starts_with("attempt-")||!mv_protocol::valid_id(attempt){bail!("invalid attempt ID");}
                 let dir=trial.join(attempt);
                 let start_hash=field("start_hash")?;
-                crate::export::scheme(&dir.join("start.scheme.txt"),case.start_rank as u64,start_hash,&case.format)?;
-                crate::export::scheme(&run.join("inputs").join(format!("{}.scheme.txt",case.id)),case.start_rank as u64,start_hash,&case.format)?;
-                let best=crate::export::scheme(&dir.join("best.scheme.txt"),number("best_rank")?,field("best_hash")?,&case.format)?;
+                crate::export::scheme(&dir.join("start.scheme.txt"),case.start_rank as u64,start_hash,&case.format,case.ring.engine())?;
+                crate::export::scheme(&run.join("inputs").join(format!("{}.scheme.txt",case.id)),case.start_rank as u64,start_hash,&case.format,case.ring.engine())?;
+                let best=crate::export::scheme(&dir.join("best.scheme.txt"),number("best_rank")?,field("best_hash")?,&case.format,case.ring.engine())?;
                 completed+=1;
-                if best.rank()>=case.start_rank||best.rank()>=Scheme::naive_in(best.fmt,Ring::ZT).rank(){continue;}
+                if best.ring!=Ring::ZT||best.rank()>=case.start_rank||best.rank()>=Scheme::naive_in(best.fmt,Ring::ZT).rank(){continue;}
                 eligible+=1;
                 let provenance=json!({"source_revision":m["source_revision"],"campaign":campaign,"case":case.id,
                     "format":case.format,"policy":method.name(),"repeat":repeat,"seed":number("seed")?,
@@ -286,8 +286,13 @@ pub fn import_paired(root:&Path,path:&Path)->Result<usize>{
     let mut best=BTreeMap::new();
     for group in &ds.groups{
         if format_parts(&group.format).is_none(){continue;}
+        let fmt=Format::parse(&group.format).map_err(anyhow::Error::msg)?;
+        let input=crate::paired::checked(&group.input,fmt)?;
+        if crate::paired::hash(&input)!=group.input_hash{bail!("paired input hash mismatch");}
         for rollout in &group.rollouts{
             for snapshot in &rollout.snapshots{
+                let witness=crate::paired::checked(&snapshot.scheme,fmt)?;
+                if witness.rank()!=snapshot.rank{bail!("paired snapshot rank mismatch");}
                 if best.get(&group.format).is_none_or(|(_,_,s):&(&crate::paired::Group,&crate::paired::Rollout,&crate::paired::Snapshot)|snapshot.rank<s.rank){
                     best.insert(group.format.clone(),(group,rollout,snapshot));
                 }
@@ -378,6 +383,15 @@ impl Drop for LivePublisher{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn finite_witnesses_cannot_enter_characteristic_zero_catalog(){
+        let root=std::env::temp_dir().join(telemetry::id());
+        for ring in [Ring::F2,Ring::F3,Ring::F5]{
+            let s=Scheme::naive_in(Format::parse("ww4").unwrap(),ring);
+            assert!(Candidate::new(&s,json!({})).is_err());
+            assert!(!enqueue(&root,&s,json!({})).unwrap());
+        }
+        assert!(!root.exists());
+    }
     #[test]fn catalog_threshold_and_filename(){
         let c=json!({"formats":{"ww":{"5":{"best_overall":{"rank":64,"ring":"Z[1/2]"},"best_zt":{"rank":65}}},"kk":{"5":{"best_overall":{"rank":45,"ring":"Z_T"},"best_zt":null}}}});
         assert_eq!(best_zt(&c,"ww5"),Some(65));assert_eq!(best_zt(&c,"kk5"),Some(45));assert_eq!(best_zt(&c,"uu4"),None);

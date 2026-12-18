@@ -1,12 +1,12 @@
 //! Native multi-format screening. One independent campaign per format/algorithm;
 //! all dashboard slot ranges refer to the same frozen screening plan.
 use anyhow::{bail,Context,Result};
-use fmm::scheme::{Format,Ring,Scheme};
+use fmm::scheme::{Format,Scheme};
 use std::{collections::BTreeSet,path::{Path,PathBuf}};
 use crate::{Budget,core::{self,Case},paired,policy::Method,session};
 #[derive(Clone)]
 pub struct Job{pub case:Case,pub method:Method,pub budget:Budget}
-pub fn jobs(formats:&str,algorithms:&str,repeats:u32,start_dir:Option<&Path>,base:&Budget,catalog:Option<&[u8]>)->Result<Vec<Job>>{
+pub fn jobs(formats:&str,algorithms:&str,repeats:u32,start_dir:Option<&Path>,target:Option<usize>,base:&Budget,catalog:Option<&[u8]>)->Result<Vec<Job>>{
     use clap::ValueEnum;
     if repeats==0||repeats>100{bail!("repeats must be in [1,100]");}
     if base.joint_mode!=paired::Mode::Off{bail!("screen selects joint mode through algorithms");}
@@ -25,13 +25,14 @@ pub fn jobs(formats:&str,algorithms:&str,repeats:u32,start_dir:Option<&Path>,bas
     for name in formats.split(',').map(str::trim){
         let fmt=Format::parse(name).map_err(anyhow::Error::msg)?;
         let name=fmt.to_string();if !seen.insert(name.clone()){bail!("duplicate format {name}");}
-        let naive=Scheme::naive_in(fmt,Ring::ZT);
+        let naive=Scheme::naive_in(fmt,base.ring.engine());
         let seed=start_dir.map(|dir|std::fs::canonicalize(dir.join(format!("{name}.scheme.txt")))).transpose()?;
         let initial=if let Some(p)=&seed{Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?}else{naive.clone()};
         initial.verify().map_err(anyhow::Error::msg)?;
-        if initial.fmt!=fmt||initial.ring!=Ring::ZT||initial.rank()<2{bail!("invalid screen input {name}");}
-        let target=session::improvement_target(&name,naive.rank(),initial.rank(),catalog)?;
-        let case=Case{id:"custom".into(),suite:"frontier".into(),format:name,seed,start_rank:initial.rank(),target};
+        if initial.fmt!=fmt||initial.ring!=base.ring.engine()||initial.rank()<2{bail!("invalid screen input {name}");}
+        let target=match target { Some(rank)=>rank, None=>session::improvement_target(&name,base.ring,naive.rank(),initial.rank(),catalog)? };
+        if target==0||target>=initial.rank(){bail!("target must be positive and below start rank for {name}");}
+        let case=Case{ring:base.ring,id:"custom".into(),suite:"frontier".into(),format:name,seed,start_rank:initial.rank(),target};
         for &(method,joint) in &modes{
             let mut budget=base.clone();budget.joint_mode=joint;
             if joint!=paired::Mode::Learned{budget.paired_data=None;budget.paired_sha256=None;}
@@ -95,11 +96,11 @@ mod tests{
         let cli=crate::Cli::try_parse_from(["ats","screen","--formats","wt5,kt6","--algorithms","static-advanced,random-joint","--repeats","3","--walker-state","persistent"]).unwrap();
         let crate::Cmd::Screen{formats,algorithms,repeats,budget,..}=cli.cmd else{panic!()};
         let catalog=br#"{"head_commit":"test","formats":{"wt":{"5":{"naive":75,"best_zt":{"rank":41}}},"kt":{"6":{"naive":90,"best_zt":{"rank":53}}}}}"#;
-        let jobs=jobs(&formats,&algorithms,repeats,None,&budget,Some(catalog)).unwrap();
+        let jobs=jobs(&formats,&algorithms,repeats,None,None,&budget,Some(catalog)).unwrap();
         assert_eq!(jobs.len()*repeats as usize,12);
         assert_eq!(jobs[0].case.start_rank,75);
         assert_eq!(jobs[0].case.target,40);
         assert_eq!(jobs[1].budget.joint_mode,paired::Mode::Random);
-        assert!(super::jobs("wt5,wt5","static",1,None,&budget,Some(catalog)).is_err());
+        assert!(super::jobs("wt5,wt5","static",1,None,None,&budget,Some(catalog)).is_err());
     }
 }

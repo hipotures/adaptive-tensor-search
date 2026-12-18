@@ -39,6 +39,9 @@ impl WalkerState {
 }
 #[derive(clap::Args,Clone,Debug,serde::Serialize,serde::Deserialize)]
 struct Budget{
+    #[arg(long,value_enum,default_value="zt")]
+    #[serde(default)]
+    ring:core::SearchRing,
     /// Wall seconds per trial (not total campaign time).
     #[arg(long,default_value_t=45.0)]
     seconds:f64,
@@ -148,7 +151,8 @@ impl Budget{
         if self.migration_gap>0&&self.walker_state!=WalkerState::Persistent{bail!("migration requires persistent state");}
         if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
-        if !self.static_arm().valid(){bail!("invalid static ZT arm: {}",self.static_arm().label());}
+        if !self.static_arm().valid(self.ring.engine()){bail!("invalid static {} arm: {}",self.ring.name(),self.static_arm().label());}
+        if self.ring!=core::SearchRing::Zt && (self.joint_mode!=paired::Mode::Off || self.time_policy.budget_data.is_some()) {bail!("paired and trained budget datasets currently require ZT");}
         Ok(())
     }
 }
@@ -186,6 +190,7 @@ enum Cmd{
         #[arg(long,default_value_t=1)]repeats:u32,
         /// Optional directory containing verified <format>.scheme.txt starting witnesses.
         #[arg(long)]start_dir:Option<PathBuf>,
+        #[arg(long)]target:Option<usize>,
         #[command(flatten)]budget:Budget,
     },
     Benchmark{
@@ -208,7 +213,7 @@ enum Cmd{
         format:String,
         #[arg(long)]
         start:Option<PathBuf>,
-        /// Explicit target rank; defaults to improving the pinned ZT record.
+        /// Explicit target rank; defaults to improving the pinned record for the selected ring.
         #[arg(long)]
         target:Option<usize>,
         #[arg(long,value_enum,default_value="contextual")]
@@ -236,10 +241,10 @@ fn main()->Result<()>{
     match cli.cmd{
         Cmd::SessionNew{title,planned_trials,open:_}=>{println!("{}",cli.session.create(&cli.root,&title,planned_trials)?);Ok(())},
         Cmd::PrepareBudgetData{run,out}=>time_budget::prepare(&run,&out),
-        Cmd::Screen{formats,algorithms,repeats,start_dir,mut budget}=>{
+        Cmd::Screen{formats,algorithms,repeats,start_dir,target,mut budget}=>{
             budget.publish_catalog &= !budget.no_publish_catalog;
             let context=cli.session.resolve(&cli.root)?;
-            let jobs=screen::jobs(&formats,&algorithms,repeats,start_dir.as_deref(),&budget,context.catalog.as_deref())?;
+            let jobs=screen::jobs(&formats,&algorithms,repeats,start_dir.as_deref(),target,&budget,context.catalog.as_deref())?;
             #[cfg(feature="gpu")]{
                 let total=session::trial_count(jobs.len(),1,repeats)?;
                 let context=context.ensure_plan(&cli.root,"ATS Screening",total)?;
@@ -265,7 +270,7 @@ fn main()->Result<()>{
         }
         Cmd::List=>{for c in core::cases(&cli.root)?{println!("{}\t{}\t{}\t{} -> {}",c.id,c.suite,c.format,c.start_rank,c.target);}for m in Method::all(){println!("policy\t{}",m.name());}Ok(())}
         Cmd::Doctor{gpu,device}=>{
-            for c in core::cases(&cli.root)?{c.load(&cli.root)?;println!("verified {} (ZT rank {})",c.id,c.start_rank);}
+            for c in core::cases(&cli.root)?{c.load(&cli.root)?;println!("verified {} ({} rank {})",c.id,c.ring.name(),c.start_rank);}
             mv_protocol::validate_definition(&telemetry::definition("doctor","ATS doctor",&Method::all()))?;
             println!("telemetry definition: valid");
             match telemetry::configured_spool(){Ok(Some(p))=>println!("MV spool: {} (exists={})",p.display(),p.is_dir()),Ok(None)=>println!("MV spool not configured"),Err(e)=>eprintln!("MV configuration error: {e}")};
@@ -289,17 +294,17 @@ fn main()->Result<()>{
             #[cfg(not(feature="gpu"))]{let _=(methods,history,budget);bail!("benchmark requires a GPU-enabled build")}
         }
         Cmd::Search{format,start,target,policy,history,mut budget}=>{
-            use fmm::scheme::{Format,Ring,Scheme};
+            use fmm::scheme::{Format,Scheme};
             budget.publish_catalog &= !budget.no_publish_catalog;
             budget.validate()?;
             let fmt=Format::parse(&format).map_err(anyhow::Error::msg)?;
-            let seed=match &start{Some(p)=>Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?,None=>Scheme::naive_in(fmt,Ring::ZT)};
+            let seed=match &start{Some(p)=>Scheme::parse(&std::fs::read_to_string(p)?).map_err(anyhow::Error::msg)?,None=>Scheme::naive_in(fmt,budget.ring.engine())};
             seed.verify().map_err(anyhow::Error::msg)?;
-            if seed.fmt!=fmt||seed.ring!=Ring::ZT{bail!("search requires a matching ZT scheme");}
+            if seed.fmt!=fmt||seed.ring!=budget.ring.engine(){bail!("search requires a matching ring and format");}
             let context=cli.session.resolve(&cli.root)?;
             let format=fmt.to_string();
-            let target=match target{Some(value)=>value,None=>session::improvement_target(&format,Scheme::naive_in(fmt,Ring::ZT).rank(),seed.rank(),context.catalog.as_deref())?};
-            let c=core::Case{id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target};
+            let target=match target{Some(value)=>value,None=>session::improvement_target(&format,budget.ring,Scheme::naive_in(fmt,budget.ring.engine()).rank(),seed.rank(),context.catalog.as_deref())?};
+            let c=core::Case{ring:budget.ring,id:"custom".into(),suite:"frontier".into(),format,seed:start.map(|p|std::fs::canonicalize(p)).transpose()?,start_rank:seed.rank(),target};
             if c.target==0||c.target>=c.start_rank{bail!("target must be positive and below start rank");}
             #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,context)}
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget,context);bail!("search requires a GPU-enabled build")}
@@ -316,6 +321,17 @@ fn main()->Result<()>{
 #[cfg(test)]
 mod publication_cli_tests{
     use super::*;
+    #[test]fn parse_ring_options(){
+        for (name,ring) in [("zt",core::SearchRing::Zt),("f2",core::SearchRing::F2),("f3",core::SearchRing::F3),("f5",core::SearchRing::F5)]{
+            for args in [vec!["ats","search","--format","sw4","--ring",name],vec!["ats","screen","--formats","sw4","--ring",name]]{
+                let c=Cli::try_parse_from(args).unwrap();
+                let b=match c.cmd{Cmd::Search{budget,..}|Cmd::Screen{budget,..}=>budget,_=>panic!()};
+                assert_eq!(b.ring,ring);
+                b.validate().unwrap();
+            }
+        }
+        assert!(Cli::try_parse_from(["ats","search","--format","sw4","--ring","f7"]).is_err());
+    }
     #[test]fn static_arm_overrides(){
         let parse=|args:&[&str]|{
             let cli=Cli::try_parse_from(["ats","search","--format","kw5"].into_iter().chain(args.iter().copied())).unwrap();

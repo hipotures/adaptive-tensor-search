@@ -96,7 +96,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
                 "series":[{"type":"heatmap","label":{"show":false},"encode":{"x":"feature","y":"model","value":"share_pct","tooltip":["policy","model","feature","share_pct","raw_score","metric"]}}]}}));
     }
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
-        "description":"Equal-budget independent Rust/CUDA trials. Only verified ternary rank is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
+        "description":"Equal-budget independent Rust/CUDA trials. Only verified rank in the selected ring is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
         {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":3,"widgets":["rank-wall","rank-kernel","target-time"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
         {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","interval-throughput","plateau"]},{"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}]},
@@ -116,25 +116,25 @@ pub fn trial_title(format:&str,start:usize,target:usize,methods:&[Method],joint:
 }
 pub fn trial_definition(id:&str,title:&str,methods:&[Method],identity:&Value)->Value{
     let mut d=definition(id,title,methods);
-    d["description"]=json!(format!("ATS verified ternary search. Policies: {}. Joint mode: {}. State: {}. Reward: {}. Seed: {}. Budget: {} s; quantum: {} s; walkers: {}. Migration gap: {}. Catalog publication: {}.",
+    d["description"]=json!(format!("ATS verified ring-specific search. Policies: {}. Joint mode: {}. State: {}. Reward: {}. Seed: {}. Budget: {} s; quantum: {} s; walkers: {}. Migration gap: {}. Catalog publication: {}.",
         identity["policies"].as_str().unwrap_or("?"),identity["joint_mode"].as_str().unwrap_or("?"),identity["walker_state"].as_str().unwrap_or("?"),identity["reward"].as_str().unwrap_or("?"),identity["seed"].as_str().unwrap_or("?"),identity["budget_s"],identity["quantum_s"],identity["walkers"],identity["migration_gap"],identity["catalog_publication"]));
-    d["datasets"].as_array_mut().unwrap().push(json!({"id":"trial-identity","mode":"snapshot","dimensions":[
-        dim("tensor","string"),dim("start_rank","integer"),dim("target_rank","integer"),dim("policies","string"),
+    d["datasets"].as_array_mut().unwrap().push(json!({"id":"trial-identity-v2","mode":"snapshot","dimensions":[
+        dim("ring","string"),dim("tensor","string"),dim("start_rank","integer"),dim("target_rank","integer"),dim("policies","string"),
         dim("joint_mode","string"),dim("seed","string"),number("budget_s","s",false),number("quantum_s","s",false),
         dim("walkers","integer"),dim("walker_state","string"),dim("reward","string"),dim("repeat","integer"),
         dim("migration_gap","integer"),dim("catalog_publication","boolean"),dim("campaign","string")]}));
-    d["widgets"].as_array_mut().unwrap().push(json!({"id":"trial-identity","title":"Experiment configuration","kind":"table","datasets":["trial-identity"]}));
+    d["widgets"].as_array_mut().unwrap().push(json!({"id":"trial-identity-v2","title":"Experiment configuration","kind":"table","datasets":["trial-identity-v2"]}));
     d["layout"].as_array_mut().unwrap().insert(0,json!({"title":format!("{} | r{} -> r{}",identity["tensor"].as_str().unwrap_or("?"),identity["start_rank"],identity["target_rank"]),
-        "panels":[{"title":"Experiment identity","columns":1,"widgets":["trial-identity"]}]}));
+        "panels":[{"title":"Experiment identity","columns":1,"widgets":["trial-identity-v2"]}]}));
     d
 }
 pub fn add_rank_reference(d:&mut Value){
-    d["datasets"].as_array_mut().unwrap().push(json!({"id":"rank-reference","mode":"snapshot","dimensions":[
-        dim("naive_rank","integer"),{"id":"catalog_zt","type":"integer","nullable":true},
+    d["datasets"].as_array_mut().unwrap().push(json!({"id":"rank-reference-v2","mode":"snapshot","dimensions":[
+        dim("ring","string"),{"id":"catalog_ring_rank","type":"integer","nullable":true},dim("naive_rank","integer"),{"id":"catalog_zt","type":"integer","nullable":true},
         {"id":"catalog_overall","type":"integer","nullable":true},{"id":"catalog_revision","type":"string","nullable":true},
         {"id":"catalog_sha256","type":"string","nullable":true}]}));
-    d["widgets"].as_array_mut().unwrap().push(json!({"id":"rank-reference","title":"Pinned rank reference","kind":"table","datasets":["rank-reference"]}));
-    d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Catalog reference","columns":1,"widgets":["rank-reference"]}));
+    d["widgets"].as_array_mut().unwrap().push(json!({"id":"rank-reference-v2","title":"Pinned rank reference","kind":"table","datasets":["rank-reference-v2"]}));
+    d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Catalog reference","columns":1,"widgets":["rank-reference-v2"]}));
 }
 pub fn add_search_control(d:&mut Value){
     d["datasets"].as_array_mut().unwrap().extend([
@@ -217,7 +217,7 @@ mod tests{
         let title=trial_title("wt5",41,40,&methods,"learned",0);
         assert_eq!(title,"wt5 · 41→40 · Paired Ridge · #1");
         assert!(trial_title("ww5",64,63,&methods,"random",1).contains("Random Joint"));
-        let row=json!({"tensor":"wt5","start_rank":41,"target_rank":40,"policies":"frontier-ml","joint_mode":"learned",
+        let row=json!({"ring":"ZT","tensor":"wt5","start_rank":41,"target_rank":40,"policies":"frontier-ml","joint_mode":"learned",
             "seed":"6","budget_s":180.0,"quantum_s":0.5,"walkers":4096,"walker_state":"persistent","reward":"local",
             "repeat":0,"migration_gap":0,"catalog_publication":true,"campaign":"ats-test"});
         let mut d=trial_definition("identity-test",&title,&methods,&row);
@@ -226,8 +226,8 @@ mod tests{
         add_search_control(&mut d);
         assert!(d["description"].as_str().unwrap().contains("Seed: 6."));
         mv_protocol::validate_definition(&d).unwrap();
-        let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
-        initial.insert("rank-reference".into(),json!([{"naive_rank":75,"catalog_zt":41,"catalog_overall":40,"catalog_revision":"abc","catalog_sha256":"test"}]));
+        let mut initial=Map::new();initial.insert("trial-identity-v2".into(),json!([row]));
+        initial.insert("rank-reference-v2".into(),json!([{"ring":"ZT","catalog_ring_rank":41,"naive_rank":75,"catalog_zt":41,"catalog_overall":40,"catalog_revision":"abc","catalog_sha256":"test"}]));
         initial.insert("plan-progress".into(),json!([{"plan_id":"screen-test","total":60,"offset":0,"slots":1,"completed":0}]));
         let p=Publisher::open_with_initial(&root,d.clone(),initial).unwrap();
         let registered:Value=serde_json::from_slice(&fs::read(root.join("identity-test/definitions/00000001.json")).unwrap()).unwrap();
@@ -243,7 +243,7 @@ mod tests{
             mv_protocol::validate_measurement(&m,&d).unwrap();samples.push(m);
         }
         let m=samples.iter().find(|m|m["status"]=="running").unwrap();
-        assert_eq!(m["datasets"]["trial-identity"][0]["tensor"],"wt5");
+        assert_eq!(m["datasets"]["trial-identity-v2"][0]["tensor"],"wt5");
         assert_eq!(m["datasets"]["plan-progress"][0]["total"],60);
         let m=samples.iter().find(|m|m["status"]=="completed").unwrap();
         assert_eq!(m["datasets"]["plan-progress"][0]["completed"],1);

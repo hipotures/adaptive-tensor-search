@@ -99,6 +99,7 @@ pub fn prepare(runs:&[PathBuf],out:&Path)->Result<()>{
     for run in runs{
         let manifest:Value=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
         let b:Budget=serde_json::from_value(manifest["budget"].clone())?;
+        if b.ring!=core::SearchRing::Zt{bail!("budget training currently requires ZT");}
         if b.time_policy.budget_mode!=Mode::Fixed{bail!("training source must use fixed budget");}
         // Warm-history policies are not a matched cold-start reference.
         if !manifest["history"].is_null(){bail!("budget training excludes warm-history runs");}
@@ -116,8 +117,8 @@ pub fn prepare(runs:&[PathBuf],out:&Path)->Result<()>{
             let br=row["best_rank"].as_u64().context("missing best rank")?;
             let sh=row["start_hash"].as_str().context("missing start hash")?;
             let bh=row["best_hash"].as_str().context("missing best hash")?;
-            crate::export::scheme(&dir.join("start.scheme.txt"),sr,sh,format)?;
-            crate::export::scheme(&dir.join("best.scheme.txt"),br,bh,format)?;
+            crate::export::scheme(&dir.join("start.scheme.txt"),sr,sh,format,fmm::scheme::Ring::ZT)?;
+            crate::export::scheme(&dir.join("best.scheme.txt"),br,bh,format,fmm::scheme::Ring::ZT)?;
             let bytes=read_bounded(&dir.join("improvements.jsonl"))?;
             let gains:Vec<Gain>=std::str::from_utf8(&bytes)?.lines().map(serde_json::from_str).collect::<std::result::Result<_,_>>()?;
             let wall=row["wall_s"].as_f64().context("missing wall time")?;

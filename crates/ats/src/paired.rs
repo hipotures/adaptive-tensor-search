@@ -62,14 +62,14 @@ pub fn parse_arm(value: &str) -> Result<Arm> {
     let parts: Vec<_> = value.split(':').collect();
     if parts.len() != 3 { bail!("arm must use flags:slack:plateau"); }
     let arm = Arm { flags: parts[0].parse()?, slack: parts[1].parse()?, plateau: parts[2].parse()? };
-    if !arm.valid() { bail!("invalid ZT arm: {value}"); }
+    if !arm.valid(Ring::ZT) { bail!("invalid ZT arm: {value}"); }
     Ok(arm)
 }
 
 pub fn extended_portfolio(min_mode_overlap: bool, extra: &[Arm]) -> Result<Vec<Arm>> {
     let mut arms = portfolio(min_mode_overlap);
     for &arm in extra {
-        if !arm.valid() || arms.contains(&arm) { bail!("invalid or duplicate extra arm: {}", arm.label()); }
+        if !arm.valid(Ring::ZT) || arms.contains(&arm) { bail!("invalid or duplicate extra arm: {}", arm.label()); }
         arms.push(arm);
     }
     if arms.len() > 32 { bail!("joint portfolio cannot exceed 32 arms"); }

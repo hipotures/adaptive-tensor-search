@@ -139,15 +139,15 @@ impl Options{
         Ok(RunContext{session,catalog,plan:None})
     }
 }
-pub fn improvement_target(format:&str,naive:usize,start:usize,catalog:Option<&[u8]>)->Result<usize>{
+pub fn improvement_target(format:&str,ring:core::SearchRing,naive:usize,start:usize,catalog:Option<&[u8]>)->Result<usize>{
     if start<2{bail!("target requires start rank of at least two");}
-    let reference=rank_reference(format,naive,catalog)?;
-    let record=reference["catalog_zt"].as_u64().with_context(||format!("no catalog ZT rank for {format}; specify an explicit target"))? as usize;
+    let reference=rank_reference(format,ring,naive,catalog)?;
+    let record=reference["catalog_ring_rank"].as_u64().with_context(||format!("no catalog {} rank for {format}; specify an explicit target",ring.name()))? as usize;
     Ok(record.saturating_sub(1).min(start-1).max(1))
 }
 /// Reference values are supplied once, not refreshed during the experiment.
-pub fn rank_reference(format:&str,naive:usize,catalog:Option<&[u8]>)->Result<Value>{
-    let mut result=json!({"naive_rank":naive,"catalog_zt":null,"catalog_overall":null,"catalog_revision":null,"catalog_sha256":null});
+pub fn rank_reference(format:&str,ring:core::SearchRing,naive:usize,catalog:Option<&[u8]>)->Result<Value>{
+    let mut result=json!({"ring":ring.name(),"catalog_ring_rank":null,"naive_rank":naive,"catalog_zt":null,"catalog_overall":null,"catalog_revision":null,"catalog_sha256":null});
     if let Some(bytes)=catalog{
         let v:Value=serde_json::from_slice(bytes)?;
         result["catalog_revision"]=json!(v["head_commit"].as_str().context("missing catalog revision")?);
@@ -162,7 +162,23 @@ pub fn rank_reference(format:&str,naive:usize,catalog:Option<&[u8]>)->Result<Val
                 let rank=cell[key]["rank"].as_u64().filter(|r|*r>0&&*r<=naive as u64).context("invalid catalog rank")?;
                 Ok(json!(rank))
             };
-            result["catalog_zt"]=rank("best_zt")?;result["catalog_overall"]=rank("best_overall")?;
+            if ring==core::SearchRing::Zt {
+                if cell["best_zt"]["ring"].as_str().is_none_or(|r|r=="Z_T"){
+                    result["catalog_zt"]=rank("best_zt")?;
+                }
+                if !matches!(cell["best_overall"]["ring"].as_str(),Some("F2"|"F3"|"F5")){
+                    result["catalog_overall"]=rank("best_overall")?;
+                }
+                result["catalog_ring_rank"]=result["catalog_zt"].clone();
+            } else {
+                // Finite-field records require explicit ring metadata.
+                let key=format!("best_{}",ring.name().to_ascii_lowercase());
+                if cell[&key]["ring"]==ring.name(){result["catalog_ring_rank"]=rank(&key)?;}
+                if cell["best_overall"]["ring"]==ring.name(){
+                    let overall=rank("best_overall")?;
+                    if result["catalog_ring_rank"].is_null()||overall.as_u64()<result["catalog_ring_rank"].as_u64(){result["catalog_ring_rank"]=overall;}
+                }
+            }
             if let (Some(a),Some(b))=(result["catalog_overall"].as_u64(),result["catalog_zt"].as_u64()){
                 if a>b{bail!("catalog overall rank exceeds ZT rank");}
             }
@@ -175,13 +191,26 @@ mod tests{
     use super::*;
     #[test]fn pinned_reference(){
         let bytes=br#"{"head_commit":"abc","formats":{"ww":{"5":{"naive":125,"best_zt":{"rank":64},"best_overall":{"rank":64}}}}}"#;
-        let row=rank_reference("ww5",125,Some(bytes)).unwrap();
+        let row=rank_reference("ww5",core::SearchRing::Zt,125,Some(bytes)).unwrap();
         assert_eq!(row["catalog_zt"],64);assert_eq!(row["catalog_revision"],"abc");
-        assert_eq!(improvement_target("ww5",125,125,Some(bytes)).unwrap(),63);
-        assert_eq!(improvement_target("ww5",125,60,Some(bytes)).unwrap(),59);
-        assert!(improvement_target("ww5",125,125,None).is_err());
-        assert!(rank_reference("ww5",124,Some(bytes)).is_err());
-        assert!(rank_reference("ww5",125,None).unwrap()["catalog_zt"].is_null());
+        assert_eq!(improvement_target("ww5",core::SearchRing::Zt,125,125,Some(bytes)).unwrap(),63);
+        assert_eq!(improvement_target("ww5",core::SearchRing::Zt,125,60,Some(bytes)).unwrap(),59);
+        assert!(improvement_target("ww5",core::SearchRing::Zt,125,125,None).is_err());
+        assert!(rank_reference("ww5",core::SearchRing::Zt,124,Some(bytes)).is_err());
+        assert!(rank_reference("ww5",core::SearchRing::Zt,125,None).unwrap()["catalog_zt"].is_null());
+    }
+    #[test]fn finite_field_references_are_isolated(){
+        let bytes=br#"{"head_commit":"abc","formats":{"ww":{"5":{"naive":125,"best_zt":{"rank":64,"ring":"Z_T"},"best_overall":{"rank":60,"ring":"F2"},"best_f3":{"rank":61,"ring":"F3"},"best_f5":{"rank":62,"ring":"F5"}}}}}"#;
+        for (ring,rank) in [(core::SearchRing::Zt,64),(core::SearchRing::F2,60),(core::SearchRing::F3,61),(core::SearchRing::F5,62)]{
+            let row=rank_reference("ww5",ring,125,Some(bytes)).unwrap();
+            assert_eq!(row["catalog_ring_rank"],rank);
+            assert_eq!(improvement_target("ww5",ring,125,125,Some(bytes)).unwrap(),rank-1);
+            if ring!=core::SearchRing::Zt{assert!(row["catalog_zt"].is_null());}
+        }
+        let bytes=br#"{"head_commit":"abc","formats":{"ww":{"5":{"naive":125,"best_zt":{"rank":64},"best_overall":{"rank":63,"ring":"Q"}}}}}"#;
+        for ring in [core::SearchRing::F2,core::SearchRing::F3,core::SearchRing::F5]{
+            assert!(improvement_target("ww5",ring,125,125,Some(bytes)).is_err());
+        }
     }
     #[test]fn plan_slots_are_bounded(){
         let p=Plan{id:"plan-1".into(),total:60,offset:12};

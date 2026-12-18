@@ -294,6 +294,7 @@ impl Dwell {
 }
 
 pub struct Policy{
+    pub ring:fmm::scheme::Ring,
     pub method:Method,pub arms:Vec<Arm>,pub history:Vec<Observation>,
     duration_importance:Vec<FeatureImportance>,duration_diagnostics:serde_json::Value,
     joint:bool,joint_importance:Vec<FeatureImportance>,joint_diagnostics:serde_json::Value,
@@ -306,7 +307,7 @@ impl Policy{
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
         if let Some(arm)=static_arm{if matches!(method,Method::Static|Method::Restart){arms[0]=arm;}}
         let n=arms.len();
-        Self{method,arms,history:Vec::new(),duration_importance:vec![],duration_diagnostics:serde_json::Value::Null,joint:false,joint_importance:vec![],joint_diagnostics:serde_json::Value::Null,arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
+        Self{ring:fmm::scheme::Ring::ZT,method,arms,history:Vec::new(),duration_importance:vec![],duration_diagnostics:serde_json::Value::Null,joint:false,joint_importance:vec![],joint_diagnostics:serde_json::Value::Null,arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
     }
     pub fn set_arm_limit(&mut self,limit:usize){assert!((8..=32).contains(&limit));assert!(self.arms.len()<=limit);self.arm_limit=limit;}
     pub fn restore(&mut self,arms:Vec<Arm>,history:Vec<Observation>){
@@ -391,7 +392,7 @@ impl Policy{
                     2=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0..5)],
                     _=>{let other=self.arms[rng.gen_range(0..self.arms.len())];let mask=rng.gen::<u32>()&((1<<18)-1);a.flags=(parent.flags&mask)|(other.flags&!mask);}
                 }
-                if a.valid()&&!self.arms.contains(&a)&&!candidates.contains(&a){candidates.push(a);}
+                if a.valid(self.ring)&&!self.arms.contains(&a)&&!candidates.contains(&a){candidates.push(a);}
             }
             if !candidates.is_empty(){
                 let a=if rng.gen_bool(0.25){candidates[rng.gen_range(0..candidates.len())]}else{
@@ -437,7 +438,7 @@ mod tests{
             let mut p=Policy::new(Method::Evolution,5,None,0.5);p.set_arm_limit(limit);
             let x=[0.2;CONTEXT];
             for e in 0..100{
-                let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());assert!(p.arms.len()<=limit);
+                let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid(p.ring));assert!(p.arms.len()<=limit);
                 p.observe(i,Observation{arm:a,context:x,before:80,after:79,elapsed:0.5,horizon:0.5,terminal:false,first_gain_s:Some(0.1),reward_mode:RewardMode::Local,global:None});
             }
             assert_eq!(p.arms.len(),limit);
@@ -445,7 +446,7 @@ mod tests{
     }
     #[test]fn all_policies_choose_legal_arms(){
         for m in Method::all(){let mut p=Policy::new(m,5,None,5.0);let x=[0.2;CONTEXT];
-            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid());p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None},reward_mode:RewardMode::Local,global:None});}
+            for e in 0..100{let i=p.choose(&x,e);let a=p.arms[i];assert!(a.valid(p.ring));p.observe(i,Observation{arm:a,context:x,before:80,after:80-(e%3==0) as usize,elapsed:5.0,horizon:5.0,terminal:false,first_gain_s:if e%3==0{Some(2.0)}else{None},reward_mode:RewardMode::Local,global:None});}
         }
     }
     #[test]fn importance_mapping_and_normalization(){

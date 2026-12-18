@@ -51,7 +51,7 @@ fn effective_state(m:Method,b:&Budget)->&'static str{
 }
 fn worst_resident_bytes(s:&Scheme,walkers:u32,arms:usize)->u64{
     let width=s.fmt.dims().into_iter().max().unwrap();
-    let (slots,word)=if width>64{(32u64,32u64)}else{
+    let (slots,word)=if width>64{(32u64,32u64)}else if s.ring==Ring::F5{(((s.rank() as u64+13).div_ceil(32)).max(2),32)}else{
         (((s.rank() as u64+13).div_ceil(32)).max(if width>32{2}else{1}),if width>32{16}else{8})
     };
     // Two term planes and the rank, RNG, plateau and counter buffers from fg_create.
@@ -69,8 +69,8 @@ struct StateMetrics{
 }
 impl Pop{
     fn new(s:&Scheme,a:Arm,walkers:u32,seed:u64)->Result<Self>{
-        if !a.valid(){bail!("invalid arm {}",a.label());}
-        let p=GpuParams{walks:walkers,wide:0,probes:32,slack:a.slack,target:0,plus_denom:0,flags:a.flags,ring:1,plateau:a.plateau,seed};
+        if !a.valid(s.ring){bail!("invalid arm {}",a.label());}
+        let p=GpuParams{walks:walkers,wide:0,probes:32,slack:a.slack,target:0,plus_denom:0,flags:a.flags,ring:core::SearchRing::gpu_id(s.ring),plateau:a.plateau,seed};
         let g=GpuSearch::new(s,p).map_err(anyhow::Error::msg).context(a.label())?;
         Ok(Self{g,arm:a,best:s.clone(),last:GpuCounters::default(),active_s:0.0,last_gain_active_s:0.0,last_rate:0.0,last_reset:0.0,last_active_wall:0.0,rank_velocity:0.0})
     }
@@ -94,7 +94,7 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
     let mut observations=Vec::new();let mut sources=Vec::new();
     for p in paths{
         let r:Outcome=serde_json::from_slice(&fs::read(&p)?)?;
-        if r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
+        if r.case.ring!=case.ring||r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
         let old=r.diagnostics["walker_state"].as_str().unwrap_or(if method==Method::Population{"population"}else if matches!(method,Method::Static|Method::StaticAdvanced){"continuous"}else{"restart"});
         if old!=effective_state(method,b)||r.diagnostics["reward_mode"].as_str().unwrap_or("local")!=b.reward.name(){continue;}
         if r.diagnostics["joint_mode"].as_str().unwrap_or("off")!="off"||r.diagnostics["migration_gap"].as_u64().unwrap_or(0)!=b.migration_gap as u64{continue;}
@@ -108,7 +108,7 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
         let bytes=fs::read(&log_path)?;
         let mut count=0usize;
         for line in BufReader::new(bytes.as_slice()).lines(){let o:Observation=serde_json::from_str(&line?)?;
-            if !o.arm.valid()||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.reward_mode!=b.reward||!o.valid_progress(){bail!("invalid training observation: {}",log_path.display());}
+            if !o.arm.valid(case.ring.engine())||o.context.iter().any(|x|!x.is_finite())||!o.elapsed.is_finite()||o.elapsed<=0.0||!o.horizon.is_finite()||o.horizon<=0.0||o.reward_mode!=b.reward||!o.valid_progress(){bail!("invalid training observation: {}",log_path.display());}
             observations.push(o);count+=1;
         }
         sources.push(json!({"case":r.case.id,"method":method.name(),"observations":count,"sha256":core::digest(&bytes),"training_wall_s":r.wall_s,"training_kernel_s":r.kernel_s}));
@@ -213,6 +213,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let (warm,sources)=warm_history(history,c,m,b)?;
     let warm_n=warm.len();
     let mut policy=Policy::new(m,seed,Some(b.static_arm()),b.quantum);
+    policy.ring=c.ring.engine();
     let mut joint=paired::Controller::new(b.joint_mode,seed,b.min_mode_overlap);
     joint.arms=paired::extended_portfolio(b.min_mode_overlap,&b.extra_arm)?;
     let mut joint_log=if b.joint_mode!=paired::Mode::Off{Some(fs::File::create(dir.join("joint-decisions.jsonl"))?)}else{None};
@@ -355,7 +356,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
                     log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
-                    if b.publish_catalog&&catalog_bound.is_none_or(|rank|(best.rank() as u64)<rank){
+                    if b.publish_catalog&&best.ring==Ring::ZT&&catalog_bound.is_none_or(|rank|(best.rank() as u64)<rank){
                         let provenance=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
                             "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,"arm_seed":derived_seed,
                             "epoch":epoch,"arm":arm,"start_rank":initial.rank(),"start_hash":start_hash,
@@ -483,6 +484,8 @@ pub fn doctor(device:u32)->Result<()>{
 pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,history:Option<PathBuf>,mut budget:Budget,context:crate::session::RunContext)->Result<()>{
     use_device(budget.device);
     let root=fs::canonicalize(root)?;
+    if cases.iter().any(|c|c.ring!=budget.ring){bail!("campaign cases must share the selected ring");}
+    if budget.ring==core::SearchRing::F5 && cases.iter().any(|c|Format::parse(&c.format).is_ok_and(|f|f.dims().into_iter().max().unwrap()>64)){bail!("F5 CUDA factors support at most 64 coordinates");}
     let history=history.map(fs::canonicalize).transpose()?;
     let run=root.join("work/runs").join(format!("ats-{}",telemetry::id()));
     fs::create_dir_all(&run)?;
@@ -496,8 +499,8 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
     if let Some(bytes)=&context.catalog{core::atomic_write(&run.join("inputs/rank-catalog.json"),bytes)?;}
     for c in &mut cases{
         let s=c.load(&root)?;
-        let naive=Scheme::naive_in(s.fmt,Ring::ZT).rank();
-        rank_references.insert(c.format.clone(),crate::session::rank_reference(&c.format,naive,context.catalog.as_deref())?);
+        let naive=Scheme::naive_in(s.fmt,s.ring).rank();
+        rank_references.insert(c.format.clone(),crate::session::rank_reference(&c.format,c.ring,naive,context.catalog.as_deref())?);
         let path=run.join("inputs").join(format!("{}.scheme.txt",c.id));
         core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
         c.seed=Some(path);
@@ -543,7 +546,8 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let eid:String=if identity.is_file(){serde_json::from_slice(&fs::read(&identity)?)?}else{let id=format!("ats-{}",telemetry::id());pretty(&identity,&id)?;id};
                     let b=&manifest.budget;
                     let title=telemetry::trial_title(&c.format,c.start_rank,c.target,&manifest.methods,b.joint_mode.name(),repeat);
-                    let row=json!({"tensor":c.format,"start_rank":c.start_rank,"target_rank":c.target,
+                    let title=if c.ring==core::SearchRing::Zt{title}else{format!("{} · {title}",c.ring.name())};
+                    let row=json!({"ring":c.ring.name(),"tensor":c.format,"start_rank":c.start_rank,"target_rank":c.target,
                         "policies":manifest.methods.iter().map(|m|m.name()).collect::<Vec<_>>().join(", "),
                         "joint_mode":b.joint_mode.name(),"seed":b.seed.wrapping_add(repeat as u64).to_string(),
                         "budget_s":b.seconds,"quantum_s":b.quantum,"walkers":b.walkers,
@@ -551,13 +555,13 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         "migration_gap":b.migration_gap,"catalog_publication":b.publish_catalog,
                         "campaign":run.file_name().and_then(|n|n.to_str()).unwrap_or("unknown")});
                     let mut def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
-                    let mut initial=Map::new();initial.insert("trial-identity".into(),json!([row]));
+                    let mut initial=Map::new();initial.insert("trial-identity-v2".into(),json!([row]));
                     telemetry::add_search_control(&mut def);
                     initial.insert("plan-progress".into(),json!([plan.row(first,slots,0)?]));
                     if let Some(session)=&manifest.session{def["session"]=session.clone();}
                     if let Some(reference)=manifest.rank_references.get(&c.format){
                         telemetry::add_rank_reference(&mut def);
-                        initial.insert("rank-reference".into(),json!([reference]));
+                        initial.insert("rank-reference-v2".into(),json!([reference]));
                     }
                     Publisher::open_with_initial(s,def,initial)
                 })();
@@ -572,10 +576,10 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let r:Outcome=serde_json::from_slice(&fs::read(&result)?)?;
                     let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
                     best.verify().map_err(anyhow::Error::msg)?;
-                    if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=Ring::ZT||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
+                    if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=seed.ring||r.case.ring!=c.ring||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
                     if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}if let Some(v)=saved.budget_states.get(k){dashboard.budget_states.insert(k.into(),v.clone());}}
                     r
-                }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_zt"].as_u64());
+                }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_ring_rank"].as_u64());
                     match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound){
                     Ok(r)=>r,
                     Err(e)=>{
@@ -600,8 +604,8 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
             }
         }
     }
-    let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
-    for r in &all{report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} |\n",r.case.id,r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s,r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into())));}
+    let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Ring | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
+    for r in &all{report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} |\n",r.case.id,r.case.ring.name(),r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s,r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into())));}
     core::atomic_write(&run.join("summary.md"),report.as_bytes())?;
     println!("Completed {} trials. Results: {}",all.len(),run.join("summary.md").display());Ok(())
 }

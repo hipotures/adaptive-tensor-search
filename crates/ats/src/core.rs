@@ -6,12 +6,26 @@ use std::{fs, path::{Path, PathBuf}};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Case {
+    #[serde(default)]
+    pub ring: SearchRing,
     pub id: String,
     pub suite: String,
     pub format: String,
     pub seed: Option<PathBuf>,
     pub start_rank: usize,
     pub target: usize,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all="lowercase")]
+pub enum SearchRing { #[default] Zt, F2, F3, F5 }
+impl SearchRing {
+    pub fn engine(self) -> Ring {
+        match self { Self::Zt=>Ring::ZT, Self::F2=>Ring::F2, Self::F3=>Ring::F3, Self::F5=>Ring::F5 }
+    }
+    pub fn name(self) -> &'static str { self.engine().name() }
+    pub fn gpu_id(ring: Ring) -> u32 {
+        match ring { Ring::F2=>0, Ring::ZT=>1, Ring::F3=>2, Ring::F5=>3 }
+    }
 }
 pub fn cases(root: &Path) -> Result<Vec<Case>> {
     Ok(serde_json::from_slice(&fs::read(root.join("benchmarks/suite.json"))?)?)
@@ -23,10 +37,10 @@ impl Case {
         let s = match &self.seed {
             Some(p) => Scheme::parse(&fs::read_to_string(root.join(p))?)
                 .map_err(anyhow::Error::msg)?,
-            None => Scheme::naive_in(fmt, Ring::ZT),
+            None => Scheme::naive_in(fmt, self.ring.engine()),
         };
         s.verify().map_err(anyhow::Error::msg).context(self.id.clone())?;
-        if s.fmt != fmt || s.ring != Ring::ZT || s.rank() != self.start_rank || self.target >= self.start_rank {
+        if s.fmt != fmt || s.ring != self.ring.engine() || s.rank() != self.start_rank || self.target >= self.start_rank {
             bail!("manifest mismatch for {}", self.id);
         }
         Ok(s)
@@ -36,9 +50,9 @@ impl Case {
 pub struct Arm { pub flags: u32, pub slack: u32, pub plateau: u64 }
 impl Arm {
     pub fn label(self) -> String { format!("f{}-s{}-p{}", self.flags,self.slack,self.plateau) }
-    pub fn valid(self) -> bool {
-        self.flags & 9 == 9 && self.flags < (1<<18)
-        && self.flags & (128|256) == 0 // ZT study: F3-only lambda controls excluded
+    pub fn valid(self, ring: Ring) -> bool {
+        (ring == Ring::F2 || self.flags & 9 == 9) && self.flags < (1<<18)
+        && (ring == Ring::F3 || self.flags & (128|256) == 0)
         && (self.flags & (2048|8192) == 0 || self.flags & 1024 != 0)
         && (self.flags & 65536 == 0 || self.flags & 32 != 0)
         && (self.flags & 32768 == 0 || self.flags & 4096 != 0)
@@ -62,11 +76,11 @@ pub fn context(s:&Scheme, initial:usize, target:usize, plateau:f64, last_rate:f6
     let dims=s.fmt.dims(); let r=s.rank().max(1);
     let mut density=[0.;3]; let mut shared=[0.;3]; let mut max_group=[0.;3];
     for d in 0..3 {
-        let mut counts=HashMap::<(u128,u128),usize>::new();
+        let mut counts=HashMap::<(u128,u128,u128),usize>::new();
         for (i,p) in s.terms.iter().enumerate() {
             let n=s.neg.get(i).map(|t|t[d]).unwrap_or(0);
-            let mut pair=(p[d],n);
-            if pair.0 > pair.1 { pair=(pair.1,pair.0); }
+            let mut pair=(p[d],n,s.two_at(i)[d]);
+            if pair.0 > pair.1 { pair=(pair.1,pair.0,pair.2); }
             density[d]+=(p[d]|n).count_ones() as f64;
             *counts.entry(pair).or_default()+=1;
         }
@@ -100,7 +114,21 @@ pub fn atomic_write(path:&Path,bytes:&[u8])->Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn valid_portfolio(){ assert!(portfolio().iter().all(|a| a.valid())); }
+    #[test] fn valid_portfolio(){ assert!(portfolio().iter().all(|a| a.valid(Ring::ZT))); }
+    #[test] fn ring_flags_and_cases(){
+        for (ring,id) in [(SearchRing::Zt,1),(SearchRing::F2,0),(SearchRing::F3,2),(SearchRing::F5,3)]{
+            assert_eq!(SearchRing::gpu_id(ring.engine()),id);
+            let arm=portfolio()[0];
+            assert!(arm.valid(ring.engine()));
+            for flag in [128,256,384]{
+                assert_eq!(Arm{flags:arm.flags|flag,..arm}.valid(ring.engine()),ring==SearchRing::F3);
+            }
+            assert_eq!(Arm{flags:0,..arm}.valid(ring.engine()),ring==SearchRing::F2);
+            let c=Case{ring,id:"test".into(),suite:"test".into(),format:"2x2x2".into(),seed:None,start_rank:8,target:7};
+            assert_eq!(c.load(Path::new(".")).unwrap().ring,ring.engine());
+            assert_eq!(serde_json::from_value::<Case>(serde_json::to_value(c).unwrap()).unwrap().ring,ring);
+        }
+    }
     #[test] fn verify_manifest(){let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");for c in cases(&root).unwrap(){c.load(&root).unwrap();}}
     #[test] fn feature_shape(){let s=Scheme::naive_in(Format::parse("sw4").unwrap(),Ring::ZT); let f=features(&context(&s,s.rank(),33,0.,0.,0.),portfolio()[0]); assert_eq!(f.len(),FEATURES);assert!(f.iter().all(|x|x.is_finite()));}
 }
