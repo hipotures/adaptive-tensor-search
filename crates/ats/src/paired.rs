@@ -35,6 +35,10 @@ pub struct Collection{
     #[arg(long)]
     #[serde(default)]
     pub min_mode_overlap: bool,
+    /// Append explicitly specified ZT arms (flags:slack:plateau).
+    #[arg(long, value_parser=parse_arm)]
+    #[serde(default)]
+    pub extra_arm: Vec<Arm>,
     /// Explicitly disable live record publication during collection.
     #[arg(long)]
     #[serde(default)]
@@ -54,10 +58,29 @@ pub fn portfolio(min_mode_overlap: bool) -> Vec<Arm> {
     arms
 }
 
+pub fn parse_arm(value: &str) -> Result<Arm> {
+    let parts: Vec<_> = value.split(':').collect();
+    if parts.len() != 3 { bail!("arm must use flags:slack:plateau"); }
+    let arm = Arm { flags: parts[0].parse()?, slack: parts[1].parse()?, plateau: parts[2].parse()? };
+    if !arm.valid() { bail!("invalid ZT arm: {value}"); }
+    Ok(arm)
+}
+
+pub fn extended_portfolio(min_mode_overlap: bool, extra: &[Arm]) -> Result<Vec<Arm>> {
+    let mut arms = portfolio(min_mode_overlap);
+    for &arm in extra {
+        if !arm.valid() || arms.contains(&arm) { bail!("invalid or duplicate extra arm: {}", arm.label()); }
+        arms.push(arm);
+    }
+    if arms.len() > 32 { bail!("joint portfolio cannot exceed 32 arms"); }
+    Ok(arms)
+}
+
 impl Collection{
     pub fn validate(&self)->Result<Vec<Format>>{
         if !(3..=100).contains(&self.groups_per_format)||!self.quantum.is_finite()||!(0.25..=5.0).contains(&self.quantum)
             ||!(128..=65536).contains(&self.walkers)||self.walkers%4!=0||!(1..=200000).contains(&self.launch_steps){bail!("invalid paired collection budget");}
+        extended_portfolio(self.min_mode_overlap, &self.extra_arm)?;
         let mut families=BTreeSet::new();let mut formats=vec![];
         for name in self.formats.split(','){
             let f=Format::parse(name).map_err(anyhow::Error::msg)?;
@@ -191,11 +214,12 @@ impl Controller{
         if core::digest(&bytes)!=expected{bail!("paired dataset digest mismatch");}
         let ds:Dataset=serde_json::from_slice(&bytes)?;
         let formats=ds.config.validate()?;
-        let collected=portfolio(ds.config.min_mode_overlap);
+        let collected=extended_portfolio(ds.config.min_mode_overlap, &ds.config.extra_arm)?;
         if !collected.starts_with(&self.arms){bail!("paired dataset lacks the requested portfolio");}
         if ds.schema!=1||!ds.complete||ds.groups.len()!=formats.len()*ds.config.groups_per_format||!ds.wall_s.is_finite()||ds.wall_s<=0.0
             ||!ds.kernel_s.is_finite()||ds.kernel_s<=0.0||ds.kernel_s>ds.wall_s+0.01
             ||(ds.config.quantum-quantum).abs()>1e-9||ds.config.walkers!=walkers||ds.config.launch_steps!=steps{bail!("paired dataset incomplete or budget incompatible");}
+        let lineage=core::portfolio();
         let mut groups=vec![];let mut excluded=0;let mut seen=BTreeSet::new();let mut kernel=0.0;
         for (i,g) in ds.groups.iter().enumerate(){
             let fmt=formats[i/ds.config.groups_per_format];
@@ -203,7 +227,7 @@ impl Controller{
                 ||g.seed!=ds.config.seed.wrapping_add(i as u64)||!seen.insert((g.format.clone(),g.index)){bail!("paired group lineage mismatch");}
             let expected_input=if g.index%3==0{Scheme::naive_in(fmt,Ring::ZT)}else{
                 let prev=&ds.groups[i-1];
-                let best=prev.rollouts.iter().filter(|r|!ds.config.min_mode_overlap||r.arm.flags & 8192 == 0).filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank).context("empty previous group")?;
+                let best=prev.rollouts.iter().filter(|r|lineage.contains(&r.arm)).filter_map(|r|r.snapshots.last()).min_by_key(|r|r.rank).context("empty previous group")?;
                 checked(&best.scheme,fmt)?
             };
             if hash(&expected_input)!=g.input_hash{bail!("paired checkpoint not derived from declared naive lineage");}
@@ -276,13 +300,13 @@ mod tests{
     #[test]fn exact_dataset_lineage_and_target_exclusion(){
         let path=std::env::temp_dir().join(format!("ats-paired-test-{}.json",crate::telemetry::id()));
         let config=Collection{formats:"kk4,sw4,ul4,ug4".into(),groups_per_format:3,quantum:0.5,walkers:128,launch_steps:64,
-            seed:1000,device:0,no_telemetry:true,min_mode_overlap:true,no_publish_catalog:true,session:None,out:path.clone()};
+            seed:1000,device:0,no_telemetry:true,min_mode_overlap:true,extra_arm:vec![parse_arm("9789:6:50000").unwrap()],no_publish_catalog:true,session:None,out:path.clone()};
         let mut ds=Dataset{schema:1,complete:true,source_revision:"test".into(),created_utc:"test".into(),config:config.clone(),groups:vec![],wall_s:400.0,kernel_s:0.0};
         for f in config.validate().unwrap(){
             let input=Scheme::naive_in(f,Ring::ZT);
             for index in 0..3{
                 let seed=config.seed+ds.groups.len() as u64;
-                let rollouts=portfolio(true).into_iter().map(|arm|Rollout{arm,snapshots:QUANTA.iter().map(|&q|Snapshot{
+                let rollouts=extended_portfolio(true,&config.extra_arm).unwrap().into_iter().map(|arm|Rollout{arm,snapshots:QUANTA.iter().map(|&q|Snapshot{
                     quanta:q,wall_s:q as f64*0.5,kernel_s:q as f64*0.4,flips:q as u64,rank:input.rank(),scheme:input.to_text("ats","test no gain")
                 }).collect()}).collect::<Vec<_>>();
                 ds.kernel_s+=rollouts.iter().map(|r|r.snapshots.last().unwrap().kernel_s).sum::<f64>();
@@ -300,6 +324,11 @@ mod tests{
         expanded.load(&path,&core::digest(&bytes),"gt7",0.5,128,64).unwrap();
         assert_eq!(expanded.diagnostics()["actions"],36);
         assert_eq!(expanded.arms.last().unwrap().flags,9789);
+        let mut custom=Controller::new(Mode::Learned,0,true);
+        custom.arms=extended_portfolio(true,&config.extra_arm).unwrap();
+        custom.load(&path,&core::digest(&bytes),"gt7",0.5,128,64).unwrap();
+        assert_eq!(custom.diagnostics()["actions"],40);
+        assert!(extended_portfolio(true,&[portfolio(true)[8]]).is_err());
         assert!(c.load(&path,"wrong","ww5",0.5,128,64).is_err());
         ds.groups[0].rollouts[0].snapshots[0].rank+=1;
         let bytes=serde_json::to_vec(&ds).unwrap();core::atomic_write(&path,&bytes).unwrap();
