@@ -59,6 +59,12 @@ struct Budget{
     no_telemetry:bool,
     #[arg(long)]
     static_flags:Option<u32>,
+    /// Rank slack for static and restart policies.
+    #[arg(long)]
+    static_slack:Option<u32>,
+    /// Plateau limit for static and restart policies.
+    #[arg(long)]
+    static_plateau:Option<u64>,
     /// State management for adaptive and random policies (population and static controls unchanged).
     #[arg(long,value_enum,default_value="restart")]
     #[serde(default)]
@@ -119,6 +125,14 @@ fn default_resident_limit()->u64{8192}
 fn default_max_arms()->usize{32}
 fn default_min_dwell_quanta()->usize{1}
 impl Budget{
+    fn static_arm(&self)->core::Arm{
+        let default=core::portfolio()[0];
+        core::Arm{
+            flags:self.static_flags.unwrap_or(default.flags),
+            slack:self.static_slack.unwrap_or(default.slack),
+            plateau:self.static_plateau.unwrap_or(default.plateau),
+        }
+    }
     fn validate(&self)->Result<()>{
         if !self.seconds.is_finite()||!self.quantum.is_finite()||self.seconds<1.0||self.quantum<0.25||self.quantum>self.seconds{bail!("require finite seconds >= 1 and 0.25 <= quantum <= seconds");}
         self.time_policy.validate(self.seconds)?;
@@ -134,7 +148,7 @@ impl Budget{
         if self.migration_gap>0&&self.walker_state!=WalkerState::Persistent{bail!("migration requires persistent state");}
         if self.min_dwell_quanta>1&&self.walker_state!=WalkerState::Persistent{bail!("min-dwell-quanta > 1 requires persistent walker state");}
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
-        if let Some(flags)=self.static_flags{if !(core::Arm{flags,slack:4,plateau:20000}).valid(){bail!("invalid static ZT flags");}}
+        if !self.static_arm().valid(){bail!("invalid static ZT arm: {}",self.static_arm().label());}
         Ok(())
     }
 }
@@ -302,6 +316,27 @@ fn main()->Result<()>{
 #[cfg(test)]
 mod publication_cli_tests{
     use super::*;
+    #[test]fn static_arm_overrides(){
+        let parse=|args:&[&str]|{
+            let cli=Cli::try_parse_from(["ats","search","--format","kw5"].into_iter().chain(args.iter().copied())).unwrap();
+            let Cmd::Search{budget,..}=cli.cmd else{panic!("wrong command")};
+            budget
+        };
+        let b=parse(&["--static-flags","131177","--static-slack","8","--static-plateau","100000"]);
+        let expected=core::Arm{flags:131177,slack:8,plateau:100000};
+        b.validate().unwrap();
+        for method in [Method::Static,Method::Restart]{
+            let p=policy::Policy::new(method,4000,Some(b.static_arm()),0.5);
+            assert_eq!(p.arms[0],expected);
+        }
+        assert_eq!(policy::Policy::new(Method::Random,4000,Some(b.static_arm()),0.5).arms[0],core::portfolio()[0]);
+        assert_eq!(parse(&[]).static_arm(),core::portfolio()[0]);
+        assert_eq!(parse(&["--static-slack","8"]).static_arm().slack,8);
+        for args in [["--static-slack","1"],["--static-slack","13"],["--static-plateau","999"],["--static-plateau","200001"],["--static-flags","1"]]{
+            assert!(parse(&args).validate().is_err());
+        }
+        parse(&["--static-flags","46653"]).validate().unwrap();
+    }
     #[test]fn new_session_requires_a_positive_trial_count(){
         assert!(Cli::try_parse_from(["ats","session-new","--title","Evaluation"]).is_err());
         for invalid in ["0","-1","1000001"]{

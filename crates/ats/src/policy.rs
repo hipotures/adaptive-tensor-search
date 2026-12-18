@@ -300,11 +300,11 @@ pub struct Policy{
     arm_limit:usize, stats:Vec<Stats>, lin:Vec<Lin>, models:Models, seed:u64, horizon:f64, pub fits:usize,pub train_ms:f64,
 }
 impl Policy{
-    pub fn new(method:Method,seed:u64,static_flags:Option<u32>,horizon:f64)->Self{
+    pub fn new(method:Method,seed:u64,static_arm:Option<Arm>,horizon:f64)->Self{
         let mut arms=portfolio();
         if method==Method::StaticAdvanced {arms.swap(0,1);}
         if method==Method::Population{arms=[0,1,2,4].into_iter().map(|i|arms[i]).collect();}
-        if let Some(flags)=static_flags{if matches!(method,Method::Static|Method::Restart){arms[0].flags=flags;}}
+        if let Some(arm)=static_arm{if matches!(method,Method::Static|Method::Restart){arms[0]=arm;}}
         let n=arms.len();
         Self{method,arms,history:Vec::new(),duration_importance:vec![],duration_diagnostics:serde_json::Value::Null,joint:false,joint_importance:vec![],joint_diagnostics:serde_json::Value::Null,arm_limit:32,stats:vec![Stats::default();n],lin:vec![Lin::default();n],models:Models::default(),seed,horizon,fits:0,train_ms:0.0}
     }

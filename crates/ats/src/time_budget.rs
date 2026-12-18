@@ -70,10 +70,13 @@ fn read_bounded(p:&Path)->Result<Vec<u8>>{
     Ok(fs::read(p)?)
 }
 fn settings(b:&Budget,m:Method)->Value{
-    json!({"method":m,"joint":b.joint_mode,"paired":b.paired_sha256,
+    let mut value=json!({"method":m,"joint":b.joint_mode,"paired":b.paired_sha256,
         "walker_state":b.walker_state,"walkers":b.walkers,"quantum":b.quantum,"launch_steps":b.launch_steps,
         "reward":b.reward,"static_flags":b.static_flags,"migration_gap":b.migration_gap,
-        "dwell_mode":b.dwell_mode,"min_dwell_quanta":b.min_dwell_quanta,"max_arms":b.max_arms})
+        "dwell_mode":b.dwell_mode,"min_dwell_quanta":b.min_dwell_quanta,"max_arms":b.max_arms});
+    if let Some(slack)=b.static_slack{value["static_slack"]=json!(slack);}
+    if let Some(plateau)=b.static_plateau{value["static_plateau"]=json!(plateau);}
+    value
 }
 fn valid_trace(t:&Trace)->Result<()>{
     Format::parse(&t.format).map_err(anyhow::Error::msg)?;

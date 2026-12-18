@@ -212,7 +212,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut gains=Vec::<crate::time_budget::Gain>::new();
     let (warm,sources)=warm_history(history,c,m,b)?;
     let warm_n=warm.len();
-    let mut policy=Policy::new(m,seed,b.static_flags,b.quantum);
+    let mut policy=Policy::new(m,seed,Some(b.static_arm()),b.quantum);
     let mut joint=paired::Controller::new(b.joint_mode,seed,b.min_mode_overlap);
     joint.arms=paired::extended_portfolio(b.min_mode_overlap,&b.extra_arm)?;
     let mut joint_log=if b.joint_mode!=paired::Mode::Off{Some(fs::File::create(dir.join("joint-decisions.jsonl"))?)}else{None};
