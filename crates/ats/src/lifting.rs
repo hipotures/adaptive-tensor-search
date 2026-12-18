@@ -45,6 +45,7 @@ fn ternary_from_rational(input: &Scheme, terms: &RationalTerms) -> Result<Option
     for (t, term) in terms.iter().enumerate() {
         for (d, factor) in term.iter().enumerate() {
             for (i, &(num, den)) in factor.iter().enumerate() {
+                // Compare exact rational values, including unreduced fractions.
                 if num == den {
                     scheme.terms[t][d] |= 1u128 << i;
                 } else if num == -den {
@@ -297,5 +298,39 @@ mod tests {
         verify_rational(&s, &terms).unwrap();
         terms[0][0][0].1 = 0;
         assert!(verify_rational(&s, &terms).is_err());
+    }
+
+    #[test]
+    fn unreduced_f3_lift_serializes_as_zt() {
+        let input = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F3);
+        let mut terms = f3lift::f3_support_lift_attempts(&input, 1).rational.unwrap();
+        for (num, den) in terms.iter_mut().flatten().flatten() {
+            *num *= 2;
+            *den *= 2;
+        }
+        verify_rational(&input, &terms).unwrap();
+        let witness = ternary_from_rational(&input, &terms).unwrap().unwrap();
+        let text = witness.to_text("lifted", "test");
+        assert!(text.contains("# field=ZT\n"));
+        let parsed = Scheme::parse(&text).unwrap();
+        assert_eq!(parsed.ring, Ring::ZT);
+        parsed.verify().unwrap();
+    }
+
+    #[test]
+    fn genuine_q_lift_roundtrips_and_queues_as_rational() {
+        let input = Scheme::naive_in(Format::parse("ww4").unwrap(), Ring::F3);
+        let mut terms = f3lift::f3_support_lift_attempts(&input, 1).rational.unwrap();
+        for (num, _) in &mut terms[0][0] { *num *= 2; }
+        for (_, den) in &mut terms[0][2] { *den *= 2; }
+        verify_rational(&input, &terms).unwrap();
+        assert!(ternary_from_rational(&input, &terms).unwrap().is_none());
+        let text = rational_text(&input, &terms, "lifted");
+        assert_eq!(f3lift::verify_rational_text(&text).unwrap(), (input.fmt, input.rank()));
+        let root = std::env::temp_dir().join(crate::telemetry::id());
+        assert!(catalog::enqueue_rational(&root, &input, &terms, json!({})).unwrap());
+        assert!(root.join("work/catalog-publication/pending-rational").is_dir());
+        assert!(!root.join("work/catalog-publication/pending").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }

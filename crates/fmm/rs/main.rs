@@ -1,6 +1,6 @@
 //! `fmm` command line.
 //!
-//!   fmm verify FILE...                      check F2 schemes (artifact text format)
+//!   fmm verify FILE...                      check finite-field, ZT and rational schemes
 //!   fmm naive MxNxP [OUT]                   write the standard algorithm
 //!   fmm walk  --start FILE|MxNxP [options]  multi-threaded CPU flip-graph search
 //!   fmm bench --format MxNxP [options]      flips/s of the CPU walker on the naive scheme
@@ -851,6 +851,13 @@ fn main() {
             let mut bad = 0;
             for f in &args[2..] {
                 let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
+                if fmm::f3lift::has_rational_header(&text) {
+                    match fmm::f3lift::verify_rational_text(&text) {
+                        Ok((fmt, rank)) => println!("OK   {f}: rank {rank} {fmt} over Q"),
+                        Err(e) => { println!("FAIL {f}: {e}"); bad += 1; }
+                    }
+                    continue;
+                }
                 match Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)) {
                     Ok(s) => println!(
                         "OK   {f}: rank {} {} over {}",

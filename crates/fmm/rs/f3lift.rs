@@ -99,6 +99,7 @@ fn rat_add(a: (i128, i128), b: (i128, i128)) -> Option<(i128, i128)> {
     }
     let g = gcd_i128(a.1, b.1);
     let num = a.0.checked_mul(b.1 / g)?.checked_add(b.0.checked_mul(a.1 / g)?)?;
+    if num == i128::MIN { return None; }
     let den = (a.1 / g).checked_mul(b.1)?;
     if num == 0 {
         return Some((0, 1));
@@ -192,6 +193,14 @@ fn build_targets(s: &Scheme) -> Vec<i128> {
 /// Term-first exact check that `q` satisfies the Brent equations for `s.fmt` over Q.
 pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
     let [da, db, dc] = s.fmt.dims();
+    if q.is_empty() || q.iter().any(|term| {
+        term.iter().zip([da, db, dc]).any(|(factor, dim)| {
+            factor.len() != dim || factor.iter().any(|&(_, d)| d <= 0)
+                || factor.iter().all(|&(n, _)| n == 0)
+        })
+    }) {
+        return false;
+    }
     let targets = build_targets(s);
     let m = da * db * dc;
     let mut sums = vec![(0i128, 1i128); m];
@@ -223,6 +232,7 @@ pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
                 let row = (ia * db + ib) * dc;
                 for &(ic, nc, dc_) in &ec {
                     let Some(pn) = nab.checked_mul(nc) else { return false; };
+                    if pn == i128::MIN { return false; }
                     let Some(pd) = dab.checked_mul(dc_) else { return false; };
                     let g2 = gcd_i128(pn, pd);
                     let Some(next) = rat_add(sums[row + ic], (pn / g2, pd / g2)) else {
@@ -1153,6 +1163,66 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     }
     out.recon_fails = best_recon_fails;
     out
+}
+
+/// Recognize rational scheme headers, including the provenance suffix used by RaD.
+pub fn has_rational_header(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim().trim_start_matches('#').trim().strip_prefix("field=")
+            .is_some_and(|field| field == "Q" || field.starts_with("Q ("))
+    })
+}
+
+/// Parse a standalone rational witness and check its exact tensor identity.
+pub fn verify_rational_text(text: &str) -> Result<(crate::scheme::Format, usize), String> {
+    use crate::scheme::Format;
+    let mut format = None;
+    let mut rank = None;
+    let mut field = false;
+    let mut terms = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        let header = line.trim_start_matches('#').trim();
+        if let Some(value) = header.strip_prefix("shape=") {
+            if format.replace(Format::parse(value)?).is_some() {
+                return Err("duplicate shape".into());
+            }
+        } else if let Some(value) = header.strip_prefix("field=") {
+            if field || !(value == "Q" || (value.starts_with("Q (") && value.ends_with(')'))) {
+                return Err("invalid rational field header".into());
+            }
+            field = true;
+        } else if let Some(value) = header.strip_prefix("rank=") {
+            let value = value.parse::<usize>().map_err(|_| "invalid rank")?;
+            if rank.replace(value).is_some() { return Err("duplicate rank".into()); }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let (index, body) = line.split_once(':').ok_or("missing term index")?;
+            if index.trim().parse::<usize>().ok() != Some(terms.len()) {
+                return Err("nonconsecutive term index".into());
+            }
+            let factors = body.split('|').map(|factor| {
+                factor.split(',').map(|token| {
+                    let (n, d) = token.trim().split_once('/').unwrap_or((token.trim(), "1"));
+                    let n = n.parse::<i64>().map_err(|_| "invalid numerator")?;
+                    let d = d.parse::<i64>().map_err(|_| "invalid denominator")?;
+                    if d <= 0 { return Err("nonpositive denominator"); }
+                    let gcd = gcd_i128(n as i128, d as i128) as i64;
+                    Ok((n / gcd, d / gcd))
+                }).collect::<Result<Vec<_>, _>>()
+            }).collect::<Result<Vec<_>, _>>()?;
+            let term: [Vec<(i64, i64)>; 3] = factors.try_into().map_err(|_| "expected three factors")?;
+            terms.push(term);
+        }
+    }
+    let fmt = format.ok_or("missing shape")?;
+    if !field || rank.is_some_and(|r| r != terms.len()) {
+        return Err("rational witness field or rank mismatch".into());
+    }
+    let target = Scheme::naive_in(fmt, Ring::ZT);
+    if !verify_rational(&target, &terms) {
+        return Err("exact rational tensor verification failed".into());
+    }
+    Ok((fmt, terms.len()))
 }
 
 pub fn format_rational_scheme(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]], name: &str) -> String {
