@@ -1,4 +1,5 @@
 mod core;
+mod harvester;
 mod lifting;
 mod policy;
 mod telemetry;
@@ -51,6 +52,22 @@ struct Budget{
     #[arg(long)]
     #[serde(default)]
     f3_quad:bool,
+    /// Enable live background Harvester collecting intermediate finite-field schemes up to this rank.
+    #[arg(long)]
+    #[serde(default)]
+    harvest_rank:Option<usize>,
+    /// Minimum rank collected by the live Harvester.
+    #[arg(long,default_value_t=1)]
+    #[serde(default="default_harvest_min")]
+    harvest_min:usize,
+    /// Launch interval between Harvester polls from GPU walks.
+    #[arg(long,default_value_t=4)]
+    #[serde(default="default_harvest_every")]
+    harvest_every:u64,
+    /// Background CPU lifting worker threads when Harvester is enabled.
+    #[arg(long,default_value_t=4)]
+    #[serde(default="default_lift_threads")]
+    lift_threads:usize,
     /// Wall seconds per trial (not total campaign time).
     #[arg(long,default_value_t=45.0)]
     seconds:f64,
@@ -133,6 +150,9 @@ struct Budget{
     no_publish_catalog:bool,
 }
 fn default_publish_catalog()->bool{true}
+fn default_harvest_min()->usize{1}
+fn default_harvest_every()->u64{4}
+fn default_lift_threads()->usize{4}
 fn default_resident_limit()->u64{8192}
 fn default_max_arms()->usize{32}
 fn default_min_dwell_quanta()->usize{1}
@@ -162,6 +182,12 @@ impl Budget{
         if !(128..=65536).contains(&self.resident_limit_mib){bail!("resident-limit-mib must be in [128,65536]");}
         if !self.static_arm().valid(self.ring.engine()){bail!("invalid static {} arm: {}",self.ring.name(),self.static_arm().label());}
         if self.ring!=core::SearchRing::Zt && (self.joint_mode!=paired::Mode::Off || self.time_policy.budget_data.is_some()) {bail!("paired and trained budget datasets currently require ZT");}
+        if !(1..=64).contains(&self.lift_threads){bail!("lift-threads must be in [1,64]");}
+        if self.harvest_every==0||self.harvest_min==0{bail!("harvest-every and harvest-min must be >= 1");}
+        if let Some(hr)=self.harvest_rank{
+            if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}
+            if hr<self.harvest_min{bail!("--harvest-rank must be >= --harvest-min");}
+        }
         Ok(())
     }
 }

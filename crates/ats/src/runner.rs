@@ -301,6 +301,23 @@ impl Dashboard{
             kpi["harvest_queued"]=json!(harvest_queued);
         }
     }
+    fn sync_harvester(&mut self,method:&str,snap:&crate::harvester::HarvestSnapshot){
+        let lt=self.lift_by_method.entry(method.into()).or_default();
+        let changed=lt.tested!=snap.tested||lt.mod4_pass!=snap.mod4_pass||lt.lifted!=snap.lifted||lt.funnel.last().and_then(|r|r["harvest_queued"].as_u64())!=Some(snap.queued);
+        lt.tested=snap.tested;
+        lt.mod4_pass=snap.mod4_pass;
+        lt.lifted=snap.lifted;
+        lt.best_lifted_rank=snap.best_lifted_rank;
+        lt.best_maxden=snap.best_maxden;
+        lt.buckets=snap.buckets.clone();
+        if changed{
+            lt.funnel.push(json!({"time":telemetry::now(),"tested":snap.tested,"mod4_pass":snap.mod4_pass,"lifted":snap.lifted,"harvest_queued":snap.queued}));
+            if lt.funnel.len()>1000{
+                let n=lt.funnel.len();
+                lt.funnel=lt.funnel.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();
+            }
+        }
+    }
 }
 fn target_rows(prior:&[Outcome],current:Option<(&str,Option<f64>)>)->Value{
     let mut rows:Vec<Value>=prior.iter().map(|r|json!({"policy":r.method.name(),"hit_s":r.time_to_target_s,"censored_s":if r.time_to_target_s.is_none(){Some(r.wall_s)}else{None}})).collect();
@@ -309,7 +326,7 @@ fn target_rows(prior:&[Outcome],current:Option<(&str,Option<f64>)>)->Value{
 }
 fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,
     policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,dynamics:&mut Vec<Value>,arm_kernel:&[f64],
-    rank_events:&[Value],dashboard:&mut Dashboard,previous_sample:&mut (u64,f64),state:&StateMetrics){
+    rank_events:&[Value],dashboard:&mut Dashboard,previous_sample:&mut (u64,f64),state:&StateMetrics,harvest_queued:u64){
     let Some(publi)=publisher else{return};
     let mut d=Map::new();
     let interval_kernel=kernel-previous_sample.1;
@@ -321,7 +338,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     d.insert(k,json!(progress));
     let (method_lifted,_method_maxden)=dashboard.method_lift(m.name());
     let lifted_rank=if c.ring==core::SearchRing::Zt{Some(best)}else{method_lifted};
-    dynamics.push(dynamics_row(elapsed,best,lifted_rank,counts,0));
+    dynamics.push(dynamics_row(elapsed,best,lifted_rank,counts,harvest_queued));
     if dynamics.len()>1000{let n=dynamics.len();*dynamics=dynamics.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
     dashboard.dynamics.insert(m.name().into(),dynamics.clone());
     let agg_lift=dashboard.aggregate_lift();
@@ -338,7 +355,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
         "tested":agg_lift.tested,
         "mod4_pass":agg_lift.mod4_pass,
         "lifted":agg_lift.lifted,
-        "harvest_queued":0,
+        "harvest_queued":harvest_queued,
         "a2_run_id":a2_run_id()
     }));
     let mut events=rank_events.to_vec();
@@ -413,11 +430,30 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut epoch=0usize;let mut single:Option<Pop>=None;
     let mut pops:Vec<Option<Pop>>=(0..policy.arms.len()).map(|_|None).collect();
     let mut last_ranks=vec![];let mut selected=0usize;
+    let mut harvester=if let (Some(_hr),true)=(b.harvest_rank,c.ring!=core::SearchRing::Zt){
+        let prov=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
+            "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,
+            "start_rank":initial.rank(),"start_hash":start_hash,
+            "walker_state":effective_state(m,b),"budget":catalog::public_budget(json!(b))});
+        Some(crate::harvester::Harvester::start(crate::harvester::Config{
+            root:root.to_path_buf(),
+            out_dir:dir.join("harvest"),
+            threads:b.lift_threads,
+            f3_quad:b.f3_quad,
+            publish_catalog:b.publish_catalog,
+            catalog_bound,
+            provenance:prov,
+            per_rank:crate::harvester::DEFAULT_PER_RANK,
+            mod4_watermark:crate::harvester::DEFAULT_MOD4_WATERMARK,
+            ternary_budget:crate::harvester::DEFAULT_TERNARY_BUDGET,
+            hensel_attempts:crate::harvester::DEFAULT_HENSEL_ATTEMPTS,
+        })?)
+    }else{None};
     let mut progress=Vec::new();let mut dynamics=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
     let mut rank_events=vec![rank_row(0.0,0.0,initial.rank())];let mut previous_sample=(0u64,0.0f64);
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
     dashboard.budget_states.insert(m.name().into(),time_control.row(m,t0.elapsed().as_secs_f64(),0.0,initial.rank(),&gains));
-    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,0);
     loop{
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
@@ -506,7 +542,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             counters.add_delta(r.counters,pop.last);epoch_count.add_delta(r.counters,pop.last);pop.last=r.counters;
             if ks>0.25{steps=((steps as f64*0.15/ks) as u64).max(1);}
             else if ks<0.05{steps=steps.saturating_mul(2).min(b.launch_steps);}
+            let mut improved_pop=false;
             if r.best_rank<pop.best.rank(){
+                improved_pop=true;
                 let v0=Instant::now();let s=pop.g.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
                 if s.rank()!=r.best_rank{bail!("GPU reported rank inconsistent with returned scheme");}
                 s.verify().map_err(anyhow::Error::msg).context("GPU candidate verification")?;verify+=v0.elapsed().as_secs_f64();
@@ -531,6 +569,18 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                         if let Err(e)=catalog::enqueue(root,&best,provenance){eprintln!("[catalog] could not queue rank {}; local witness retained: {e:#}",best.rank());}
                     }
                     println!("[{} / {}] verified rank {} at {:.3}s",c.id,m.name(),best.rank(),last_improvement);
+                }
+            }
+            if let (Some(hv),Some(hr))=(harvester.as_ref(),b.harvest_rank){
+                if launches%b.harvest_every==0 || improved_pop{
+                    if let Ok(batch)=pop.g.all_schemes_ranked(true,b.harvest_min,hr){
+                        if !batch.is_empty(){hv.submit_batch(&batch,t0.elapsed().as_secs_f64());}
+                    }
+                    if improved_pop{
+                        if let Ok(cur)=pop.g.all_schemes_ranked(false,b.harvest_min,hr){
+                            if !cur.is_empty(){hv.submit_batch(&cur,t0.elapsed().as_secs_f64());}
+                        }
+                    }
                 }
             }
         }
@@ -566,8 +616,13 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let t=t0.elapsed().as_secs_f64();
         if t-last_publish>=30.0||epoch==0{
             last_ranks=if keep||m==Method::Population{pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()}else{pop.g.best_ranks().map_err(anyhow::Error::msg)?};
+            let hq=if let Some(hv)=harvester.as_ref(){
+                let snap=hv.snapshot();
+                dashboard.sync_harvester(m.name(),&snap);
+                snap.queued
+            }else{0};
             dashboard.budget_states.insert(m.name().into(),time_control.row(m,t,last_improvement,initial.rank(),&gains));
-            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,hq);
             last_publish=t;
         }
         epoch+=1;
@@ -582,7 +637,18 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     if launches==0{bail!("trial exhausted budget before any GPU launch");}
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
+    let harvest_summary=if let (Some(mut hv),Some(hr))=(harvester.take(),b.harvest_rank){
+        hv.submit_batch(&[best.clone()],wall);
+        let snap=hv.finish(hr,128);
+        dashboard.sync_harvester(m.name(),&snap);
+        println!("[harvester / {}] submitted={} tested={} mod4={} lifted_zt={} lifted={} queued={} lift_cpu_s={:.3}",
+            m.name(),snap.submitted,snap.tested,snap.mod4_pass,snap.lifted_zt,snap.lifted,snap.queued,snap.lift_cpu_s);
+        Some(snap)
+    }else{None};
     let mut final_diagnostics=policy.diagnostics();
+    if let Some(snap)=&harvest_summary{
+        final_diagnostics["harvester"]=json!(snap);
+    }
     let budget_row=time_control.row(m,wall,last_improvement,initial.rank(),&gains);
     final_diagnostics["time_budget"]=budget_row.clone();
     final_diagnostics["budget_validation"]=time_control.validation.clone();
@@ -614,7 +680,8 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms+time_control.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
-    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+    let final_hq=harvest_summary.as_ref().map_or(0,|s|s.queued);
+    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,final_hq);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;budget_log.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
     if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
@@ -758,7 +825,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         return Err(e);
                     }
                 }};
-                if manifest.budget.auto_lift && c.ring!=core::SearchRing::Zt {
+                if manifest.budget.auto_lift && c.ring!=core::SearchRing::Zt && r.diagnostics.get("harvester").is_none() {
                     let attempt_dir=dir.join(&r.attempt);
                     let lift_path=attempt_dir.join("lift.json");
                     let report=if !lift_path.is_file(){
