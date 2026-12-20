@@ -76,7 +76,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         {"id":"resets","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Walk resets"},
         {"id":"reductions","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Rank reductions"},
         {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Lift tested"},
-        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9 pass"},
+        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9/25 pass"},
         {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"},
         {"id":"harvest_queued","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Harvester queue"},
         {"id":"a2_run_id","type":"string","label":"A2 run"}
@@ -84,15 +84,15 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     datasets.push(json!({"id":"lift-funnel-v1","mode":"snapshot","dimensions":[
         {"id":"time","type":"time","domain":"temporal"},
         {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Lift tested"},
-        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9 pass"},
+        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9/25 pass"},
         {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"},
         {"id":"harvest_queued","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Harvester queue"}
     ]}));
     datasets.push(json!({"id":"rank-buckets-v1","mode":"snapshot","dimensions":[
         {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1,"label":"Rank"},
         {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Tested"},
-        {"id":"general_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"General mod-4/9"},
-        {"id":"ternary_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Ternary mod-4/exact"},
+        {"id":"general_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"General mod-4/9/25"},
+        {"id":"ternary_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Ternary mod-4 / exact"},
         {"id":"lifted_zt","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Ternary ZT lifts"},
         {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"}
     ]}));
@@ -150,7 +150,7 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
             ],
             "series":[
                 {"name":"Tested","type":"line","showSymbol":false,"yAxisIndex":0,"encode":{"x":"time","y":"tested"}},
-                {"name":"Mod-4/9 pass","type":"line","showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"mod4_pass"}},
+                {"name":"Mod-4/9/25 pass","type":"line","showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"mod4_pass"}},
                 {"name":"Verified lifts (ZT/Q)","type":"line","showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"lifted"}}
             ]
         }}),
@@ -162,8 +162,8 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
             ],
             "series":[
                 {"name":"Tested","type":"bar","yAxisIndex":0,"encode":{"x":"rank","y":"tested"}},
-                {"name":"General mod-4/9","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"general_mod4"}},
-                {"name":"Ternary mod-4/exact","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"ternary_mod4"}},
+                {"name":"General mod-4/9/25","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"general_mod4"}},
+                {"name":"Ternary mod-4 / exact","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"ternary_mod4"}},
                 {"name":"Ternary ZT lifts","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"lifted_zt"}},
                 {"name":"Verified lifts (ZT/Q)","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"lifted"}}
             ]

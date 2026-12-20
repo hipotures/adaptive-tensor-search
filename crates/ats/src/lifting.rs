@@ -93,9 +93,24 @@ fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
     input.verify().map_err(anyhow::Error::msg)?;
     let (rational, diagnostics) = match input.ring {
         Ring::F2 => {
+            let gen4 = lift::general_mod4(input);
+            if !gen4 {
+                let diagnostics = json!({
+                    "general_mod4": false,
+                    "ternary_mod4": false,
+                    "ternary_exhaustive": false,
+                    "ternary_best_violations": null,
+                    "hensel": {"status": "mod4_inconsistent"}
+                });
+                return Ok((None, diagnostics));
+            }
             let ternary = lift::ternary_lift(input, 1 << 22, input.fingerprint());
-            let mut diagnostics = json!({"ternary_mod4":ternary.mod4_consistent,
-                "ternary_exhaustive":ternary.exhaustive,"ternary_best_violations":ternary.best_violations});
+            let mut diagnostics = json!({
+                "general_mod4": true,
+                "ternary_mod4": ternary.mod4_consistent,
+                "ternary_exhaustive": ternary.exhaustive,
+                "ternary_best_violations": ternary.best_violations
+            });
             if let Some(s) = ternary.lifted {
                 s.verify().map_err(anyhow::Error::msg)?;
                 if s.ring != Ring::ZT || s.fmt != input.fmt || s.rank() != input.rank() {
@@ -143,7 +158,8 @@ fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
         }
         Ring::F3 | Ring::F5 => {
             let r = f3lift::f3_support_lift_attempts(input, 1, f3_quad);
-            let d = json!({"support_mod_p2":r.supp_mod9,"full_mod_p2":r.full_mod9,"lifted_steps":r.lifted_steps,
+            let d = json!({"support_mod_p2":r.supp_mod9,"full_mod_p2":r.full_mod9,"exact_zt":r.exact_zt,
+                "lifted_steps":r.lifted_steps,
                 "step2_obstructions":if r.step2_obs==usize::MAX{None}else{Some(r.step2_obs)},
                 "reconstruction_failures":r.recon_fails,"verification_failed":r.verify_failed,
                 "max_den":r.max_den,"quad_search":f3_quad});

@@ -140,7 +140,7 @@ fn dynamics_row(elapsed:f64,mod_rank:usize,lifted_rank:Option<usize>,counts:&Cou
         "resets":counts.resets,"reductions":counts.reductions,"harvest_queued":harvest_queued})
 }
 fn a2_run_id()->String{std::env::var("A2_RUN_ID").ok().filter(|s|!s.trim().is_empty()).unwrap_or_else(||"-".into())}
-#[derive(Default,Serialize,Deserialize)]
+#[derive(Clone,Default,Serialize,Deserialize)]
 struct LiftTotals{
     tested:u64,
     mod4_pass:u64,
@@ -151,29 +151,47 @@ struct LiftTotals{
     funnel:Vec<Value>,
 }
 impl LiftTotals{
+    fn update_best(&mut self,rank:usize,maxden:Option<u64>){
+        if self.best_lifted_rank.is_none_or(|best|rank<best){
+            self.best_lifted_rank=Some(rank);
+            self.best_maxden=maxden;
+        }else if self.best_lifted_rank==Some(rank){
+            match (self.best_maxden,maxden){
+                (Some(cur),Some(new)) if new<cur=>{self.best_maxden=Some(new);}
+                (None,Some(new))=>{self.best_maxden=Some(new);}
+                _=>{}
+            }
+        }
+    }
     fn record(&mut self,rank:usize,report:&Value){
+        self.record_at(rank,report,telemetry::now(),0);
+    }
+    fn record_at(&mut self,rank:usize,report:&Value,time:String,harvest_queued:u64){
         self.tested+=1;
         let d=&report["diagnostics"];
-        let gen4=d["ternary_mod4"].as_bool().unwrap_or(false)
-            ||d["support_mod_p2"].as_bool().unwrap_or(false)
-            ||d["full_mod_p2"].as_bool().unwrap_or(false);
-        let tern4=d["ternary_mod4"].as_bool().unwrap_or(false);
+        let input_ring=report["input_ring"].as_str().unwrap_or("");
+        // Keep F2 general mod-4 strictly distinct from ternary mod-4.
+        // For F3/F5, treat support_mod_p2 || full_mod_p2 as the general mod-9/25 pass.
+        let gen4=if input_ring=="F2"{
+            d["general_mod4"].as_bool().unwrap_or(false)
+        }else{
+            d["general_mod4"].as_bool().unwrap_or_else(||
+                d["support_mod_p2"].as_bool().unwrap_or(false)
+                ||d["full_mod_p2"].as_bool().unwrap_or(false))
+        };
+        let tern4=if input_ring=="F2"{
+            d["ternary_mod4"].as_bool().unwrap_or(false)
+        }else{
+            d["exact_zt"].as_bool().unwrap_or(false)
+                ||d["ternary_mod4"].as_bool().unwrap_or(false)
+        };
         let verified=report["status"]=="verified";
         let is_zt=verified&&report["witness_ring"]=="ZT";
         if gen4{self.mod4_pass+=1;}
         if verified{
             self.lifted+=1;
             let maxden=if is_zt{Some(1)}else{d["max_den"].as_u64().or_else(||d["hensel"]["denominator"].as_u64())};
-            if self.best_lifted_rank.is_none_or(|best|rank<best){
-                self.best_lifted_rank=Some(rank);
-                self.best_maxden=maxden;
-            }else if self.best_lifted_rank==Some(rank){
-                match (self.best_maxden,maxden){
-                    (Some(cur),Some(new)) if new<cur=>{self.best_maxden=Some(new);}
-                    (None,Some(new))=>{self.best_maxden=Some(new);}
-                    _=>{}
-                }
-            }
+            self.update_best(rank,maxden);
         }
         let b=self.buckets.entry(rank).or_insert([0;5]);
         b[0]+=1;
@@ -181,7 +199,7 @@ impl LiftTotals{
         if tern4{b[2]+=1;}
         if is_zt{b[3]+=1;}
         if verified{b[4]+=1;}
-        self.funnel.push(json!({"time":telemetry::now(),"tested":self.tested,"mod4_pass":self.mod4_pass,"lifted":self.lifted,"harvest_queued":0}));
+        self.funnel.push(json!({"time":time,"tested":self.tested,"mod4_pass":self.mod4_pass,"lifted":self.lifted,"harvest_queued":harvest_queued}));
     }
     fn bucket_rows(&self)->Vec<Value>{
         self.buckets.iter().map(|(&r,e)|json!({"rank":r,"tested":e[0],"general_mod4":e[1],"ternary_mod4":e[2],"lifted_zt":e[3],"lifted":e[4]})).collect()
@@ -197,9 +215,47 @@ struct Dashboard{
     #[serde(default)] budget_states:BTreeMap<String,Value>,
     #[serde(default)] plan_progress:Option<Value>,
     #[serde(default)] run_kpis:Option<Value>,
-    #[serde(default)] lift_totals:LiftTotals,
+    #[serde(default)] lift_by_method:BTreeMap<String,LiftTotals>,
+    #[serde(default)] dynamics:BTreeMap<String,Vec<Value>>,
 }
 impl Dashboard{
+    fn aggregate_lift(&self)->LiftTotals{
+        let mut agg=LiftTotals::default();
+        let mut events:Vec<(String,u64,u64,u64,u64)>=Vec::new();
+        for lt in self.lift_by_method.values(){
+            agg.tested+=lt.tested;
+            agg.mod4_pass+=lt.mod4_pass;
+            agg.lifted+=lt.lifted;
+            if let Some(best)=lt.best_lifted_rank{agg.update_best(best,lt.best_maxden);}
+            for (&r,e) in &lt.buckets{
+                let dst=agg.buckets.entry(r).or_insert([0;5]);
+                for i in 0..5{dst[i]+=e[i];}
+            }
+            let mut prev=(0u64,0u64,0u64);
+            for row in &lt.funnel{
+                let t=row["tested"].as_u64().unwrap_or(prev.0);
+                let m=row["mod4_pass"].as_u64().unwrap_or(prev.1);
+                let l=row["lifted"].as_u64().unwrap_or(prev.2);
+                let q=row["harvest_queued"].as_u64().unwrap_or(0);
+                let time=row["time"].as_str().unwrap_or("").to_owned();
+                events.push((time,t.saturating_sub(prev.0),m.saturating_sub(prev.1),l.saturating_sub(prev.2),q));
+                prev=(t,m,l);
+            }
+        }
+        events.sort_by(|a,b|a.0.cmp(&b.0));
+        let (mut ct,mut cm,mut cl)=(0u64,0u64,0u64);
+        for (time,dt,dm,dl,q) in events{
+            ct+=dt;cm+=dm;cl+=dl;
+            agg.funnel.push(json!({"time":time,"tested":ct,"mod4_pass":cm,"lifted":cl,"harvest_queued":q}));
+        }
+        agg
+    }
+    fn method_lift(&self,method:&str)->(Option<usize>,Option<u64>){
+        match self.lift_by_method.get(method){
+            Some(lt)=>(lt.best_lifted_rank,lt.best_maxden),
+            None=>(None,None),
+        }
+    }
     fn datasets(&self,d:&mut Map<String,Value>){
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
@@ -207,10 +263,42 @@ impl Dashboard{
         d.insert("budget-state".into(),json!(self.budget_states.values().collect::<Vec<_>>()));
         if let Some(row)=&self.plan_progress{d.insert("plan-progress".into(),json!([row]));}
         if let Some(kpi)=&self.run_kpis{d.insert("run-kpis".into(),json!([kpi]));}
-        d.insert("lift-funnel-v1".into(),json!(self.lift_totals.funnel));
-        d.insert("rank-buckets-v1".into(),json!(self.lift_totals.bucket_rows()));
+        for (m,rows) in &self.dynamics{
+            d.insert(format!("dynamics-v1-{m}"),json!(rows));
+        }
+        let agg=self.aggregate_lift();
+        d.insert("lift-funnel-v1".into(),json!(agg.funnel));
+        d.insert("rank-buckets-v1".into(),json!(agg.bucket_rows()));
         for group in ["context","action"] {
             d.insert(format!("importance-{group}"),json!(self.importance.values().flatten().filter(|v|v["group"]==group).collect::<Vec<_>>()));
+        }
+    }
+    fn restore_method(&mut self,saved:&Dashboard,method:&str){
+        if let Some(v)=saved.arms.get(method){self.arms.insert(method.into(),v.clone());}
+        if let Some(v)=saved.ranks.get(method){self.ranks.insert(method.into(),v.clone());}
+        if let Some(v)=saved.models.get(method){self.models.insert(method.into(),v.clone());}
+        if let Some(v)=saved.importance.get(method){self.importance.insert(method.into(),v.clone());}
+        if let Some(v)=saved.budget_states.get(method){self.budget_states.insert(method.into(),v.clone());}
+        if let Some(v)=saved.lift_by_method.get(method){self.lift_by_method.insert(method.into(),v.clone());}
+        if let Some(v)=saved.dynamics.get(method){self.dynamics.insert(method.into(),v.clone());}
+        if let Some(kpi)=&saved.run_kpis{self.run_kpis=Some(kpi.clone());}
+    }
+    fn apply_post_lift(&mut self,method:&str,rank:usize,report:&Value,wall_s:f64,resets:u64,reductions:u64,harvest_queued:u64){
+        self.lift_by_method.entry(method.into()).or_default().record(rank,report);
+        let (method_lifted_rank,_)=self.method_lift(method);
+        if method_lifted_rank.is_some(){
+            let dyn_rows=self.dynamics.entry(method.into()).or_default();
+            dyn_rows.push(json!({"time":telemetry::now(),"elapsed_s":wall_s,"mod_rank":rank,
+                "lifted_rank":method_lifted_rank,"resets":resets,"reductions":reductions,"harvest_queued":harvest_queued}));
+        }
+        let agg=self.aggregate_lift();
+        if let Some(kpi)=self.run_kpis.as_mut(){
+            kpi["best_lifted_rank"]=json!(agg.best_lifted_rank);
+            kpi["best_maxden"]=json!(agg.best_maxden);
+            kpi["tested"]=json!(agg.tested);
+            kpi["mod4_pass"]=json!(agg.mod4_pass);
+            kpi["lifted"]=json!(agg.lifted);
+            kpi["harvest_queued"]=json!(harvest_queued);
         }
     }
 }
@@ -231,22 +319,25 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     progress.push(v);
     if progress.len()>1000{let n=progress.len();*progress=progress.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
     d.insert(k,json!(progress));
-    let lifted_rank=if c.ring==core::SearchRing::Zt{Some(best)}else{dashboard.lift_totals.best_lifted_rank};
-    let maxden=if c.ring==core::SearchRing::Zt{Some(1)}else{dashboard.lift_totals.best_maxden};
+    let (method_lifted,_method_maxden)=dashboard.method_lift(m.name());
+    let lifted_rank=if c.ring==core::SearchRing::Zt{Some(best)}else{method_lifted};
     dynamics.push(dynamics_row(elapsed,best,lifted_rank,counts,0));
     if dynamics.len()>1000{let n=dynamics.len();*dynamics=dynamics.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
-    d.insert(format!("dynamics-v1-{}",m.name()),json!(dynamics));
+    dashboard.dynamics.insert(m.name().into(),dynamics.clone());
+    let agg_lift=dashboard.aggregate_lift();
+    let kpi_lifted=if c.ring==core::SearchRing::Zt{Some(best)}else{agg_lift.best_lifted_rank};
+    let kpi_maxden=if c.ring==core::SearchRing::Zt{Some(1)}else{agg_lift.best_maxden};
     dashboard.run_kpis=Some(json!({
         "best_rank":best,
-        "best_lifted_rank":lifted_rank,
-        "best_maxden":maxden,
+        "best_lifted_rank":kpi_lifted,
+        "best_maxden":kpi_maxden,
         "flips_per_s":if kernel>0.0{Some(counts.flips as f64/kernel)}else{None},
         "flips_exact":counts.flips.to_string(),
         "resets":counts.resets,
         "reductions":counts.reductions,
-        "tested":dashboard.lift_totals.tested,
-        "mod4_pass":dashboard.lift_totals.mod4_pass,
-        "lifted":dashboard.lift_totals.lifted,
+        "tested":agg_lift.tested,
+        "mod4_pass":agg_lift.mod4_pass,
+        "lifted":agg_lift.lifted,
         "harvest_queued":0,
         "a2_run_id":a2_run_id()
     }));
@@ -653,7 +744,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let best=Scheme::parse(&fs::read_to_string(dir.join(&r.attempt).join("best.scheme.txt"))?).map_err(anyhow::Error::msg)?;
                     best.verify().map_err(anyhow::Error::msg)?;
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=seed.ring||r.case.ring!=c.ring||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
-                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;let k=method.name();if let Some(v)=saved.arms.get(k){dashboard.arms.insert(k.into(),v.clone());}if let Some(v)=saved.ranks.get(k){dashboard.ranks.insert(k.into(),v.clone());}if let Some(v)=saved.models.get(k){dashboard.models.insert(k.into(),v.clone());}if let Some(v)=saved.importance.get(k){dashboard.importance.insert(k.into(),v.clone());}if let Some(v)=saved.budget_states.get(k){dashboard.budget_states.insert(k.into(),v.clone());}}
+                    if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;dashboard.restore_method(&saved,method.name());}
                     r
                 }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_ring_rank"].as_u64());
                     match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound){
@@ -681,13 +772,9 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         serde_json::from_slice(&fs::read(&lift_path)?).ok()
                     };
                     if let Some(rep)=report{
-                        dashboard.lift_totals.record(r.best_rank,&rep);
-                        if let Some(kpi)=dashboard.run_kpis.as_mut(){
-                            kpi["best_lifted_rank"]=json!(dashboard.lift_totals.best_lifted_rank);
-                            kpi["best_maxden"]=json!(dashboard.lift_totals.best_maxden);
-                            kpi["tested"]=json!(dashboard.lift_totals.tested);
-                            kpi["mod4_pass"]=json!(dashboard.lift_totals.mod4_pass);
-                            kpi["lifted"]=json!(dashboard.lift_totals.lifted);
+                        if !dashboard.lift_by_method.contains_key(method.name()){
+                            dashboard.apply_post_lift(method.name(),r.best_rank,&rep,r.wall_s,r.resets,r.reductions,0);
+                            if publisher.is_some(){pretty(&dir.join("dashboard.json"),&dashboard)?;}
                         }
                     }
                 }
@@ -790,4 +877,72 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
     })();
     if let Some(p)=&publisher{progress.push(json!({"wall_s":start.elapsed().as_secs_f64(),"kernel_s":ds.kernel_s,"groups":ds.groups.len(),"rollouts":rollouts,"positive_horizons":positive}));let mut map=Map::new();map.insert("paired-progress".into(),json!(progress));p.emit(map,if result.is_ok(){"completed"}else{"failed"});}
     result
+}
+
+#[cfg(test)]
+mod telemetry_tests{
+    use super::*;
+    #[test]fn lift_stats_isolated_per_method_and_final_point_appended(){
+        let mut dash=Dashboard::default();
+        dash.run_kpis=Some(json!({"best_rank":47,"best_lifted_rank":null,"best_maxden":null,"flips_per_s":10.0,"flips_exact":"100","resets":2,"reductions":3,"tested":0,"mod4_pass":0,"lifted":0,"harvest_queued":0,"a2_run_id":"-"}));
+        let static_rep=json!({"input_ring":"F3","status":"verified","witness_ring":"Q","diagnostics":{"support_mod_p2":true,"full_mod_p2":false,"exact_zt":false,"max_den":4}});
+        let ctx_rep=json!({"input_ring":"F3","status":"no_lift","diagnostics":{"support_mod_p2":false,"full_mod_p2":false,"exact_zt":false}});
+        let neural_rep=json!({"input_ring":"F3","status":"verified","witness_ring":"ZT","diagnostics":{"support_mod_p2":true,"full_mod_p2":false,"exact_zt":true,"max_den":1}});
+        dash.apply_post_lift("static",47,&static_rep,5.0,2,3,0);
+        assert_eq!(dash.method_lift("static"),(Some(47),Some(4)));
+        assert_eq!(dash.method_lift("contextual"),(None,None));
+        dash.apply_post_lift("contextual",48,&ctx_rep,6.0,4,1,0);
+        assert_eq!(dash.method_lift("contextual"),(None,None));
+        assert!(dash.dynamics.get("contextual").is_none());
+        dash.apply_post_lift("neural",49,&neural_rep,7.0,1,5,0);
+        assert_eq!(dash.method_lift("neural"),(Some(49),Some(1)));
+        // Final lifted points exist only for methods that actually lifted, with their own ranks.
+        assert_eq!(dash.dynamics["static"].last().unwrap()["lifted_rank"],47);
+        assert_eq!(dash.dynamics["neural"].last().unwrap()["lifted_rank"],49);
+        let mut ds=Map::new();
+        dash.datasets(&mut ds);
+        assert_eq!(ds["dynamics-v1-static"][0]["lifted_rank"],47);
+        assert_eq!(ds["dynamics-v1-neural"][0]["lifted_rank"],49);
+        assert!(!ds.contains_key("dynamics-v1-contextual"));
+        let agg=dash.aggregate_lift();
+        assert_eq!((agg.tested,agg.mod4_pass,agg.lifted,agg.best_lifted_rank,agg.best_maxden),(3,2,2,Some(47),Some(4)));
+    }
+    #[test]fn f2_general_mod4_distinct_from_ternary_and_f5_mod25_tracked(){
+        let mut lt=LiftTotals::default();
+        // F2 where general mod-4 passes but ternary mod-4 fails.
+        let f2_gen_only=json!({"input_ring":"F2","status":"no_lift","diagnostics":{"general_mod4":true,"ternary_mod4":false}});
+        lt.record_at(51,&f2_gen_only,"2026-12-20T19:00:00.000Z".into(),0);
+        // F2 where legacy report omits general_mod4: must NOT fall back to ternary_mod4.
+        let f2_missing_gen=json!({"input_ring":"F2","status":"no_lift","diagnostics":{"ternary_mod4":true}});
+        lt.record_at(52,&f2_missing_gen,"2026-12-20T19:00:01.000Z".into(),0);
+        // F5 mod-25 pass lifting to Q.
+        let f5_ok=json!({"input_ring":"F5","status":"verified","witness_ring":"Q","diagnostics":{"support_mod_p2":true,"full_mod_p2":false,"exact_zt":false,"max_den":5}});
+        lt.record_at(26,&f5_ok,"2026-12-20T19:00:02.000Z".into(),3);
+        assert_eq!((lt.tested,lt.mod4_pass,lt.lifted),(3,2,1));
+        assert_eq!(lt.buckets[&51],[1,1,0,0,0]);
+        assert_eq!(lt.buckets[&52],[1,0,1,0,0]);
+        assert_eq!(lt.buckets[&26],[1,1,0,0,1]);
+        assert_eq!(lt.funnel.last().unwrap()["harvest_queued"],3);
+    }
+    #[test]fn resume_restores_kpis_lift_and_dynamics_without_double_count(){
+        let mut original=Dashboard::default();
+        original.run_kpis=Some(json!({"best_rank":26,"best_lifted_rank":null,"best_maxden":null,"flips_per_s":50.0,"flips_exact":"500","resets":1,"reductions":9,"tested":0,"mod4_pass":0,"lifted":0,"harvest_queued":0,"a2_run_id":"run-1"}));
+        let rep=json!({"input_ring":"F5","status":"verified","witness_ring":"Q","diagnostics":{"support_mod_p2":true,"full_mod_p2":false,"exact_zt":false,"max_den":4}});
+        original.apply_post_lift("static",26,&rep,2.0,1,9,0);
+        let serialized=serde_json::to_vec(&original).unwrap();
+        let saved:Dashboard=serde_json::from_slice(&serialized).unwrap();
+        let mut resumed=Dashboard::default();
+        resumed.restore_method(&saved,"static");
+        assert_eq!(resumed.run_kpis.as_ref().unwrap()["best_lifted_rank"],26);
+        assert_eq!(resumed.run_kpis.as_ref().unwrap()["a2_run_id"],"run-1");
+        assert_eq!(resumed.dynamics["static"].len(),1);
+        assert_eq!(resumed.dynamics["static"][0]["lifted_rank"],26);
+        assert!(resumed.lift_by_method.contains_key("static"));
+        // Simulate resume guard: do not re-record already restored method.
+        if !resumed.lift_by_method.contains_key("static"){
+            resumed.apply_post_lift("static",26,&rep,2.0,1,9,0);
+        }
+        assert_eq!(resumed.aggregate_lift().tested,1);
+        assert_eq!(resumed.aggregate_lift().lifted,1);
+    }
 }
