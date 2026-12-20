@@ -1,0 +1,14 @@
+#include "walk_kernel.cuh"
+
+namespace fmm_gpu {
+
+bool dispatch_f3_wide(const Handle* h, unsigned long long steps) {
+  switch (h->S) {
+#define CASE(n) case n: launch_signed_wide<n, false>(h, steps, true); return true;
+    FMM_SLOTS_S64(CASE)
+#undef CASE
+  }
+  return false;
+}
+
+}  // namespace fmm_gpu

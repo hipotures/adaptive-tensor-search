@@ -113,7 +113,8 @@ pub struct Dataset{
     pub schema:u32,pub complete:bool,pub source_revision:String,pub created_utc:String,
     pub config:Collection,pub groups:Vec<Group>,pub wall_s:f64,pub kernel_s:f64,
 }
-const BASE_ACTION:usize=21;
+const ACTION_DIMS:usize=core::FLAG_BITS+2;
+const BASE_ACTION:usize=ACTION_DIMS+1;
 const INTERACTIONS:usize=5;
 fn action_features(s:&Scheme,arm:Arm,seconds:f64)->Vec<f64>{
     let initial=Scheme::naive_in(s.fmt,Ring::ZT).rank();
@@ -123,7 +124,7 @@ fn action_features(s:&Scheme,arm:Arm,seconds:f64)->Vec<f64>{
     let context=[x[3],(x[5]+x[6]+x[7])/3.0,(x[8]+x[9]+x[10])/3.0,x[11],(x[0]+x[1]+x[2])/3.0];
     let mut v=a.clone();
     for c in context{v.extend(a.iter().map(|x|x*c));}
-    v.extend(a[..20].iter().map(|x|x*z));
+    v.extend(a[..ACTION_DIMS].iter().map(|x|x*z));
     v
 }
 struct Matched{family:String,x:Vec<Vec<f64>>,rates:Vec<f64>,scores:Vec<f64>}
@@ -339,6 +340,6 @@ mod tests{
         let s=Scheme::naive_in(Format::parse("sw4").unwrap(),Ring::ZT);
         let mut c=Controller::new(Mode::Random,9,false);
         for _ in 0..30{let (a,q,_)=c.choose(&s,0.5,0.9);assert!(a<8);assert_eq!(q,1);}
-        assert_eq!(action_features(&s,core::portfolio()[0],0.5).len(),BASE_ACTION*(1+INTERACTIONS)+20);
+        assert_eq!(action_features(&s,core::portfolio()[0],0.5).len(),BASE_ACTION*(1+INTERACTIONS)+ACTION_DIMS);
     }
 }

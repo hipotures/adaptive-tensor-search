@@ -51,6 +51,7 @@ fn chart(id:&str,title:&str,sets:&[String],x:&str,y:&str,axis:&str,step:bool,met
 pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     let sets:Vec<String>=methods.iter().map(|m|format!("progress-v2-{}",m.name())).collect();
     let ranks:Vec<String>=methods.iter().map(|m|format!("rank-events-{}",m.name())).collect();
+    let dynamics:Vec<String>=methods.iter().map(|m|format!("dynamics-v1-{}",m.name())).collect();
     let mut datasets:Vec<Value>=sets.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[
         {"id":"time","type":"time","domain":"temporal"},number("elapsed_s","s",false),number("kernel_s","s",false),
         {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1},
@@ -58,6 +59,43 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         number("plateau_s","s",false),number("training_ms","ms",false),number("auc","",true),number("brier","",true),dim("observations","integer"),dim("positive_labels","integer"),dim("fits","integer")
     ]})).collect();
     datasets.extend(ranks.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[dim("time","time"),number("elapsed_s","s",false),number("kernel_s","s",false),dim("rank","integer")]})));
+    datasets.extend(dynamics.iter().map(|s|json!({"id":s,"mode":"snapshot","dimensions":[
+        {"id":"time","type":"time","domain":"temporal"},number("elapsed_s","s",false),
+        {"id":"mod_rank","type":"integer","domain":"discrete","min":1,"quantization":1},
+        {"id":"lifted_rank","type":"integer","domain":"discrete","min":1,"quantization":1,"nullable":true},
+        {"id":"resets","type":"integer","domain":"discrete","min":0,"quantization":1},
+        {"id":"reductions","type":"integer","domain":"discrete","min":0,"quantization":1},
+        {"id":"harvest_queued","type":"integer","domain":"discrete","min":0,"quantization":1}
+    ]})));
+    datasets.push(json!({"id":"run-kpis","mode":"snapshot","dimensions":[
+        {"id":"best_rank","type":"integer","domain":"discrete","min":1,"quantization":1,"label":"Best rank"},
+        {"id":"best_lifted_rank","type":"integer","domain":"discrete","min":1,"quantization":1,"nullable":true,"label":"Best lifted rank"},
+        {"id":"best_maxden","type":"integer","domain":"discrete","min":1,"quantization":1,"nullable":true,"label":"Best lift denominator"},
+        {"id":"flips_per_s","type":"number","domain":"continuous","min":0,"nullable":true,"unit":"flips/s","notation":"scientific","precision":2,"label":"Throughput (flips/s)"},
+        {"id":"flips_exact","type":"string","label":"Flips (exact)"},
+        {"id":"resets","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Walk resets"},
+        {"id":"reductions","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Rank reductions"},
+        {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Lift tested"},
+        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9 pass"},
+        {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"},
+        {"id":"harvest_queued","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Harvester queue"},
+        {"id":"a2_run_id","type":"string","label":"A2 run"}
+    ]}));
+    datasets.push(json!({"id":"lift-funnel-v1","mode":"snapshot","dimensions":[
+        {"id":"time","type":"time","domain":"temporal"},
+        {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Lift tested"},
+        {"id":"mod4_pass","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Mod-4/9 pass"},
+        {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"},
+        {"id":"harvest_queued","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Harvester queue"}
+    ]}));
+    datasets.push(json!({"id":"rank-buckets-v1","mode":"snapshot","dimensions":[
+        {"id":"rank","type":"integer","domain":"discrete","min":1,"quantization":1,"label":"Rank"},
+        {"id":"tested","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Tested"},
+        {"id":"general_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"General mod-4/9"},
+        {"id":"ternary_mod4","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Ternary mod-4/exact"},
+        {"id":"lifted_zt","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Ternary ZT lifts"},
+        {"id":"lifted","type":"integer","domain":"discrete","min":0,"quantization":1,"label":"Verified lifts (ZT/Q)"}
+    ]}));
     datasets.push(json!({"id":"arms-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("arm","string"),dim("samples","integer"),number("discounted_reward","",false),number("kernel_s","s",false),dim("selected","boolean"),number("share_pct","%",false)]}));
     datasets.push(json!({"id":"summary","mode":"snapshot","dimensions":[dim("policy","string"),dim("start_rank","integer"),dim("best_rank","integer"),dim("target","integer"),dim("hit","boolean"),number("wall_s","s",false),number("kernel_s","s",false),number("time_to_target_s","s",true)]}));
     datasets.push(json!({"id":"distribution-v2","mode":"snapshot","dimensions":[dim("policy","string"),dim("rank","integer"),dim("count","integer"),number("share_pct","%",false)]}));
@@ -66,11 +104,71 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     for dataset in ["importance-context","importance-action"] {
         datasets.push(json!({"id":dataset,"mode":"snapshot","dimensions":[dim("policy","string"),dim("model","string"),dim("feature","string"),number("share_pct","%",false),number("raw_score","",false),dim("metric","string"),dim("group","string")]}));
     }
+    let rank_time_series:Vec<Value>=methods.iter().enumerate().flat_map(|(i,m)|{
+        let mod_name=if methods.len()==1{"Best mod rank".to_owned()}else{format!("{} mod rank",m.name())};
+        let lift_name=if methods.len()==1{"Best lifted rank".to_owned()}else{format!("{} lifted rank",m.name())};
+        [
+            json!({"name":mod_name,"type":"line","step":"end","datasetIndex":i,"showSymbol":false,"encode":{"x":"time","y":"mod_rank"}}),
+            json!({"name":lift_name,"type":"line","step":"end","datasetIndex":i,"showSymbol":true,"encode":{"x":"time","y":"lifted_rank"}}),
+        ]
+    }).collect();
+    let dynamics_series:Vec<Value>=methods.iter().enumerate().flat_map(|(i,m)|{
+        let reset_name=if methods.len()==1{"Walk resets".to_owned()}else{format!("{} resets",m.name())};
+        let queue_name=if methods.len()==1{"Harvester queue".to_owned()}else{format!("{} queue",m.name())};
+        [
+            json!({"name":reset_name,"type":"line","datasetIndex":i,"showSymbol":false,"yAxisIndex":0,"encode":{"x":"time","y":"resets"}}),
+            json!({"name":queue_name,"type":"line","datasetIndex":i,"showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"harvest_queued"}}),
+        ]
+    }).collect();
     let mut widgets=vec![
+        json!({"id":"kpi-best-rank","title":"Best rank","kind":"kpi","datasets":["run-kpis"],"field":"best_rank","reduce":"min"}),
+        json!({"id":"kpi-lifted-rank","title":"Best lifted rank","kind":"kpi","datasets":["run-kpis"],"field":"best_lifted_rank","reduce":"min"}),
+        json!({"id":"kpi-throughput","title":"Throughput (flips/s)","kind":"kpi","datasets":["run-kpis"],"field":"flips_per_s","reduce":"last"}),
+        json!({"id":"kpi-verified-lifts","title":"Verified lifts","kind":"kpi","datasets":["run-kpis"],"field":"lifted","reduce":"last"}),
         chart("rank-wall","Verified rank vs wall time",&ranks,"elapsed_s","rank","Wall time (s)",true,methods),
         chart("rank-kernel","Verified rank vs kernel time",&ranks,"kernel_s","rank","Kernel time (s)",true,methods),
+        json!({"id":"rank-time","title":"Rank trajectory (UTC)","kind":"chart","datasets":dynamics,"option":{
+            "xAxis":{"type":"time"},
+            "yAxis":[{"name":"Rank","type":"value","scale":true,"minInterval":1}],
+            "series":rank_time_series
+        }}),
         json!({"id":"target-time","title":"Time to target (lower is better)","kind":"chart","datasets":["target-cost"],"description":"Censored bars are elapsed budgets of unsuccessful completed trials, not observed hit times.","option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"category","inverse":true},"series":[{"type":"bar","name":"Target reached","stack":"target","encode":{"x":"hit_s","y":"policy"}},{"type":"bar","name":"Censored","stack":"target","encode":{"x":"censored_s","y":"policy"}}]}}),
         chart("interval-throughput","Interval flip throughput",&sets,"elapsed_s","interval_flips_per_s","Wall time (s)",false,methods),
+        json!({"id":"dynamics-chart","title":"Walk resets & CPU queue","kind":"chart","datasets":dynamics,"option":{
+            "xAxis":{"type":"time"},
+            "yAxis":[
+                {"name":"Walk resets","type":"value","min":0,"minInterval":1,"position":"left"},
+                {"name":"Queued","type":"value","min":0,"minInterval":1,"position":"right"}
+            ],
+            "series":dynamics_series
+        }}),
+        json!({"id":"lift-funnel-chart","title":"Lifting funnel","kind":"chart","datasets":["lift-funnel-v1"],"option":{
+            "xAxis":{"type":"time"},
+            "yAxis":[
+                {"name":"Tested","type":"value","min":0,"minInterval":1,"position":"left"},
+                {"name":"Pass / Lifted","type":"value","min":0,"minInterval":1,"position":"right"}
+            ],
+            "series":[
+                {"name":"Tested","type":"line","showSymbol":false,"yAxisIndex":0,"encode":{"x":"time","y":"tested"}},
+                {"name":"Mod-4/9 pass","type":"line","showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"mod4_pass"}},
+                {"name":"Verified lifts (ZT/Q)","type":"line","showSymbol":false,"yAxisIndex":1,"encode":{"x":"time","y":"lifted"}}
+            ]
+        }}),
+        json!({"id":"rank-buckets-chart","title":"Lift yield by rank","kind":"chart","datasets":["rank-buckets-v1"],"option":{
+            "xAxis":{"type":"category","name":"Rank"},
+            "yAxis":[
+                {"name":"Tested","type":"value","min":0,"minInterval":1,"position":"left"},
+                {"name":"Pass / Lifted","type":"value","min":0,"minInterval":1,"position":"right"}
+            ],
+            "series":[
+                {"name":"Tested","type":"bar","yAxisIndex":0,"encode":{"x":"rank","y":"tested"}},
+                {"name":"General mod-4/9","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"general_mod4"}},
+                {"name":"Ternary mod-4/exact","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"ternary_mod4"}},
+                {"name":"Ternary ZT lifts","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"lifted_zt"}},
+                {"name":"Verified lifts (ZT/Q)","type":"bar","yAxisIndex":1,"encode":{"x":"rank","y":"lifted"}}
+            ]
+        }}),
+        json!({"id":"run-kpis-table","title":"Exact counters & lift summary","kind":"table","datasets":["run-kpis"]}),
         chart("observations","Collected observations",&sets,"elapsed_s","observations","Wall time (s)",true,methods),
         chart("positive-labels","Positive reward-event labels at horizon",&sets,"elapsed_s","positive_labels","Wall time (s)",true,methods),
         chart("fits","Model fit attempts",&sets,"elapsed_s","fits","Wall time (s)",true,methods),
@@ -98,8 +196,19 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
     json!({"protocol_version":1,"experiment_id":id,"version":1,"title":title,
         "description":"Equal-budget independent Rust/CUDA trials. Only verified rank in the selected ring is plotted as objective. Source daemon supplies host resource readings. Progress snapshots represent the latest attempt; interrupted attempts remain in the archive and local evidence.",
         "datasets":datasets,"widgets":widgets,"layout":[
-        {"title":"Scientific objective","panels":[{"title":"Rank vs cost","columns":3,"widgets":["rank-wall","rank-kernel","target-time"]},{"title":"Trial outcomes","columns":1,"widgets":["summary"]}]},
-        {"title":"Search dynamics","panels":[{"title":"Progress","columns":3,"widgets":["throughput","interval-throughput","plateau"]},{"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}]},
+        {"title":"Scientific objective","panels":[
+            {"title":"Latest state","columns":4,"widgets":["kpi-best-rank","kpi-lifted-rank","kpi-throughput","kpi-verified-lifts"]},
+            {"title":"Rank vs cost","columns":2,"widgets":["rank-wall","rank-kernel","target-time","rank-time"]},
+            {"title":"Trial outcomes","columns":1,"widgets":["summary"]}
+        ]},
+        {"title":"Search dynamics","panels":[
+            {"title":"Progress","columns":2,"widgets":["throughput","interval-throughput","plateau","dynamics-chart"]},
+            {"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}
+        ]},
+        {"title":"Lifting & counters","panels":[
+            {"title":"Lifting funnel & rank yield","columns":2,"widgets":["lift-funnel-chart","rank-buckets-chart"]},
+            {"title":"Exact counters","columns":1,"widgets":["run-kpis-table"]}
+        ]},
         {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":2,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
@@ -265,6 +374,10 @@ mod tests{
         let datasets=json!({
             "rank-events-static":[{"time":now(),"elapsed_s":0.0,"kernel_s":0.0,"rank":64},{"time":now(),"elapsed_s":1.123,"kernel_s":1.0,"rank":34}],
             "progress-v2-static":[{"time":now(),"elapsed_s":5.0,"kernel_s":4.9,"rank":34,"flips_per_s":100.0,"interval_flips_per_s":110.0,"flips_exact":"490","plateau_s":3.877,"training_ms":0.0,"auc":null,"brier":null,"observations":1,"positive_labels":1,"fits":0}],
+            "dynamics-v1-static":[{"time":now(),"elapsed_s":5.0,"mod_rank":34,"lifted_rank":34,"resets":12,"reductions":8,"harvest_queued":0}],
+            "run-kpis":[{"best_rank":34,"best_lifted_rank":34,"best_maxden":1,"flips_per_s":100.0,"flips_exact":"490","resets":12,"reductions":8,"tested":1,"mod4_pass":1,"lifted":1,"harvest_queued":0,"a2_run_id":"test-run"}],
+            "lift-funnel-v1":[{"time":now(),"tested":1,"mod4_pass":1,"lifted":1,"harvest_queued":0}],
+            "rank-buckets-v1":[{"rank":34,"tested":1,"general_mod4":1,"ternary_mod4":1,"lifted_zt":1,"lifted":1}],
             "target-cost":[{"policy":"static","hit_s":null,"censored_s":45.0},{"policy":"neural","hit_s":5.291,"censored_s":null}],
             "arms-v2":[{"policy":"static","arm":"f9-s4-p20000","samples":1,"discounted_reward":0.5,"kernel_s":4.9,"selected":true,"share_pct":100.0}],
             "distribution-v2":[{"policy":"static","rank":34,"count":4096,"share_pct":100.0}],

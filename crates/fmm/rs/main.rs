@@ -10,6 +10,8 @@
 //!
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
+//!   --lns (Agarwal rank-radius LNS sub-neighborhoods) --lahc (Late Acceptance Hill Climbing on (rank, nnz))
+//!   --tabu (recent state-hash tabu ring)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000; --launch-ramp N starts at N steps and grows 1.25x per
 //!   launch up to --launch-steps); --plateau 0 disables plateau-triggered plus;
@@ -34,7 +36,8 @@
 //!   (default 4) Hensel tries per factorization with free targets 0/1, -1, random -1/+1 (2-adic) and
 //!   the same count of 3-adic tries for F3 harvests. With --lift-as the harvest cap is the largest
 //!   lift-as rank (not --harvest), and the lift scheduler serves the highest non-empty rank on 50%
-//!   of picks. `fmm lift-f3 [--attempts N] [--out DIR] FILE...` (v18: --attempts).
+//!   of picks. `--f3-quad` enables step-2 free-digit rescue in F3/F5 lifting (`gpu` and `lift-f3`).
+//!   `fmm lift-f3 [--attempts N] [--f3-quad] [--out DIR] FILE...` (v18: --attempts).
 //!   --trace FILE: search-history JSONL for visualisation. One "start" line, then after every
 //!   launch a "d" line per walk whose best rank dropped (t, launch l, walk w, from, r, nnz of its
 //!   best scheme), a "c" line per pool copy (walk w restarted from walk src at rank r) and, for the
@@ -48,27 +51,95 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod mv;
 mod octlift;
 mod octlm;
 mod orbit;
 mod structcheck;
 
+/// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn scheme_nnz(s: &Scheme) -> u32 {
+    let mut n = 0;
+    for (i, t) in s.terms.iter().enumerate() {
+        for c in 0..3 {
+            n += (t[c] | s.neg.get(i).map_or(0, |m| m[c])).count_ones();
+        }
+    }
+    n
+}
+
+/// Priority key for equal-rank harvested schemes: higher key is popped first, lower key is evicted first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+struct HarvestPriority {
+    /// 2 = general_mod4 passed, 1 = not prechecked yet, 0 = general_mod4 failed.
+    mod4_tier: u8,
+    /// Smaller nnz -> larger inv_nnz -> higher priority.
+    inv_nnz: u32,
+    /// Earlier arrival -> larger inv_seq -> higher priority (FIFO tie-break).
+    inv_seq: u64,
+}
+
+impl HarvestPriority {
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn new(prechecked_gen4: Option<bool>, nnz: u32, seq: u64) -> Self {
+        let mod4_tier = match prechecked_gen4 {
+            Some(true) => 2,
+            None => 1,
+            Some(false) => 0,
+        };
+        HarvestPriority {
+            mod4_tier,
+            inv_nnz: u32::MAX - nnz,
+            inv_seq: u64::MAX - seq,
+        }
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn quality_key(self) -> (u8, u32) {
+        (self.mod4_tier, self.inv_nnz)
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+struct HarvestItem {
+    scheme: Scheme,
+    t: f64,
+    fp: u64,
+    prechecked_gen4: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+enum SubmitResult {
+    Inserted,
+    EvictedAndInserted,
+    Duplicate,
+    RejectedFull,
+}
+
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
-/// holds at most `PER_RANK` queued schemes (the rest are counted as skipped and may be offered again).
+/// holds at most `PER_RANK` queued schemes (with liftability-prioritized ordering and eviction).
 #[cfg(feature = "gpu")]
 struct Harvester {
     shared: Arc<(Mutex<HarvestQueue>, std::sync::Condvar)>,
     workers: Vec<std::thread::JoinHandle<()>>,
-    stats: Arc<Mutex<[u64; 7]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted, dropped
-    tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 4]>>>, // tested, gen4, tern4, lifted
+    stats: Arc<Mutex<[u64; 8]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted_zt, dropped, lifted_any
+    tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 5]>>>, // tested, gen4, tern4, lifted_zt, lifted_any
+    best_lifted: Arc<Mutex<Option<(usize, u64)>>>, // (min_rank, min_max_den)
+    targets: Arc<Vec<(Format, usize)>>,
 }
 
-#[derive(Default)]
-#[cfg(feature = "gpu")]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 struct HarvestQueue {
-    /// Per-rank FIFO queues enabling anti-starvation scheduling across rank buckets.
-    buckets: std::collections::BTreeMap<usize, std::collections::VecDeque<u64>>,
-    items: std::collections::HashMap<u64, (Scheme, f64)>,
+    /// Per-rank min-max priority sets (`BTreeSet<(HarvestPriority, id)>`):
+    /// `pop_last` serves the most liftable candidate, `first` identifies the worst for eviction.
+    buckets: std::collections::BTreeMap<usize, std::collections::BTreeSet<(HarvestPriority, u64)>>,
+    items: std::collections::HashMap<u64, HarvestItem>,
+    active_fps: std::collections::HashSet<u64>,
+    per_rank: usize,
+    mod4_watermark: usize,
     seq: u64,
     pop_tick: u64,
     rr_cursor: usize,
@@ -76,6 +147,112 @@ struct HarvestQueue {
     /// After close, queued schemes of rank <= keep_rank are still tested (bounded by drain_left).
     keep_rank: usize,
     drain_left: usize,
+}
+
+impl Default for HarvestQueue {
+    fn default() -> Self {
+        Self::with_limits(4000, 64)
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl HarvestQueue {
+    fn with_limits(per_rank: usize, mod4_watermark: usize) -> Self {
+        HarvestQueue {
+            buckets: std::collections::BTreeMap::new(),
+            items: std::collections::HashMap::new(),
+            active_fps: std::collections::HashSet::new(),
+            per_rank: per_rank.max(1),
+            mod4_watermark,
+            seq: 0,
+            pop_tick: 0,
+            rr_cursor: 0,
+            closed: false,
+            keep_rank: 0,
+            drain_left: 0,
+        }
+    }
+
+    fn should_precheck_mod4(&self, rank: usize, nnz: u32) -> bool {
+        let Some(bucket) = self.buckets.get(&rank) else {
+            return self.mod4_watermark == 0;
+        };
+        if bucket.len() < self.mod4_watermark {
+            return false;
+        }
+        if bucket.len() >= self.per_rank
+            && let Some(&(worst_prio, _)) = bucket.first()
+            && worst_prio.mod4_tier == 2
+            && nnz >= u32::MAX - worst_prio.inv_nnz
+        {
+            // Queue is full of mod4-passing schemes at least as sparse as this candidate.
+            return false;
+        }
+        true
+    }
+
+    fn insert_scored(
+        &mut self,
+        scheme: Scheme,
+        t: f64,
+        fp: u64,
+        nnz: u32,
+        prechecked_gen4: Option<bool>,
+    ) -> SubmitResult {
+        if !self.active_fps.insert(fp) {
+            return SubmitResult::Duplicate;
+        }
+        let rank = scheme.rank();
+        let next_seq = self.seq + 1;
+        let prio = HarvestPriority::new(prechecked_gen4, nnz, next_seq);
+        let cur_len = self.buckets.get(&rank).map_or(0, |b| b.len());
+        let evicted = if cur_len >= self.per_rank {
+            let bucket = self.buckets.get_mut(&rank).unwrap();
+            let &(worst_prio, worst_id) = bucket.first().unwrap();
+            if prio.quality_key() <= worst_prio.quality_key() {
+                self.active_fps.remove(&fp);
+                return SubmitResult::RejectedFull;
+            }
+            bucket.remove(&(worst_prio, worst_id));
+            if let Some(old) = self.items.remove(&worst_id) {
+                self.active_fps.remove(&old.fp);
+            }
+            true
+        } else {
+            false
+        };
+        self.seq = next_seq;
+        let id = self.seq;
+        self.items.insert(id, HarvestItem { scheme, t, fp, prechecked_gen4 });
+        self.buckets.entry(rank).or_default().insert((prio, id));
+        if evicted { SubmitResult::EvictedAndInserted } else { SubmitResult::Inserted }
+    }
+
+    fn pop_next_from_rank(&mut self, rank: usize) -> Option<HarvestItem> {
+        let bucket = self.buckets.get_mut(&rank)?;
+        let (_, id) = bucket.pop_last()?;
+        if bucket.is_empty() {
+            self.buckets.remove(&rank);
+        }
+        let item = self.items.remove(&id)?;
+        self.active_fps.remove(&item.fp);
+        Some(item)
+    }
+
+    #[cfg(test)]
+    fn submit_scored_f2(&mut self, scheme: Scheme, t: f64) -> SubmitResult {
+        let fp = scheme.fingerprint();
+        let nnz = scheme_nnz(&scheme);
+        if self.active_fps.contains(&fp) {
+            return SubmitResult::Duplicate;
+        }
+        let prechecked = if scheme.ring == Ring::F2 && self.should_precheck_mod4(scheme.rank(), nnz) {
+            Some(fmm::lift::general_mod4(&scheme))
+        } else {
+            None
+        };
+        self.insert_scored(scheme, t, fp, nnz, prechecked)
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -93,6 +270,7 @@ impl Harvester {
         max_mod4_files: usize,
         max_lifted_files: usize,
         ternary_only: bool,
+        f3_quad: bool,
         lift_targets: Vec<(Format, usize)>,
     ) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
@@ -100,25 +278,28 @@ impl Harvester {
         let log = Arc::new(Mutex::new(
             std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lift.jsonl")).unwrap_or_else(|e| die(e.to_string())),
         ));
-        let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
-        let stats = Arc::new(Mutex::new([0u64; 7]));
-        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
+        let shared = Arc::new((Mutex::new(HarvestQueue::with_limits(Self::PER_RANK, 64)), std::sync::Condvar::new()));
+        let stats = Arc::new(Mutex::new([0u64; 8]));
+        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 5]>::new()));
+        let best_lifted = Arc::new(Mutex::new(None::<(usize, u64)>));
         // Per-(format, rank) quadratic step-2 rescue tracker: (tried, lifted).
         let quad_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize)>::new()));
         // Per-(format, rank) disk-write budget to prevent inode exhaustion: (mod4_written, lifted_written, best_den, best_nnz).
         let write_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize, u64, u32)>::new()));
         let targets = Arc::new(lift_targets);
+        let worker_targets = targets.clone();
         let workers = (0..threads)
             .map(|_| {
-                let (shared, log, dir, stats, by_rank, quad_state, write_state, targets) = (
+                let (shared, log, dir, stats, by_rank, best_lifted, quad_state, write_state, targets) = (
                     shared.clone(),
                     log.clone(),
                     dir.clone(),
                     stats.clone(),
                     tested_by_rank.clone(),
+                    best_lifted.clone(),
                     quad_state.clone(),
                     write_state.clone(),
-                    targets.clone(),
+                    worker_targets.clone(),
                 );
                 let write_state_m = write_state.clone();
                 let allow_mod4 = move |fmt: Format, rank: usize| -> bool {
@@ -150,7 +331,7 @@ impl Harvester {
                 };
                 std::thread::spawn(move || {
                     loop {
-                        let (s, t) = {
+                        let HarvestItem { scheme: s, t, fp, prechecked_gen4 } = {
                             let (m, cv) = &*shared;
                             let mut q = m.lock().unwrap();
                             loop {
@@ -191,31 +372,24 @@ impl Harvester {
                                         pool[idx]
                                     };
                                     q.pop_tick = q.pop_tick.wrapping_add(1);
-                                    let id = {
-                                        let dq = q.buckets.get_mut(&chosen_rank).unwrap();
-                                        let id = dq.pop_front().unwrap();
-                                        if dq.is_empty() {
-                                            q.buckets.remove(&chosen_rank);
-                                        }
-                                        id
-                                    };
+                                    let item = q.pop_next_from_rank(chosen_rank).unwrap();
                                     if q.closed { q.drain_left = q.drain_left.saturating_sub(1); }
-                                    break q.items.remove(&id).unwrap();
+                                    break item;
                                 }
                                 q = cv.wait(q).unwrap();
                             }
                         };
                         let t1 = Instant::now();
-                        let fp = s.fingerprint();
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if matches!(s.ring, Ring::F3 | Ring::F5) {
-                            let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts);
+                            let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts, f3_quad);
                             let any_mod9 = r.supp_mod9 || r.full_mod9;
                             if any_mod9 && allow_mod4(s.fmt, s.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             if let Some(q) = &r.rational {
+                                Harvester::record_best_lift(&best_lifted, s.rank(), r.max_den.unsigned_abs().max(1));
                                 let q_nnz = q.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
                                 if allow_lifted(s.fmt, s.rank(), r.max_den.unsigned_abs(), q_nnz) {
                                     let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
@@ -242,12 +416,14 @@ impl Harvester {
                             st[3] += any_mod9 as u64;
                             st[4] += r.exact_zt as u64;
                             st[5] += r.rational.is_some() as u64;
+                            st[7] += r.rational.is_some() as u64;
                             let mut br = by_rank.lock().unwrap();
-                            let e = br.entry(s.rank()).or_insert([0u64; 4]);
+                            let e = br.entry(s.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
                             e[1] += any_mod9 as u64;
                             e[2] += r.exact_zt as u64;
                             e[3] += r.rational.is_some() as u64;
+                            e[4] += r.rational.is_some() as u64;
                             continue;
                         }
                         for &(tgt_fmt, max_r) in targets.iter() {
@@ -258,13 +434,17 @@ impl Harvester {
                             let mut s2 = s.clone();
                             s2.fmt = tgt_fmt;
                             let name2 = format!("{tgt_fmt}_r{}_{fp:016x}", s2.rank());
-                            let (gen4, r, hj, obs_i64) = if ternary_only {
+                            let (gen4, r, hj, obs_i64, hensel_den) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
-                                let (hj, obs_i64) = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
+                                let (hj, obs_i64, hensel_den) = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
                                     let out = fmm::lift::hensel_support_rational(&s2, hensel_attempts, fp);
                                     let obs = match &out {
                                         fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                         _ => 0,
+                                    };
+                                    let hensel_den = match &out {
+                                        fmm::lift::HenselOutcome::Lifted { den, .. } => Some(*den),
+                                        _ => None,
                                     };
                                     let lift_dir = match &out {
                                         fmm::lift::HenselOutcome::Lifted { den, terms } => {
@@ -277,27 +457,27 @@ impl Harvester {
                                     if h.starts_with("\"lifted") && lift_dir.is_some() {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
-                                    (h, obs)
+                                    (h, obs, hensel_den)
                                 } else {
-                                    ("null".into(), -1)
+                                    ("null".into(), -1, None)
                                 };
-                                (r.mod4_consistent, r, hj, obs_i64)
+                                (r.mod4_consistent, r, hj, obs_i64, hensel_den)
                             } else {
-                                // v18: the fast early-exit general mod-4 test (2R-gauged) filters first: almost all
-                                // harvested schemes fail it, and a full factorization per failure halved the lift
-                                // throughput in the smoke test (4.4k vs 10k tests / 60 s). Passing schemes of rank <=
-                                // hensel_rank get one gauged factorization with `hensel_attempts` Hensel lifts.
-                                let gen4_fast = fmm::lift::general_mod4(&s2);
-                                let (gen4, full) = if gen4_fast && s2.rank() <= hensel_rank {
+                                // v22: single-pass general_mod4_and_hensel (early-exits on step-1 mod4
+                                // failure) avoids factorizing the full Jacobian twice when rank <=
+                                // hensel_rank; schemes above hensel_rank use the fast mod-4 test only.
+                                let (gen4, full) = if prechecked_gen4 == Some(false) {
+                                    (false, None)
+                                } else if s2.rank() <= hensel_rank {
                                     let (g, h) = fmm::lift::general_mod4_and_hensel(&s2, hensel_attempts, fp);
                                     (g, Some(h))
                                 } else {
-                                    (gen4_fast, None)
+                                    (fmm::lift::general_mod4(&s2), None)
                                 };
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
-                                let (hj, obs_i64) = match full {
+                                let (hj, obs_i64, hensel_den) = match full {
                                     Some(h) if gen4 => {
                                         // The support-preserving lift (small denominators) is only tried when the
                                         // support mod-4 test passed; otherwise the full-Jacobian outcome stands.
@@ -343,6 +523,10 @@ impl Harvester {
                                             fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                             _ => 0,
                                         };
+                                        let hensel_den = match &h {
+                                            fmm::lift::HenselOutcome::Lifted { den, .. } => Some(*den),
+                                            _ => None,
+                                        };
                                         let lift_dir = match &h {
                                             fmm::lift::HenselOutcome::Lifted { den, terms } => {
                                                 let nnz = terms.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
@@ -355,17 +539,21 @@ impl Harvester {
                                             let tag = if quad_rescued { " (quad)" } else { "" };
                                             eprintln!("[{t:9.3}s] RATIONAL LIFT{tag}: {name2} {h}");
                                         }
-                                        (h, obs)
+                                        (h, obs, hensel_den)
                                     }
-                                    _ => ("null".into(), -1),
+                                    _ => ("null".into(), -1, None),
                                 };
-                                (gen4, r, hj, obs_i64)
+                                (gen4, r, hj, obs_i64, hensel_den)
                             };
+                            if let Some(den) = hensel_den {
+                                Harvester::record_best_lift(&best_lifted, s2.rank(), den);
+                            }
                             if (r.mod4_consistent || gen4) && allow_mod4(tgt_fmt, s2.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name2}.scheme.txt")), s2.to_text(&name2, "fmm gpu harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             if let Some(z) = &r.lifted {
+                                Harvester::record_best_lift(&best_lifted, s2.rank(), 1);
                                 if allow_lifted(tgt_fmt, s2.rank(), 1, scheme_nnz(z)) {
                                     eprintln!("[{t:9.3}s] LIFT: {name2} has a ternary lift over Z");
                                     std::fs::write(dir.join("lifted").join(format!("{name2}_zt.scheme.txt")), z.to_text(&format!("{name2}_zt"), "fmm gpu harvest + lift"))
@@ -382,48 +570,103 @@ impl Harvester {
                                 use std::io::Write;
                                 log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
                             }
+                            let lifted_any = r.lifted.is_some() || hensel_den.is_some();
                             let mut st = stats.lock().unwrap();
                             st[2] += 1;
                             st[3] += gen4 as u64;
                             st[4] += r.mod4_consistent as u64;
                             st[5] += r.lifted.is_some() as u64;
+                            st[7] += lifted_any as u64;
                             let mut br = by_rank.lock().unwrap();
-                            let e = br.entry(s2.rank()).or_insert([0u64; 4]);
+                            let e = br.entry(s2.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
                             e[1] += gen4 as u64;
                             e[2] += r.mod4_consistent as u64;
                             e[3] += r.lifted.is_some() as u64;
+                            e[4] += lifted_any as u64;
                         }
                     }
                 })
             })
             .collect();
-        Harvester { shared, workers, stats, tested_by_rank }
+        Harvester { shared, workers, stats, tested_by_rank, best_lifted, targets }
     }
 
-    /// Queue a scheme; returns false if its rank's queue is full (the caller may offer it again later).
+    fn record_best_lift(best_lifted: &Mutex<Option<(usize, u64)>>, rank: usize, den: u64) {
+        let mut bl = best_lifted.lock().unwrap();
+        match *bl {
+            None => *bl = Some((rank, den)),
+            Some((r, d)) if rank < r || (rank == r && den < d) => *bl = Some((rank, den)),
+            _ => {}
+        }
+    }
+
+    fn snapshot(&self) -> ([u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
+        let st = *self.stats.lock().unwrap();
+        let bl = *self.best_lifted.lock().unwrap();
+        let buckets = mv::snapshot_buckets(&self.tested_by_rank.lock().unwrap());
+        let queued = self.shared.0.lock().unwrap().items.len() as u64;
+        (st, bl, buckets, queued)
+    }
+
+    /// Queue a scheme with liftability prioritization (`general_mod4` precheck under queue pressure,
+    /// smallest `nnz`, and fingerprint deduplication). Evicts the lowest-priority queued item at the
+    /// same rank when full and the incoming candidate scores strictly higher.
     fn submit(&self, s: Scheme, t: f64) -> bool {
+        let fp = s.fingerprint();
+        let nnz = scheme_nnz(&s);
         let rank = s.rank();
+        let need_mod4 = {
+            let q = self.shared.0.lock().unwrap();
+            if q.active_fps.contains(&fp) {
+                drop(q);
+                self.stats.lock().unwrap()[1] += 1;
+                return false;
+            }
+            s.ring == Ring::F2 && q.should_precheck_mod4(rank, nnz)
+        };
+        let prechecked_gen4 = if need_mod4 {
+            let mut any_applicable = false;
+            let mut any_pass = false;
+            for &(tgt_fmt, max_r) in self.targets.iter() {
+                if rank <= max_r {
+                    any_applicable = true;
+                    let mut s2 = s.clone();
+                    s2.fmt = tgt_fmt;
+                    if fmm::lift::general_mod4(&s2) {
+                        any_pass = true;
+                        break;
+                    }
+                }
+            }
+            any_applicable.then_some(any_pass)
+        } else {
+            None
+        };
         let (m, cv) = &*self.shared;
         let mut q = m.lock().unwrap();
-        let cur_len = q.buckets.get(&rank).map_or(0, |dq| dq.len());
-        if cur_len >= Self::PER_RANK {
-            drop(q);
-            self.stats.lock().unwrap()[1] += 1;
-            return false;
-        }
-        q.seq += 1;
-        let id = q.seq;
-        q.items.insert(id, (s, t));
-        q.buckets.entry(rank).or_default().push_back(id);
+        let res = q.insert_scored(s, t, fp, nnz, prechecked_gen4);
         drop(q);
-        cv.notify_one();
-        self.stats.lock().unwrap()[0] += 1;
-        true
+        match res {
+            SubmitResult::Inserted => {
+                cv.notify_one();
+                self.stats.lock().unwrap()[0] += 1;
+                true
+            }
+            SubmitResult::EvictedAndInserted => {
+                cv.notify_one();
+                self.stats.lock().unwrap()[1] += 1;
+                true
+            }
+            SubmitResult::Duplicate | SubmitResult::RejectedFull => {
+                self.stats.lock().unwrap()[1] += 1;
+                false
+            }
+        }
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
-    fn finish(mut self, keep_rank: usize, drain: usize) -> String {
+    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
@@ -436,18 +679,21 @@ impl Harvester {
             let _ = w.join();
         }
         self.stats.lock().unwrap()[6] = self.shared.0.lock().unwrap().items.len() as u64;
-        let st = *self.stats.lock().unwrap();
-        let by_rank: Vec<String> = self
-            .tested_by_rank
-            .lock()
-            .unwrap()
+        let (st, bl, rank_buckets, queued) = self.snapshot();
+        let by_rank: Vec<String> = rank_buckets
             .iter()
-            .map(|(r, e)| format!("\"{r}\":{{\"tested\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"lifted\":{}}}", e[0], e[1], e[2], e[3]))
+            .map(|(r, e)| {
+                format!(
+                    "\"{r}\":{{\"tested\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"lifted_zt\":{},\"lifted\":{}}}",
+                    e[0], e[1], e[2], e[3], e[4]
+                )
+            })
             .collect();
-        format!(
-            ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
-            st[0], st[1], st[6], st[2], st[3], st[4], st[5], by_rank.join(",")
-        )
+        let json = format!(
+            ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted_zt\":{},\"lifted_q\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
+            st[0], st[1], st[6], st[2], st[3], st[4], st[5], st[7].saturating_sub(st[5]), st[7], by_rank.join(",")
+        );
+        (json, st, bl, rank_buckets, queued)
     }
 }
 
@@ -524,11 +770,22 @@ struct Opts {
     max_mod4_files: usize,
     max_lifted_files: usize,
     ternary_only: bool,
+    f3_quad: bool,
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
     trace_sample: usize,
     #[cfg(feature = "gpu")]
     save_best: bool,
+    #[cfg(feature = "gpu")]
+    mv_spool: Option<std::path::PathBuf>,
+    #[cfg(feature = "gpu")]
+    mv_id: Option<String>,
+    #[cfg(feature = "gpu")]
+    mv_title: Option<String>,
+    #[cfg(feature = "gpu")]
+    mv_ref_zt: Option<usize>,
+    #[cfg(feature = "gpu")]
+    no_mv: bool,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -565,11 +822,22 @@ fn parse_opts(args: &[String]) -> Opts {
         max_mod4_files: 500,
         max_lifted_files: 2000,
         ternary_only: false,
+        f3_quad: false,
         lift_as: Vec::new(),
         trace: None,
         trace_sample: 32,
         #[cfg(feature = "gpu")]
         save_best: false,
+        #[cfg(feature = "gpu")]
+        mv_spool: None,
+        #[cfg(feature = "gpu")]
+        mv_id: None,
+        #[cfg(feature = "gpu")]
+        mv_title: None,
+        #[cfg(feature = "gpu")]
+        mv_ref_zt: None,
+        #[cfg(feature = "gpu")]
+        no_mv: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -586,6 +854,9 @@ fn parse_opts(args: &[String]) -> Opts {
             "--probes" => o.params.probes = num(val()) as u32,
             "--plateau" => o.params.plateau = num(val()),
             "--slack" => o.params.slack = num(val()) as usize,
+            "--lns" => o.params.lns = true,
+            "--lahc" => o.params.lahc = true,
+            "--tabu" => o.params.tabu = true,
             "--seed" => o.seed = num(val()),
             "--chunk" => o.chunk = num(val()),
             "--walks" => o.walks = num(val()) as u32,
@@ -610,6 +881,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--max-mod4-files" => o.max_mod4_files = num(val()) as usize,
             "--max-lifted-files" => o.max_lifted_files = num(val()) as usize,
             "--ternary-only" => o.ternary_only = true,
+            "--f3-quad" => o.f3_quad = true,
             "--lift-as" => {
                 o.lift_as = val()
                     .split(',')
@@ -631,6 +903,16 @@ fn parse_opts(args: &[String]) -> Opts {
             "--trace-sample" => o.trace_sample = num(val()) as usize,
             #[cfg(feature = "gpu")]
             "--save-best" => o.save_best = true,
+            #[cfg(feature = "gpu")]
+            "--mv-spool" => o.mv_spool = Some(val().into()),
+            #[cfg(feature = "gpu")]
+            "--mv-id" => o.mv_id = Some(val()),
+            #[cfg(feature = "gpu")]
+            "--mv-title" => o.mv_title = Some(val()),
+            #[cfg(feature = "gpu")]
+            "--mv-ref-zt" => o.mv_ref_zt = Some(num(val()) as usize),
+            #[cfg(feature = "gpu")]
+            "--no-mv" => o.no_mv = true,
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
             _ => die(format!("unknown option {a}")),
@@ -726,6 +1008,10 @@ fn search(start: &Scheme, o: &Opts, record: bool) -> (usize, WalkStats, f64) {
         total.reductions += s.reductions;
         total.plus += s.plus;
         total.resets += s.resets;
+        total.lns_attempts += s.lns_attempts;
+        total.lns_accepts += s.lns_accepts;
+        total.lahc_rejects += s.lahc_rejects;
+        total.tabu_rejects += s.tabu_rejects;
     }
     (global_best.load(Ordering::Acquire), total, t0.elapsed().as_secs_f64())
 }
@@ -816,12 +1102,17 @@ fn main() {
         "lift-f3" => {
             let (mut out_dir, mut files) = (None::<String>, Vec::new());
             let mut attempts = 1u32;
+            let mut f3_quad = false;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--out" { out_dir = Some(args[i + 1].clone()); i += 2; }
                 else if args[i] == "--attempts" {
                     attempts = args[i + 1].parse().unwrap_or_else(|e| die(format!("--attempts: {e}")));
                     i += 2;
+                }
+                else if args[i] == "--f3-quad" {
+                    f3_quad = true;
+                    i += 1;
                 }
                 else { files.push(args[i].clone()); i += 1; }
             }
@@ -830,7 +1121,7 @@ fn main() {
                 let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 if !matches!(s.ring, Ring::F3 | Ring::F5) { die(format!("{f}: lift-f3 needs an F3 or F5 scheme")); }
                 let t0 = Instant::now();
-                let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts);
+                let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts, f3_quad);
                 if let (Some(q), Some(dir)) = (&res.rational, &out_dir) {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
                     let name = format!("{}_r{}_{:016x}_q", s.fmt, s.rank(), s.fingerprint());
@@ -940,7 +1231,7 @@ fn main() {
                 for _ in 0..threads {
                     let (results, next, start, checkpoints) = (results.clone(), next.clone(), start.clone(), checkpoints.clone());
                     sc.spawn(move || {
-                        let p = WalkParams { probes: 64, plateau: u64::MAX, slack: 0 };
+                        let p = WalkParams { probes: 64, plateau: u64::MAX, slack: 0, ..WalkParams::default() };
                         loop {
                             let w = next.fetch_add(1, Ordering::Relaxed);
                             if w >= walks {
@@ -1003,7 +1294,7 @@ fn main() {
                 for _ in 0..threads {
                     let (counts, next, start) = (counts.clone(), next.clone(), start.clone());
                     sc.spawn(move || {
-                        let p = WalkParams { probes: 16, plateau: 1000, slack: 2 };
+                        let p = WalkParams { probes: 16, plateau: 1000, slack: 2, ..WalkParams::default() };
                         loop {
                             let w = next.fetch_add(1, Ordering::Relaxed);
                             if w >= walks {
@@ -1060,15 +1351,29 @@ fn main() {
                 std::fs::create_dir_all(d).unwrap_or_else(|e| die(e.to_string()));
             }
             let record = cmd == "walk";
+            let guided = o.params.lns || o.params.lahc || o.params.tabu;
+            let mode_str = if guided {
+                format!(" lns={} lahc={} tabu={}", o.params.lns, o.params.lahc, o.params.tabu)
+            } else {
+                String::new()
+            };
             eprintln!(
-                "{cmd}: format {} start rank {} threads {} target {} probes {} plateau {} slack {} seed {:#x}",
+                "{cmd}: format {} start rank {} threads {} target {} probes {} plateau {} slack {} seed {:#x}{mode_str}",
                 start.fmt, start.rank(), o.threads, o.target, o.params.probes, o.params.plateau, o.params.slack, o.seed
             );
             let (best, st, el) = search(&start, &o, record);
             let fps = st.flips as f64 / el;
+            let guided_json = if guided {
+                format!(
+                    ",\"lns\":{},\"lahc\":{},\"tabu\":{},\"lns_attempts\":{},\"lns_accepts\":{},\"lahc_rejects\":{},\"tabu_rejects\":{}",
+                    o.params.lns, o.params.lahc, o.params.tabu, st.lns_attempts, st.lns_accepts, st.lahc_rejects, st.tabu_rejects
+                )
+            } else {
+                String::new()
+            };
             println!(
                 "{{\"cmd\":\"{cmd}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"threads\":{},\"seconds\":{:.3},\
-\"flips\":{},\"flips_per_s\":{:.0},\"flips_per_s_per_thread\":{:.0},\"probe_misses\":{},\"reductions\":{},\"plus\":{},\"resets\":{}}}",
+\"flips\":{},\"flips_per_s\":{:.0},\"flips_per_s_per_thread\":{:.0},\"probe_misses\":{},\"reductions\":{},\"plus\":{},\"resets\":{}{guided_json}}}",
                 start.fmt, start.rank(), best, o.threads, el, st.flips, fps, fps / o.threads as f64,
                 st.probe_misses, st.reductions, st.plus, st.resets
             );
@@ -1077,18 +1382,6 @@ fn main() {
         "gpu" => gpu_main(&args[2..]),
         _ => die("usage: fmm verify|naive|walk|bench|gpu ... (see source header)"),
     }
-}
-
-/// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
-#[cfg(feature = "gpu")]
-fn scheme_nnz(s: &Scheme) -> u32 {
-    let mut n = 0;
-    for (i, t) in s.terms.iter().enumerate() {
-        for c in 0..3 {
-            n += (t[c] | s.neg.get(i).map_or(0, |m| m[c])).count_ones();
-        }
-    }
-    n
 }
 
 /// Factor rows of a scheme in the scheme-file notation, joined by ';' (for --trace).
@@ -1194,6 +1487,7 @@ fn gpu_main(args: &[String]) {
             o.max_mod4_files,
             o.max_lifted_files,
             o.ternary_only,
+            o.f3_quad,
             lift_targets,
         )
     });
@@ -1207,6 +1501,74 @@ fn gpu_main(args: &[String]) {
     let mut time_to_target = None;
     let mut pool_rng = fmm::rng::Rng::new(o.seed ^ 0x9001);
     let mut pool_copies = 0u64;
+    let mv_pub = mv::resolve_spool(o.no_mv, o.mv_spool.as_deref(), o.seconds).and_then(|spool| {
+        let exp_id = o
+            .mv_id
+            .as_deref()
+            .map(mv::sanitize_id)
+            .unwrap_or_else(|| mv::default_experiment_id(&start.fmt.to_string(), start.ring.name()));
+        let title = o
+            .mv_title
+            .clone()
+            .unwrap_or_else(|| format!("{} {} (r{} -> {})", start.fmt, start.ring.name(), min_start_rank, o.target));
+        let session_id = std::env::var("A2_SESSION").ok().filter(|s| !s.trim().is_empty());
+        let a2_run_id = std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty());
+        let ref_zt = o
+            .mv_ref_zt
+            .or_else(|| std::env::var("MV_REF_ZT").ok().and_then(|v| v.trim().parse().ok()))
+            .filter(|&r| r > 0);
+        let effective_target = if o.target > 0 {
+            o.target
+        } else if harvest_cap > 0 {
+            harvest_cap
+        } else {
+            min_start_rank.saturating_sub(1)
+        };
+        let pub_h = mv::MvPublisher::open(mv::MvRunMeta {
+            spool: spool.clone(),
+            experiment_id: exp_id,
+            title,
+            format: start.fmt.to_string(),
+            ring: start.ring.name().to_string(),
+            start_rank: min_start_rank,
+            target_rank: effective_target,
+            walks: o.walks as usize,
+            slots: g.slots,
+            flags: p.flags,
+            slack: p.slack,
+            seed: o.seed,
+            budget_s: o.seconds,
+            ref_zt,
+            session_id,
+            a2_run_id,
+        });
+        if let Some(ref ph) = pub_h {
+            eprintln!("[mv] spool {} experiment {}", spool.display(), ph.experiment_id);
+            ph.emit(mv::MvSample {
+                status: "running",
+                elapsed_s: 0.0,
+                kernel_s: 0.0,
+                mod_rank: best,
+                lifted_rank: None,
+                best_maxden: None,
+                flips_per_s: None,
+                interval_flips_per_s: None,
+                flips_exact: 0,
+                tested: 0,
+                mod4_pass: 0,
+                lifted: 0,
+                resets: 0,
+                harvest_queued: 0,
+                rank_buckets: Vec::new(),
+            });
+        }
+        pub_h
+    });
+    let mut last_mv_emit = Instant::now();
+    let mut last_mv_flips = 0u64;
+    let mut last_mv_k_ms = 0f64;
+    let mut last_mv_mod_rank = best;
+    let mut last_mv_lifted: Option<(usize, u64)> = None;
     let mut trace = o.trace.as_ref().map(|path| {
         let f = std::fs::File::create(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
         let init_prev = g.best_ranks().unwrap_or_else(|e| die(e));
@@ -1272,9 +1634,9 @@ fn gpu_main(args: &[String]) {
         if let Some(h) = &harvester
             && launches % o.harvest_every == 0
         {
-            for sch in g.all_schemes(false).unwrap_or_else(|e| die(e)) {
+            for sch in g.all_schemes_ranked(false, o.harvest_min, harvest_cap).unwrap_or_else(|e| die(e)) {
                 let fp = sch.fingerprint();
-                if sch.rank() <= harvest_cap && sch.rank() >= o.harvest_min && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
+                if !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
                     seen.insert(fp);
                 }
             }
@@ -1318,6 +1680,40 @@ fn gpu_main(args: &[String]) {
             stopped = true;
             break;
         }
+        if let Some(ref ph) = mv_pub {
+            let (hst, cur_bl, buckets, queued) = harvester.as_ref().map_or(([0u64; 8], None, Vec::new(), 0), |h| h.snapshot());
+            let since_emit = last_mv_emit.elapsed().as_secs_f64();
+            let improved = best < last_mv_mod_rank || cur_bl != last_mv_lifted;
+            if since_emit >= 30.0 || (improved && since_emit >= 2.0) {
+                let el = t0.elapsed().as_secs_f64();
+                let ks = kernel_ms / 1e3;
+                let cum_fps = (ks > 0.0).then(|| last.flips as f64 / ks);
+                let dk_s = (kernel_ms - last_mv_k_ms) / 1e3;
+                let interval_fps = (dk_s > 0.0).then(|| last.flips.saturating_sub(last_mv_flips) as f64 / dk_s);
+                ph.emit(mv::MvSample {
+                    status: "running",
+                    elapsed_s: el,
+                    kernel_s: ks,
+                    mod_rank: best,
+                    lifted_rank: cur_bl.map(|x| x.0),
+                    best_maxden: cur_bl.map(|x| x.1),
+                    flips_per_s: cum_fps,
+                    interval_flips_per_s: interval_fps,
+                    flips_exact: last.flips,
+                    tested: hst[2],
+                    mod4_pass: hst[3],
+                    lifted: hst[7],
+                    resets: last.resets,
+                    harvest_queued: queued,
+                    rank_buckets: buckets,
+                });
+                last_mv_emit = Instant::now();
+                last_mv_flips = last.flips;
+                last_mv_k_ms = kernel_ms;
+                last_mv_mod_rank = best;
+                last_mv_lifted = cur_bl;
+            }
+        }
     }
     if let Some(mut tr) = trace {
         use std::io::Write;
@@ -1337,10 +1733,34 @@ fn gpu_main(args: &[String]) {
         std::fs::write(path, scheme.to_text(&name, "fmm gpu verified final best"))
             .unwrap_or_else(|e| die(e.to_string()));
     }
-    let harvest_json = harvester.map_or(String::new(), |h| h.finish(best, o.harvest_drain));
+    let (harvest_json, mv_hst, mv_bl, mv_buckets, mv_queued) = harvester
+        .map_or_else(|| (String::new(), [0u64; 8], None, Vec::new(), 0), |h| h.finish(best, o.harvest_drain));
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
+    if let Some(ph) = mv_pub {
+        let cum_fps = (ks > 0.0).then(|| c.flips as f64 / ks);
+        let dk_s = (kernel_ms - last_mv_k_ms) / 1e3;
+        let interval_fps = (dk_s > 0.0).then(|| c.flips.saturating_sub(last_mv_flips) as f64 / dk_s);
+        ph.emit(mv::MvSample {
+            status: if stopped { "interrupted" } else { "completed" },
+            elapsed_s: el,
+            kernel_s: ks,
+            mod_rank: best,
+            lifted_rank: mv_bl.map(|x| x.0),
+            best_maxden: mv_bl.map(|x| x.1),
+            flips_per_s: cum_fps,
+            interval_flips_per_s: interval_fps,
+            flips_exact: c.flips,
+            tested: mv_hst[2],
+            mod4_pass: mv_hst[3],
+            lifted: mv_hst[7],
+            resets: c.resets,
+            harvest_queued: mv_queued,
+            rank_buckets: mv_buckets,
+        });
+        ph.finish();
+    }
     let ki = g.kernel_info();
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
@@ -1355,4 +1775,102 @@ fn gpu_main(args: &[String]) {
         ki[0], ki[1], ki[2], ki[3], ki[4],
         o.walks as f64 / (ki[1] * ki[2] * ki[3]).max(1) as f64
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harvest_queue_prioritizes_mod4_and_smallest_nnz_and_dedups() {
+        let fmt = Format::new(3, 3, 3).unwrap();
+        let naive = Scheme::naive(fmt); // rank 27, nnz 81, general_mod4 = true
+        let mut w = Walker::new(&naive, 99);
+        let mut best = w.terms.clone();
+        let p = WalkParams { probes: 16, plateau: u64::MAX, slack: 0, ..WalkParams::default() };
+
+        // Generate two distinct equal-rank (27) candidates with strictly larger nnz and general_mod4 = true.
+        let mut heavier = Vec::new();
+        for _ in 0..400 {
+            w.run(1, &p, &mut best, 0, |_| {});
+            if w.rank() == 27 {
+                let s = w.scheme(fmt);
+                let nnz = scheme_nnz(&s);
+                if nnz > scheme_nnz(&naive)
+                    && fmm::lift::general_mod4(&s)
+                    && heavier.iter().all(|h: &Scheme| scheme_nnz(h) != nnz)
+                {
+                    heavier.push(s);
+                    if heavier.len() == 2 {
+                        break;
+                    }
+                }
+            } else {
+                w = Walker::new(&naive, 100 + w.stats.flips);
+            }
+        }
+        assert_eq!(heavier.len(), 2, "expected two distinct heavier 3x3x3 rank-27 schemes");
+        heavier.sort_by_key(scheme_nnz);
+        let (mid_s, heavy_s) = (&heavier[0], &heavier[1]);
+        assert!(scheme_nnz(&naive) < scheme_nnz(mid_s) && scheme_nnz(mid_s) < scheme_nnz(heavy_s));
+
+        // 1) Tiered prioritization & full-queue eviction: mod4-pass (tier 2) > unchecked (tier 1) > mod4-fail (tier 0).
+        let mut q = HarvestQueue::with_limits(2, 0);
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.1, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(false)),
+            SubmitResult::Inserted
+        );
+        // Duplicate fingerprint is rejected even if scored differently.
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.2, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(true)),
+            SubmitResult::Duplicate
+        );
+        assert_eq!(
+            q.insert_scored(mid_s.clone(), 0.3, mid_s.fingerprint(), scheme_nnz(mid_s), None),
+            SubmitResult::Inserted
+        );
+        // Queue is full (cap 2): another mod4-fail cannot evict unchecked `mid_s` or even `heavy_s` of equal/higher tier.
+        assert_eq!(
+            q.insert_scored(naive.clone(), 0.35, naive.fingerprint(), scheme_nnz(&naive), Some(false)),
+            SubmitResult::EvictedAndInserted // smaller nnz in tier 0 evicts heavy_s in tier 0!
+        );
+        // Now queue holds (tier 0, naive) and (tier 1, mid_s); incoming tier 2 `heavy_s` evicts tier 0 `naive`.
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.4, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(true)),
+            SubmitResult::EvictedAndInserted
+        );
+        assert_eq!(q.items.len(), 2);
+        let first = q.pop_next_from_rank(27).unwrap();
+        assert_eq!(first.scheme.fingerprint(), heavy_s.fingerprint());
+        assert_eq!(first.prechecked_gen4, Some(true));
+        let second = q.pop_next_from_rank(27).unwrap();
+        assert_eq!(second.scheme.fingerprint(), mid_s.fingerprint());
+        assert!(q.pop_next_from_rank(27).is_none());
+
+        // 2) End-to-end submit_scored_f2 triggers general_mod4 under watermark and pops smallest nnz first.
+        let mut q2 = HarvestQueue::with_limits(2, 0);
+        assert_eq!(q2.submit_scored_f2(heavy_s.clone(), 0.1), SubmitResult::Inserted);
+        assert_eq!(q2.submit_scored_f2(mid_s.clone(), 0.2), SubmitResult::Inserted);
+        assert_eq!(q2.submit_scored_f2(naive.clone(), 0.3), SubmitResult::EvictedAndInserted);
+        let p1 = q2.pop_next_from_rank(27).unwrap();
+        assert_eq!(p1.scheme.fingerprint(), naive.fingerprint());
+        assert_eq!(p1.prechecked_gen4, Some(true));
+        let p2 = q2.pop_next_from_rank(27).unwrap();
+        assert_eq!(p2.scheme.fingerprint(), mid_s.fingerprint());
+    }
+
+    #[test]
+    fn parse_opts_handles_walk_guided_flags_and_preserves_defaults() {
+        let base = parse_opts(&["--start".into(), "3x3x3".into()]);
+        assert!(!base.params.lns && !base.params.lahc && !base.params.tabu);
+        assert!(!base.f3_quad);
+
+        let guided = parse_opts(&[
+            "--start".into(), "3x3x3".into(),
+            "--lns".into(), "--lahc".into(), "--tabu".into(),
+            "--f3-quad".into(),
+        ]);
+        assert!(guided.params.lns && guided.params.lahc && guided.params.tabu);
+        assert!(guided.f3_quad);
+    }
 }

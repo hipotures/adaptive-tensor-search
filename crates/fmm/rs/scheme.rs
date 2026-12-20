@@ -1185,6 +1185,8 @@ impl Scheme {
     }
 
     /// Order-independent 64-bit fingerprint (for file names / deduplication of identical term sets).
+    /// For `Ring::F3` and `Ring::F5`, each term is canonicalized modulo the per-term unit scaling gauge
+    /// `(alpha*a, beta*b, (alpha*beta)^-1*c)` so gauge-equivalent terms share one fingerprint.
     pub fn fingerprint(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let wide = self.fmt.dims().iter().any(|&d| d > 64);
@@ -1202,11 +1204,16 @@ impl Scheme {
             }
         };
         if self.ring.is_signed() {
-            let mut pairs: Vec<(Term, Term, Term)> =
-                (0..self.terms.len()).map(|k| (self.terms[k], self.neg[k], self.two_at(k))).collect();
+            let gauge = matches!(self.ring, Ring::F3 | Ring::F5);
+            let mut pairs: Vec<(Term, Term, Term)> = (0..self.terms.len())
+                .map(|k| {
+                    let (p, n, t) = (self.terms[k], self.neg[k], self.two_at(k));
+                    if gauge { canonicalize_term_gauge(p, n, t) } else { (p, n, t) }
+                })
+                .collect();
             pairs.sort_unstable();
             for (p, n, t) in pairs {
-                // F5 also hashes the |x| = 2 masks; ZT/F3 fingerprints are unchanged.
+                // F5 also hashes the |x| = 2 masks; ZT/F3 fingerprints omit `two`.
                 let k = if self.ring == Ring::F5 { 3 } else { 0 };
                 for v in p.into_iter().chain(n).chain(t.into_iter().take(k)) {
                     hash_mask(v);
@@ -1221,6 +1228,61 @@ impl Scheme {
         }
         h
     }
+}
+
+/// Normalizes a signed F3/F5 term `(a, b, c)` under per-term unit scaling `(alpha*a, beta*b, (alpha*beta)^-1*c)`
+/// by scaling the first nonzero entry of `a` and `b` to `+1` and absorbing `lead(a)*lead(b)` into `c`.
+fn canonicalize_term_gauge(mut p: Term, mut n: Term, mut t: Term) -> (Term, Term, Term) {
+    let lead = |p: &Term, n: &Term, t: &Term, d: usize| -> Option<i32> {
+        let nz = p[d] ^ n[d];
+        (nz != 0).then(|| zt::coef5(p[d], n[d], t[d], nz.trailing_zeros() as usize))
+    };
+    let scale = |p: &mut Term, n: &mut Term, t: &mut Term, d: usize, alpha: i32| {
+        let (pd, nd, td) = (p[d], n[d], t[d]);
+        match alpha {
+            1 => {}
+            -1 => {
+                p[d] = nd;
+                n[d] = pd;
+            }
+            2 => {
+                p[d] = (pd & !td) | (nd & td);
+                n[d] = (nd & !td) | (pd & td);
+                t[d] = (pd | nd) & !td;
+            }
+            -2 => {
+                p[d] = (nd & !td) | (pd & td);
+                n[d] = (pd & !td) | (nd & td);
+                t[d] = (pd | nd) & !td;
+            }
+            _ => unreachable!(),
+        }
+    };
+    let inv = |alpha: i32| -> i32 {
+        match alpha {
+            1 => 1,
+            -1 => -1,
+            2 => -2,
+            -2 => 2,
+            _ => unreachable!(),
+        }
+    };
+    match (lead(&p, &n, &t, 0), lead(&p, &n, &t, 1), lead(&p, &n, &t, 2)) {
+        (Some(la), Some(lb), Some(_)) => {
+            scale(&mut p, &mut n, &mut t, 0, inv(la));
+            scale(&mut p, &mut n, &mut t, 1, inv(lb));
+            let c_scale = [0, 1, 2, -2, -1][(la * lb).rem_euclid(5) as usize];
+            scale(&mut p, &mut n, &mut t, 2, c_scale);
+        }
+        (la, lb, lc) => {
+            for (d, l) in [la, lb, lc].into_iter().enumerate() {
+                if let Some(alpha) = l {
+                    scale(&mut p, &mut n, &mut t, d, inv(alpha));
+                }
+            }
+        }
+    }
+    (p, n, t)
 }
 
 #[cfg(test)]
@@ -1477,5 +1539,94 @@ mod tests {
                 assert_eq!(Kind::K.pol(n, j, i), Some((idx, -1)));
             }
         }
+    }
+
+    #[test]
+    fn f3_and_f5_fingerprint_gauge_invariance_and_f2_compat() {
+        let scale_mode = |s: &mut Scheme, term_idx: usize, mode: usize, alpha: i32| {
+            let (p, n) = (s.terms[term_idx][mode], s.neg[term_idx][mode]);
+            let t = if s.ring == Ring::F5 { s.two[term_idx][mode] } else { 0 };
+            let (np, nn, nt) = match alpha {
+                1 => (p, n, t),
+                -1 => (n, p, t),
+                2 => ((p & !t) | (n & t), (n & !t) | (p & t), (p | n) & !t),
+                -2 => ((n & !t) | (p & t), (p & !t) | (n & t), (p | n) & !t),
+                _ => panic!("unexpected unit {alpha}"),
+            };
+            s.terms[term_idx][mode] = np;
+            s.neg[term_idx][mode] = nn;
+            if s.ring == Ring::F5 {
+                s.two[term_idx][mode] = nt;
+            }
+        };
+
+        // F3: all 4 per-term sign gauges (-u, -v, w), (-u, v, -w), (u, -v, -w) match baseline + permutations.
+        let zt = Scheme::parse(
+            "shape=2x2x2\nfield=ZT\n\
+             0: +00+ +00+ +00+\n\
+             1: 00++ +000 00+-\n\
+             2: +000 0+0- 0+0+\n\
+             3: 000+ -0+0 +0+0\n\
+             4: ++00 000+ -+00\n\
+             5: -0+0 ++00 000+\n\
+             6: 0+0- 00++ +000\n",
+        )
+        .unwrap();
+        let f3 = Scheme { ring: Ring::F3, ..zt };
+        f3.verify().unwrap();
+        let f3_fp = f3.fingerprint();
+        for (a, b, c) in [(-1, -1, 1), (-1, 1, -1), (1, -1, -1)] {
+            let mut g = f3.clone();
+            scale_mode(&mut g, 0, 0, a);
+            scale_mode(&mut g, 0, 1, b);
+            scale_mode(&mut g, 0, 2, c);
+            scale_mode(&mut g, 5, 0, -1);
+            scale_mode(&mut g, 5, 2, -1);
+            g.terms.swap(0, 6);
+            g.neg.swap(0, 6);
+            g.verify().unwrap();
+            assert_eq!(g.fingerprint(), f3_fp, "F3 gauge ({a},{b},{c}) changed fingerprint");
+        }
+        let mut f3_bad = f3.clone();
+        scale_mode(&mut f3_bad, 0, 2, -1);
+        assert!(f3_bad.verify().is_err());
+        assert_ne!(f3_bad.fingerprint(), f3_fp);
+
+        // F5: all 16 unit scalings (alpha*u, beta*v, (alpha*beta)^-1*w) with alpha, beta in {±1, ±2}.
+        let f5 = Scheme { ring: Ring::F5, two: vec![[0; 3]; f3.rank()], ..f3.clone() };
+        f5.verify().unwrap();
+        let f5_fp = f5.fingerprint();
+        let inv5 = |x: i32| match x { 1 => 1, -1 => -1, 2 => -2, -2 => 2, _ => unreachable!() };
+        let mul5 = |x: i32, y: i32| [0, 1, 2, -2, -1][(x * y).rem_euclid(5) as usize];
+        for &a in &[1, -1, 2, -2] {
+            for &b in &[1, -1, 2, -2] {
+                let c = inv5(mul5(a, b));
+                let mut g = f5.clone();
+                scale_mode(&mut g, 0, 0, a);
+                scale_mode(&mut g, 0, 1, b);
+                scale_mode(&mut g, 0, 2, c);
+                scale_mode(&mut g, 3, 0, 2);
+                scale_mode(&mut g, 3, 1, -2); // 2 * (-2) = -4 = 1 mod 5
+                g.terms.swap(0, 4);
+                g.neg.swap(0, 4);
+                g.two.swap(0, 4);
+                g.verify().unwrap();
+                assert_eq!(g.fingerprint(), f5_fp, "F5 gauge ({a},{b},{c}) changed fingerprint");
+            }
+        }
+        let mut f5_bad = f5.clone();
+        scale_mode(&mut f5_bad, 0, 0, 2);
+        scale_mode(&mut f5_bad, 0, 1, 2); // 2*2*1 = 4 != 1 mod 5
+        assert!(f5_bad.verify().is_err());
+        assert_ne!(f5_bad.fingerprint(), f5_fp);
+
+        // F2 legacy fingerprint compatibility.
+        let f2 = Scheme::naive(Format::new(3, 3, 3).unwrap());
+        let mut f2_terms = f2.terms.clone();
+        f2_terms.sort_unstable();
+        let legacy_f2 = f2_terms.iter().flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, &m| {
+            (h ^ m as u64).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17)
+        });
+        assert_eq!(f2.fingerprint(), legacy_f2);
     }
 }

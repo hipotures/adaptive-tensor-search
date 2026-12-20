@@ -144,7 +144,7 @@ pub(crate) const FEATURE_NAMES: [&str; FEATURES] = [
     "max_shared_group", "plateau_age", "last_reduction_rate", "last_reset_rate",
     "Settle", "GroupReduce", "Cyclic", "Smem", "Shuffle", "BurstPlus", "AutoProbe",
     "SparseLam", "AnnealLam", "SparsePlus", "OverlapPlus", "AdaptiveOverlap",
-    "SplitPlus", "MinModeOverlap", "DualOrient", "TrueSplit", "BigBurst", "AnchorDrift",
+    "SplitPlus", "MinModeOverlap", "DualOrient", "TrueSplit", "BigBurst", "AnchorDrift", "Tabu",
     "slack", "plateau_limit",
 ];
 
@@ -387,10 +387,10 @@ impl Policy{
             for _ in 0..24{
                 let mut a=parent;
                 match rng.gen_range(0..4){
-                    0=>{let bits=[2,4,16,32,64,512,1024,2048,4096,8192,16384,32768,65536,131072];a.flags^=bits[rng.gen_range(0..bits.len())];}
+                    0=>{let bits=[2,4,16,32,64,512,1024,2048,4096,8192,16384,32768,65536,131072,262144];a.flags^=bits[rng.gen_range(0..bits.len())];}
                     1=>a.slack=rng.gen_range(2..=12),
                     2=>a.plateau=[5000,10000,20000,50000,100000][rng.gen_range(0..5)],
-                    _=>{let other=self.arms[rng.gen_range(0..self.arms.len())];let mask=rng.gen::<u32>()&((1<<18)-1);a.flags=(parent.flags&mask)|(other.flags&!mask);}
+                    _=>{let other=self.arms[rng.gen_range(0..self.arms.len())];let mask=rng.gen::<u32>()&((1<<19)-1);a.flags=(parent.flags&mask)|(other.flags&!mask);}
                 }
                 if a.valid(self.ring)&&!self.arms.contains(&a)&&!candidates.contains(&a){candidates.push(a);}
             }
@@ -452,9 +452,11 @@ mod tests{
     #[test]fn importance_mapping_and_normalization(){
         let mut scores=vec![0.0;FEATURES];scores[0]=1.0;scores[CONTEXT+17]=3.0;
         let rows=importance_rows(Method::FrontierMl,"GBDT","test",&scores);
-        assert_eq!(rows.len(),35);assert_eq!(rows[0].feature,"dim_a");
+        assert_eq!(rows.len(),FEATURES);assert_eq!(rows[0].feature,"dim_a");
         assert_eq!(rows[CONTEXT+17].feature,"AnchorDrift");
         assert_eq!(rows[CONTEXT+17].group,"action");
+        assert_eq!(rows[CONTEXT+18].feature,"Tabu");
+        assert_eq!(rows[CONTEXT+18].group,"action");
         assert!((rows.iter().map(|r|r.share_pct).sum::<f64>()-100.0).abs()<1e-9);
         assert_eq!(rows[0].share_pct,25.0);
         assert!(importance_rows(Method::Neural,"MLP","test",&vec![0.0;FEATURES]).iter().all(|r|r.share_pct==0.0));

@@ -51,7 +51,7 @@ fn effective_state(m:Method,b:&Budget)->&'static str{
 }
 fn worst_resident_bytes(s:&Scheme,walkers:u32,arms:usize)->u64{
     let width=s.fmt.dims().into_iter().max().unwrap();
-    let (slots,word)=if width>64{(32u64,32u64)}else if s.ring==Ring::F5{(((s.rank() as u64+13).div_ceil(32)).max(2),32)}else{
+    let (slots,word)=if width>64{(32u64,32u64)}else if s.ring==Ring::F5{(((s.rank() as u64+13).div_ceil(32)).max(2),if width>32{32}else{16})}else{
         (((s.rank() as u64+13).div_ceil(32)).max(if width>32{2}else{1}),if width>32{16}else{8})
     };
     // Two term planes and the rank, RNG, plateau and counter buffers from fg_create.
@@ -135,6 +135,58 @@ fn data_row(m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64
         "positive_labels":p.history.iter().filter(|o|o.label()==Some(1.0)).count(),"fits":p.fits}))
 }
 fn rank_row(elapsed:f64,kernel:f64,rank:usize)->Value{json!({"time":telemetry::now(),"elapsed_s":elapsed,"kernel_s":kernel,"rank":rank})}
+fn dynamics_row(elapsed:f64,mod_rank:usize,lifted_rank:Option<usize>,counts:&Count,harvest_queued:u64)->Value{
+    json!({"time":telemetry::now(),"elapsed_s":elapsed,"mod_rank":mod_rank,"lifted_rank":lifted_rank,
+        "resets":counts.resets,"reductions":counts.reductions,"harvest_queued":harvest_queued})
+}
+fn a2_run_id()->String{std::env::var("A2_RUN_ID").ok().filter(|s|!s.trim().is_empty()).unwrap_or_else(||"-".into())}
+#[derive(Default,Serialize,Deserialize)]
+struct LiftTotals{
+    tested:u64,
+    mod4_pass:u64,
+    lifted:u64,
+    best_lifted_rank:Option<usize>,
+    best_maxden:Option<u64>,
+    buckets:BTreeMap<usize,[u64;5]>, // tested, general_mod4, ternary_mod4, lifted_zt, lifted
+    funnel:Vec<Value>,
+}
+impl LiftTotals{
+    fn record(&mut self,rank:usize,report:&Value){
+        self.tested+=1;
+        let d=&report["diagnostics"];
+        let gen4=d["ternary_mod4"].as_bool().unwrap_or(false)
+            ||d["support_mod_p2"].as_bool().unwrap_or(false)
+            ||d["full_mod_p2"].as_bool().unwrap_or(false);
+        let tern4=d["ternary_mod4"].as_bool().unwrap_or(false);
+        let verified=report["status"]=="verified";
+        let is_zt=verified&&report["witness_ring"]=="ZT";
+        if gen4{self.mod4_pass+=1;}
+        if verified{
+            self.lifted+=1;
+            let maxden=if is_zt{Some(1)}else{d["max_den"].as_u64().or_else(||d["hensel"]["denominator"].as_u64())};
+            if self.best_lifted_rank.is_none_or(|best|rank<best){
+                self.best_lifted_rank=Some(rank);
+                self.best_maxden=maxden;
+            }else if self.best_lifted_rank==Some(rank){
+                match (self.best_maxden,maxden){
+                    (Some(cur),Some(new)) if new<cur=>{self.best_maxden=Some(new);}
+                    (None,Some(new))=>{self.best_maxden=Some(new);}
+                    _=>{}
+                }
+            }
+        }
+        let b=self.buckets.entry(rank).or_insert([0;5]);
+        b[0]+=1;
+        if gen4{b[1]+=1;}
+        if tern4{b[2]+=1;}
+        if is_zt{b[3]+=1;}
+        if verified{b[4]+=1;}
+        self.funnel.push(json!({"time":telemetry::now(),"tested":self.tested,"mod4_pass":self.mod4_pass,"lifted":self.lifted,"harvest_queued":0}));
+    }
+    fn bucket_rows(&self)->Vec<Value>{
+        self.buckets.iter().map(|(&r,e)|json!({"rank":r,"tested":e[0],"general_mod4":e[1],"ternary_mod4":e[2],"lifted_zt":e[3],"lifted":e[4]})).collect()
+    }
+}
 #[derive(Default,Serialize,Deserialize)]
 struct Dashboard{
     arms:BTreeMap<String,Vec<Value>>,
@@ -144,6 +196,8 @@ struct Dashboard{
     importance:BTreeMap<String,Vec<Value>>,
     #[serde(default)] budget_states:BTreeMap<String,Value>,
     #[serde(default)] plan_progress:Option<Value>,
+    #[serde(default)] run_kpis:Option<Value>,
+    #[serde(default)] lift_totals:LiftTotals,
 }
 impl Dashboard{
     fn datasets(&self,d:&mut Map<String,Value>){
@@ -152,6 +206,9 @@ impl Dashboard{
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
         d.insert("budget-state".into(),json!(self.budget_states.values().collect::<Vec<_>>()));
         if let Some(row)=&self.plan_progress{d.insert("plan-progress".into(),json!([row]));}
+        if let Some(kpi)=&self.run_kpis{d.insert("run-kpis".into(),json!([kpi]));}
+        d.insert("lift-funnel-v1".into(),json!(self.lift_totals.funnel));
+        d.insert("rank-buckets-v1".into(),json!(self.lift_totals.bucket_rows()));
         for group in ["context","action"] {
             d.insert(format!("importance-{group}"),json!(self.importance.values().flatten().filter(|v|v["group"]==group).collect::<Vec<_>>()));
         }
@@ -163,7 +220,7 @@ fn target_rows(prior:&[Outcome],current:Option<(&str,Option<f64>)>)->Value{
     json!(rows)
 }
 fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usize,counts:&Count,plateau:f64,
-    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,arm_kernel:&[f64],
+    policy:&Policy,selected:usize,ranks:&[i32],prior:&[Outcome],c:&Case,hit:Option<f64>,progress:&mut Vec<Value>,dynamics:&mut Vec<Value>,arm_kernel:&[f64],
     rank_events:&[Value],dashboard:&mut Dashboard,previous_sample:&mut (u64,f64),state:&StateMetrics){
     let Some(publi)=publisher else{return};
     let mut d=Map::new();
@@ -174,6 +231,25 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     progress.push(v);
     if progress.len()>1000{let n=progress.len();*progress=progress.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
     d.insert(k,json!(progress));
+    let lifted_rank=if c.ring==core::SearchRing::Zt{Some(best)}else{dashboard.lift_totals.best_lifted_rank};
+    let maxden=if c.ring==core::SearchRing::Zt{Some(1)}else{dashboard.lift_totals.best_maxden};
+    dynamics.push(dynamics_row(elapsed,best,lifted_rank,counts,0));
+    if dynamics.len()>1000{let n=dynamics.len();*dynamics=dynamics.drain(..).enumerate().filter_map(|(i,r)|(i%2==0||i==n-1).then_some(r)).collect();}
+    d.insert(format!("dynamics-v1-{}",m.name()),json!(dynamics));
+    dashboard.run_kpis=Some(json!({
+        "best_rank":best,
+        "best_lifted_rank":lifted_rank,
+        "best_maxden":maxden,
+        "flips_per_s":if kernel>0.0{Some(counts.flips as f64/kernel)}else{None},
+        "flips_exact":counts.flips.to_string(),
+        "resets":counts.resets,
+        "reductions":counts.reductions,
+        "tested":dashboard.lift_totals.tested,
+        "mod4_pass":dashboard.lift_totals.mod4_pass,
+        "lifted":dashboard.lift_totals.lifted,
+        "harvest_queued":0,
+        "a2_run_id":a2_run_id()
+    }));
     let mut events=rank_events.to_vec();
     events.push(rank_row(elapsed,kernel,best));
     d.insert(format!("rank-events-{}",m.name()),json!(events));
@@ -246,11 +322,11 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut epoch=0usize;let mut single:Option<Pop>=None;
     let mut pops:Vec<Option<Pop>>=(0..policy.arms.len()).map(|_|None).collect();
     let mut last_ranks=vec![];let mut selected=0usize;
-    let mut progress=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
+    let mut progress=Vec::new();let mut dynamics=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
     let mut rank_events=vec![rank_row(0.0,0.0,initial.rank())];let mut previous_sample=(0u64,0.0f64);
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
     dashboard.budget_states.insert(m.name().into(),time_control.row(m,t0.elapsed().as_secs_f64(),0.0,initial.rank(),&gains));
-    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+    publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
     loop{
         if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
@@ -400,7 +476,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         if t-last_publish>=30.0||epoch==0{
             last_ranks=if keep||m==Method::Population{pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()}else{pop.g.best_ranks().map_err(anyhow::Error::msg)?};
             dashboard.budget_states.insert(m.name().into(),time_control.row(m,t,last_improvement,initial.rank(),&gains));
-            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+            publish(publi,m,t,kernel,best.rank(),&counters,(t-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
             last_publish=t;
         }
         epoch+=1;
@@ -447,7 +523,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms+time_control.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
-    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
+    publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;budget_log.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
     if publi.is_some(){pretty(&trial_dir.join("dashboard.json"),dashboard)?;}
@@ -593,12 +669,26 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                 }};
                 if manifest.budget.auto_lift && c.ring!=core::SearchRing::Zt {
                     let attempt_dir=dir.join(&r.attempt);
-                    if !attempt_dir.join("lift.json").is_file(){
+                    let lift_path=attempt_dir.join("lift.json");
+                    let report=if !lift_path.is_file(){
                         let best=crate::export::scheme(&attempt_dir.join("best.scheme.txt"),r.best_rank as u64,&r.best_hash,&c.format,c.ring.engine())?;
-                        let report=crate::lifting::run(root,&best,&attempt_dir,manifest.budget.publish_catalog,
+                        let rep=crate::lifting::run(root,&best,&attempt_dir,manifest.budget.publish_catalog,manifest.budget.f3_quad,
                             json!({"source_revision":manifest.source_revision,"campaign":run.file_name().and_then(|n|n.to_str()),
                                 "case":c.id,"repeat":repeat,"policy":method.name(),"seed":r.seed}))?;
-                        println!("[lift] {}",report);
+                        println!("[lift] {}",rep);
+                        Some(rep)
+                    }else{
+                        serde_json::from_slice(&fs::read(&lift_path)?).ok()
+                    };
+                    if let Some(rep)=report{
+                        dashboard.lift_totals.record(r.best_rank,&rep);
+                        if let Some(kpi)=dashboard.run_kpis.as_mut(){
+                            kpi["best_lifted_rank"]=json!(dashboard.lift_totals.best_lifted_rank);
+                            kpi["best_maxden"]=json!(dashboard.lift_totals.best_maxden);
+                            kpi["tested"]=json!(dashboard.lift_totals.tested);
+                            kpi["mod4_pass"]=json!(dashboard.lift_totals.mod4_pass);
+                            kpi["lifted"]=json!(dashboard.lift_totals.lifted);
+                        }
                     }
                 }
                 done.push(r.clone());all.push(r);

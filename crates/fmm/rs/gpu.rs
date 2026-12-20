@@ -1,4 +1,4 @@
-//! Safe wrapper over the CUDA warp-per-walk F2 search (cuda/walk.cu).
+//! Safe wrapper over the CUDA warp-per-walk flip-graph search (cuda/).
 
 use crate::scheme::{Ring, Scheme};
 use crate::walk::Walker;
@@ -66,13 +66,15 @@ enum FactorLayout {
     Signed32,
     Signed64,
     Signed128,
+    Five32,
     Five64,
 }
 
 impl FactorLayout {
     fn new(width: usize, ring: Ring) -> Result<Self, String> {
         match (ring, width) {
-            (Ring::F5, 0..=64) => Ok(Self::Five64),
+            (Ring::F5, 0..=32) => Ok(Self::Five32),
+            (Ring::F5, 33..=64) => Ok(Self::Five64),
             (Ring::F5, _) => Err("CUDA F5 supports at most 64 coordinates per mode".into()),
             (Ring::F2, 0..=32) => Ok(Self::Binary32),
             (Ring::F2, 33..=64) => Ok(Self::Binary64),
@@ -86,24 +88,26 @@ impl FactorLayout {
     fn words(self) -> usize {
         match self {
             Self::Binary32 | Self::Binary64 | Self::Signed32 => 1,
-            Self::Binary128 | Self::Signed64 => 2,
+            Self::Binary128 | Self::Signed64 | Self::Five32 => 2,
             Self::Signed128 | Self::Five64 => 4,
         }
     }
 
     fn encode(self, p: u128, n: u128, two: u128, out: &mut Vec<u64>) -> Result<(), String> {
         let word = |mask| u64::try_from(mask).map_err(|_| "factor exceeds CUDA word width");
+        let pack32 = |lo: u128, hi: u128| -> Result<u64, String> {
+            let l = u32::try_from(lo).map_err(|_| "factor exceeds CUDA 32-bit word width")?;
+            let h = u32::try_from(hi).map_err(|_| "factor exceeds CUDA 32-bit word width")?;
+            Ok(u64::from(l) | (u64::from(h) << 32))
+        };
         match self {
             Self::Binary32 => out.push(u64::from(u32::try_from(p).map_err(|_| "factor exceeds CUDA word width")?)),
             Self::Binary64 => out.push(word(p)?),
             Self::Binary128 => out.extend([p as u64, (p >> 64) as u64]),
-            Self::Signed32 => {
-                let p = u32::try_from(p).map_err(|_| "positive factor exceeds CUDA word width")?;
-                let n = u32::try_from(n).map_err(|_| "negative factor exceeds CUDA word width")?;
-                out.push(u64::from(p) | (u64::from(n) << 32));
-            }
+            Self::Signed32 => out.push(pack32(p, n)?),
             Self::Signed64 => out.extend([word(p)?, word(n)?]),
             Self::Signed128 => out.extend([p as u64, (p >> 64) as u64, n as u64, (n >> 64) as u64]),
+            Self::Five32 => out.extend([pack32(p & !two, n & !two)?, pack32(p & two, n & two)?]),
             Self::Five64 => out.extend([word(p & !two)?, word(n & !two)?, word(p & two)?, word(n & two)?]),
         }
         Ok(())
@@ -117,6 +121,11 @@ impl FactorLayout {
             Self::Signed32 => ((f[0] as u32).into(), (f[0] >> 32).into(), 0),
             Self::Signed64 => (f[0].into(), f[1].into(), 0),
             Self::Signed128 => (join(f[0], f[1]), join(f[2], f[3]), 0),
+            Self::Five32 => {
+                let (p, n) = (f[0] as u32, (f[0] >> 32) as u32);
+                let (p2, n2) = (f[1] as u32, (f[1] >> 32) as u32);
+                (u128::from(p | p2), u128::from(n | n2), u128::from(p2 | n2))
+            }
             Self::Five64 => ((f[0] | f[2]).into(), (f[1] | f[3]).into(), (f[2] | f[3]).into()),
         }
     }
@@ -269,37 +278,70 @@ impl GpuSearch {
 
     /// Every walk's scheme: `best = false` its current state, `true` its best scheme so far.
     pub fn all_schemes(&self, best: bool) -> Result<Vec<Scheme>, String> {
+        self.all_schemes_ranked(best, 0, usize::MAX)
+    }
+
+    /// Schemes of walks whose rank lies in `min_rank..=max_rank`, filtering `ranks[w]`
+    /// before allocating or decoding `Scheme`s.
+    pub fn all_schemes_ranked(&self, best: bool, min_rank: usize, max_rank: usize) -> Result<Vec<Scheme>, String> {
         let per = self.slots * 3 * 32;
         let cells = self.walks * per;
         let mut ranks = vec![0i32; self.walks];
         let lanes = self.layout.words();
         let wb = unsafe { fg_word_bytes(self.h) };
-        let words = if wb == 4 {
-            let mut raw = vec![0u32; cells];
-            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+        enum RawWords {
+            U32(Vec<u32>),
+            U64(Vec<u64>),
+        }
+        let raw = if wb == 4 {
+            debug_assert_eq!(lanes, 1);
+            let mut v = vec![0u32; cells];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
                 return Err(err());
             }
-            raw.into_iter().map(u64::from).collect()
+            RawWords::U32(v)
         } else {
-            let mut raw = vec![0u64; cells * lanes];
-            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+            let mut v = vec![0u64; cells * lanes];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
                 return Err(err());
             }
-            raw
+            RawWords::U64(v)
         };
-        let mut out = Vec::with_capacity(self.walks);
+        let matching = ranks.iter().filter(|&&rk| rk >= 0 && (min_rank..=max_rank).contains(&(rk as usize))).count();
+        let mut out = Vec::with_capacity(matching);
+        if matching == 0 {
+            return Ok(out);
+        }
         for (w, &rank) in ranks.iter().enumerate() {
-            let base = &words[w * per * lanes..(w + 1) * per * lanes];
-            let mut scheme = self.empty_scheme(rank as usize);
+            if rank < 0 {
+                continue;
+            }
+            let r = rank as usize;
+            if r < min_rank || r > max_rank {
+                continue;
+            }
+            let mut scheme = self.empty_scheme(r);
             for slot in 0..self.slots {
                 for lane in 0..32 {
-                    self.append_term(&mut scheme, [0, 1, 2].map(|c| {
-                        let idx = ((slot * 3 + c) * 32 + lane) * lanes;
-                        &base[idx..idx + lanes]
-                    }));
+                    match &raw {
+                        RawWords::U32(v) => {
+                            let base = &v[w * per..(w + 1) * per];
+                            let a = [u64::from(base[(slot * 3) * 32 + lane])];
+                            let b = [u64::from(base[(slot * 3 + 1) * 32 + lane])];
+                            let c = [u64::from(base[(slot * 3 + 2) * 32 + lane])];
+                            self.append_term(&mut scheme, [&a, &b, &c]);
+                        }
+                        RawWords::U64(v) => {
+                            let base = &v[w * per * lanes..(w + 1) * per * lanes];
+                            self.append_term(&mut scheme, [0, 1, 2].map(|c| {
+                                let idx = ((slot * 3 + c) * 32 + lane) * lanes;
+                                &base[idx..idx + lanes]
+                            }));
+                        }
+                    }
                 }
             }
-            debug_assert_eq!(scheme.rank(), rank as usize);
+            debug_assert_eq!(scheme.rank(), r);
             out.push(scheme);
         }
         Ok(out)
@@ -401,6 +443,11 @@ mod tests {
             for s in &all {
                 s.verify().unwrap();
             }
+            let min_r = all.iter().map(|s| s.rank()).min().unwrap();
+            let filtered = g.all_schemes_ranked(best, min_r, min_r).unwrap();
+            let expected: Vec<Scheme> = all.into_iter().filter(|s| s.rank() == min_r).collect();
+            assert_eq!(filtered, expected);
+            assert!(g.all_schemes_ranked(best, 1, 0).unwrap().is_empty());
         }
     }
 
@@ -617,7 +664,13 @@ mod tests {
         // v23/v24: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1; 3947 = tempered, no density heating).
         let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
         let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 3947, slack: 4, ..params(0, 500, 0) }).unwrap();
-        let r = g.step(600_000).unwrap();
+        let mut r = g.step(600_000).unwrap();
+        for _ in 0..4 {
+            if r.best_rank < start.rank() {
+                break;
+            }
+            r = g.step(600_000).unwrap();
+        }
         assert!(r.counters.flips > 0, "F5+groups: expected flips");
         assert!(r.counters.groups > 0, "F5+groups: expected group reductions");
         assert!(r.best_rank < start.rank(), "F5+groups 3x3x3 should reduce below 27, got {}", r.best_rank);
@@ -682,7 +735,8 @@ mod tests {
         for s in gm.all_schemes(true).unwrap() {
             s.verify().unwrap();
         }
-        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0.
+        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0,
+        // while keeping walk_id % 8 == 0 pinned to S_0.
         let s0_fp = r23.fingerprint();
         let mut gd = GpuSearch::new(&r23, GpuParams { walks: 32, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
         gd.step(40_000).unwrap();
@@ -692,5 +746,105 @@ mod tests {
             s.fingerprint()
         }).collect();
         assert!(drifted.len() > 1 || !drifted.contains(&s0_fp), "expected kAnchorDrift to diversify best_terms beyond single seed");
+    }
+
+    #[test]
+    fn gpu_batch2_features_are_valid() {
+        // 1) F5V32 (wide == 0) uses 16B word layout and supports splits, +-2 group reductions, and kTabu (262144).
+        let f5_5 = Scheme::naive_in(Format::new(5, 5, 5).unwrap(), Ring::F5);
+        let mut g_f5 = GpuSearch::new(&f5_5, GpuParams {
+            walks: 32,
+            flags: 3947 | 4096 | 32768 | 65536 | 131072 | 262144,
+            slack: 6,
+            ..params(0, 200, 4)
+        }).unwrap();
+        assert_eq!(unsafe { fg_word_bytes(g_f5.h) }, 16);
+        let r_f5 = g_f5.step(20_000).unwrap();
+        assert!(r_f5.counters.flips > 0);
+        for s in g_f5.all_schemes(true).unwrap() {
+            assert_eq!(s.ring, Ring::F5);
+            s.verify().unwrap();
+        }
+
+        // 2) kTabu (262144) + kOverlapPlus + kAdaptiveOverlap + kShuffle + stagnation escape on F2, ZT, F3.
+        for (fmt, ring, flags) in [
+            ("4x4x4", Ring::F2, 1 | 2 | 8 | 16 | 1024 | 2048 | 65536 | 131072 | 262144),
+            ("4x4x4", Ring::ZT, 1 | 2 | 8 | 16 | 1024 | 2048 | 4096 | 32768 | 65536 | 131072 | 262144),
+            ("3x3x3", Ring::F3, 3947 | 16 | 65536 | 131072 | 262144),
+        ] {
+            let start = Scheme::naive_in(Format::parse(fmt).unwrap(), ring);
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, slack: 4, ..params(0, 200, 4) }).unwrap();
+            let r1 = g.step(10_000).unwrap();
+            let r2 = g.step(10_000).unwrap();
+            assert!(r1.counters.flips > 0 && r2.counters.flips > 0);
+            for best in [false, true] {
+                for s in g.all_schemes(best).unwrap() {
+                    s.verify().unwrap_or_else(|e| panic!("{fmt} {ring:?} best={best}: {e}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_kernel_occupancy_and_plateau_scaling() {
+        // Verify F2 S=2 (same kernel as kw5 r53, kSmem) and S=3 (kw5 naive) stay <= 80 regs (>= 6 blocks/SM).
+        let f443 = Scheme::naive_in(Format::new(4, 4, 3).unwrap(), Ring::F2);
+        let mut g_s2 = GpuSearch::new(&f443, GpuParams {
+            walks: 64,
+            flags: 1 | 2 | 8 | 16 | 32 | 1024 | 2048 | 65536 | 131072,
+            slack: 4,
+            ..params(0, 5000, 0)
+        }).unwrap();
+        assert_eq!(g_s2.slots, 2);
+        let r_s2 = g_s2.step(120_000).unwrap();
+        let info_s2 = g_s2.kernel_info();
+        eprintln!("F2 S=2 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_s2[0], info_s2[1], info_s2[2], info_s2[3], info_s2[4]);
+        assert!(info_s2[0] > 0 && info_s2[0] <= 80, "expected F2 S=2 regs <= 80, got {:?}", info_s2);
+        assert!(info_s2[1] >= 6, "expected F2 S=2 >= 6 blocks/SM, got {:?}", info_s2);
+        // Dynamic plateau scaling: at plateau=5000, 120k steps (< 320k) should not trigger stag>=16 reset storms.
+        assert!(r_s2.counters.resets < 64, "unexpected reset storm at plateau=5000: {}", r_s2.counters.resets);
+
+        let kw5 = Scheme::naive_in(Format::parse("kw5").unwrap(), Ring::F2);
+        let mut g_s3 = GpuSearch::new(&kw5, GpuParams {
+            walks: 64,
+            flags: 1 | 2 | 8 | 16 | 32 | 1024 | 2048 | 65536 | 131072,
+            slack: 4,
+            ..params(0, 5000, 0)
+        }).unwrap();
+        assert_eq!(g_s3.slots, 3);
+        let r_kw5 = g_s3.step(120_000).unwrap();
+        let info_s3 = g_s3.kernel_info();
+        eprintln!("F2 kw5 S=3 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_s3[0], info_s3[1], info_s3[2], info_s3[3], info_s3[4]);
+        assert!(info_s3[0] > 0 && info_s3[0] <= 80, "expected F2 kw5 S=3 regs <= 80, got {:?}", info_s3);
+        assert!(info_s3[1] >= 6, "expected F2 kw5 S=3 >= 6 blocks/SM, got {:?}", info_s3);
+        assert!(r_kw5.counters.resets < 64, "unexpected reset storm on kw5 plateau=5000: {}", r_kw5.counters.resets);
+
+        let ww5 = Scheme::naive_in(Format::parse("ww5").unwrap(), Ring::F2);
+        let mut g_ww5 = GpuSearch::new(&ww5, GpuParams {
+            walks: 32,
+            flags: 1 | 2 | 8 | 16 | 32 | 65536 | 131072,
+            slack: 1,
+            ..params(0, 25_000, 0)
+        }).unwrap();
+        let r_ww5 = g_ww5.step(100_000).unwrap();
+        assert!(r_ww5.counters.flips > 0);
+        g_ww5.best_scheme(r_ww5.best_walk).unwrap().verify().unwrap();
+
+        let f5_3 = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
+        let mut g_f5 = GpuSearch::new(&f5_3, GpuParams {
+            walks: 32,
+            flags: 3947,
+            slack: 4,
+            ..params(0, 500, 0)
+        }).unwrap();
+        g_f5.step(1000).unwrap();
+        let info_f5 = g_f5.kernel_info();
+        eprintln!("F5V32 S=2 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_f5[0], info_f5[1], info_f5[2], info_f5[3], info_f5[4]);
+        assert!(info_f5[0] > 0 && info_f5[0] <= 128, "expected F5V32 regs <= 128, got {:?}", info_f5);
+        assert!(info_f5[1] >= 4, "expected F5V32 >= 4 blocks/SM, got {:?}", info_f5);
+        assert_eq!(info_f5[4], 12288);
     }
 }

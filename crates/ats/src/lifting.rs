@@ -89,7 +89,7 @@ pub fn rational_text(input: &Scheme, terms: &RationalTerms, name: &str) -> Strin
     text
 }
 
-fn attempt(input: &Scheme) -> Result<(Option<Witness>, Value)> {
+fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
     input.verify().map_err(anyhow::Error::msg)?;
     let (rational, diagnostics) = match input.ring {
         Ring::F2 => {
@@ -142,10 +142,11 @@ fn attempt(input: &Scheme) -> Result<(Option<Witness>, Value)> {
             (terms, diagnostics)
         }
         Ring::F3 | Ring::F5 => {
-            let r = f3lift::f3_support_lift_attempts(input, 1);
+            let r = f3lift::f3_support_lift_attempts(input, 1, f3_quad);
             let d = json!({"support_mod_p2":r.supp_mod9,"full_mod_p2":r.full_mod9,"lifted_steps":r.lifted_steps,
                 "step2_obstructions":if r.step2_obs==usize::MAX{None}else{Some(r.step2_obs)},
-                "reconstruction_failures":r.recon_fails,"verification_failed":r.verify_failed});
+                "reconstruction_failures":r.recon_fails,"verification_failed":r.verify_failed,
+                "max_den":r.max_den,"quad_search":f3_quad});
             (r.rational, d)
         }
         Ring::ZT => bail!("lifting requires an F2, F3 or F5 witness"),
@@ -167,13 +168,14 @@ pub fn run(
     input: &Scheme,
     out: &Path,
     publish: bool,
+    f3_quad: bool,
     mut provenance: Value,
 ) -> Result<Value> {
     let t0 = Instant::now();
     let input_hash = core::digest(input.to_text("ats", "canonical serialization").as_bytes());
     provenance["lift_input_sha256"] = json!(input_hash);
     provenance["lift_input_ring"] = json!(input.ring.name());
-    let result = attempt(input);
+    let result = attempt(input, f3_quad);
     let elapsed = t0.elapsed().as_secs_f64();
     let mut report = json!({"input_ring":input.ring.name(),"format":input.fmt.to_string(),
         "rank":input.rank(),"input_sha256":input_hash,"lift_s":elapsed,"publication_requested":publish});
@@ -216,7 +218,7 @@ pub fn run(
     Ok(report)
 }
 
-pub fn command(root: &Path, input: &Path, publish: bool) -> Result<()> {
+pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let scheme = Scheme::parse(&fs::read_to_string(input)?).map_err(anyhow::Error::msg)?;
     scheme
@@ -242,6 +244,7 @@ pub fn command(root: &Path, input: &Path, publish: bool) -> Result<()> {
         &scheme,
         &out,
         publish,
+        f3_quad,
         json!({"source_revision":String::from_utf8_lossy(&revision.stdout).trim()}),
     )?;
     println!(
@@ -266,7 +269,7 @@ mod tests {
     fn small_lifts_in_each_finite_field() {
         for ring in [Ring::F2, Ring::F3, Ring::F5] {
             let s = Scheme::naive_in(Format::parse("2x2x2").unwrap(), ring);
-            let (witness, _) = attempt(&s).unwrap();
+            let (witness, _) = attempt(&s, false).unwrap();
             let Some(Witness::Ternary(z)) = witness else {
                 panic!("expected ternary lift for {ring:?}")
             };
@@ -285,7 +288,7 @@ mod tests {
         s.two[0][2] = p | n;
         s.verify().unwrap();
         assert_ne!(s.residual_z(), 0);
-        let (witness, _) = attempt(&s).unwrap();
+        let (witness, _) = attempt(&s, false).unwrap();
         match witness.expect("expected a 5-adic lift") {
             Witness::Ternary(z) => z.verify().unwrap(),
             Witness::Rational(q) => verify_rational(&s, &q).unwrap(),
@@ -294,7 +297,7 @@ mod tests {
     #[test]
     fn rational_verification_rejects_bad_coefficients() {
         let s = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F3);
-        let mut terms = f3lift::f3_support_lift_attempts(&s, 1).rational.unwrap();
+        let mut terms = f3lift::f3_support_lift_attempts(&s, 1, false).rational.unwrap();
         verify_rational(&s, &terms).unwrap();
         terms[0][0][0].1 = 0;
         assert!(verify_rational(&s, &terms).is_err());
@@ -303,7 +306,7 @@ mod tests {
     #[test]
     fn unreduced_f3_lift_serializes_as_zt() {
         let input = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F3);
-        let mut terms = f3lift::f3_support_lift_attempts(&input, 1).rational.unwrap();
+        let mut terms = f3lift::f3_support_lift_attempts(&input, 1, false).rational.unwrap();
         for (num, den) in terms.iter_mut().flatten().flatten() {
             *num *= 2;
             *den *= 2;
@@ -320,7 +323,7 @@ mod tests {
     #[test]
     fn genuine_q_lift_roundtrips_and_queues_as_rational() {
         let input = Scheme::naive_in(Format::parse("ww4").unwrap(), Ring::F3);
-        let mut terms = f3lift::f3_support_lift_attempts(&input, 1).rational.unwrap();
+        let mut terms = f3lift::f3_support_lift_attempts(&input, 1, false).rational.unwrap();
         for (num, _) in &mut terms[0][0] { *num *= 2; }
         for (_, den) in &mut terms[0][2] { *den *= 2; }
         verify_rational(&input, &terms).unwrap();

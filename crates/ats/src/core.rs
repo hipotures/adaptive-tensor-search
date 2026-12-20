@@ -51,7 +51,7 @@ pub struct Arm { pub flags: u32, pub slack: u32, pub plateau: u64 }
 impl Arm {
     pub fn label(self) -> String { format!("f{}-s{}-p{}", self.flags,self.slack,self.plateau) }
     pub fn valid(self, ring: Ring) -> bool {
-        (ring == Ring::F2 || self.flags & 9 == 9) && self.flags < (1<<18)
+        (ring == Ring::F2 || self.flags & 9 == 9) && self.flags < (1<<19)
         && (ring == Ring::F3 || self.flags & (128|256) == 0)
         && (self.flags & (2048|8192) == 0 || self.flags & 1024 != 0)
         && (self.flags & 65536 == 0 || self.flags & 32 != 0)
@@ -70,7 +70,8 @@ pub fn portfolio() -> Vec<Arm> {
     ].into_iter().map(|(flags,slack,plateau)| Arm{flags,slack,plateau}).collect()
 }
 pub const CONTEXT: usize = 15;
-pub const FEATURES: usize = CONTEXT+18+2;
+pub const FLAG_BITS: usize = 19;
+pub const FEATURES: usize = CONTEXT+FLAG_BITS+2;
 pub fn context(s:&Scheme, initial:usize, target:usize, plateau:f64, last_rate:f64, last_reset:f64) -> [f64;CONTEXT] {
     use std::collections::HashMap;
     let dims=s.fmt.dims(); let r=s.rank().max(1);
@@ -97,7 +98,7 @@ pub fn context(s:&Scheme, initial:usize, target:usize, plateau:f64, last_rate:f6
 }
 pub fn features(x:&[f64;CONTEXT],a:Arm)->Vec<f64>{
     let mut v=x.to_vec();
-    v.extend((0..18).map(|i| f64::from((a.flags>>i)&1)));
+    v.extend((0..FLAG_BITS).map(|i| f64::from((a.flags>>i)&1)));
     v.push(a.slack as f64/12.); v.push((a.plateau as f64).ln()/12.);
     v
 }
@@ -124,6 +125,8 @@ mod tests {
                 assert_eq!(Arm{flags:arm.flags|flag,..arm}.valid(ring.engine()),ring==SearchRing::F3);
             }
             assert_eq!(Arm{flags:0,..arm}.valid(ring.engine()),ring==SearchRing::F2);
+            assert!(Arm{flags:arm.flags|262144,..arm}.valid(ring.engine()));
+            assert!(!Arm{flags:1<<19,..arm}.valid(ring.engine()));
             let c=Case{ring,id:"test".into(),suite:"test".into(),format:"2x2x2".into(),seed:None,start_rank:8,target:7};
             assert_eq!(c.load(Path::new(".")).unwrap().ring,ring.engine());
             assert_eq!(serde_json::from_value::<Case>(serde_json::to_value(c).unwrap()).unwrap().ring,ring);

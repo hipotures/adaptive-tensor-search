@@ -487,7 +487,7 @@ mod tests{
     #[test]fn rational_queue_retains_source_ring_and_exact_coefficients(){
         let root=std::env::temp_dir().join(telemetry::id());
         let input=Scheme::naive_in(Format::parse("ww4").unwrap(),Ring::F3);
-        let mut terms=fmm::f3lift::f3_support_lift_attempts(&input,1).rational.unwrap();
+        let mut terms=fmm::f3lift::f3_support_lift_attempts(&input,1,false).rational.unwrap();
         // Gauge one exact factor by 2 and another by 1/2.
         for (num,_) in &mut terms[0][0]{*num*=2;}
         for (_,den) in &mut terms[0][2]{*den*=2;}
