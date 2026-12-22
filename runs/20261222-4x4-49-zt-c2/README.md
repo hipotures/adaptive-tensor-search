@@ -54,3 +54,9 @@ In `legs3-c2/`:
 - `a2` run `ecb40dd9-89a9-4176-99d1-a446015e5581` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-c2-5050-30m`, 50% `legs3_dup3` + 50% `49_156`, `seed=4953`, `flags=524289`, `slack=2`, `plateau=15000`, `plus_denom=150`, `1803.3s`, `DONE exit=0`, Visualis `pending=0 rejected=0 stale=0`).
 - `flips = 197.67B` (`109.65M/s`), `steps = 232.21M/s`, `plus = 1.46B`, `resets = 120,690`, **`dup_hits = 56,780,879` (22.7x higher than `34513f00`)**, `dup_max = 3`, `max_d = 48`, `nnz = 570` (no `dup_max >= 4` / `max_d <= 47` escape at `slack = 2`).
 - **Interpretation:** With `slack = 2`, 50% of walks repeatedly collapse back into the same `dup_max = 3` basin (`56.8M` hits). Breaking through `max_d <= 47` (`k = 13` vs. `KS^2`) requires deeper plus-transitions (`--slack 3` or `4`, i.e., `49 -> 52/53 -> flips -> 49`) or lifting duplicate-rich `F_2`/`F_3` states to `Z_T`.
+
+## Follow-Up `slack = 4` Multi-Start Plateau (`b9c31980`)
+
+- `a2` run `b9c31980-4d70-474c-9512-8bd979eb9a23` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-c2-slack4-30m`, 50% `legs3_dup3` + 50% `49_156`, `seed=4954`, `flags=524289`, `slack=4`, `plateau=15000`, `plus_denom=150`, `1800.16s`, `DONE exit=0`, Visualis `pending=0 rejected=0 stale=0`).
+- `flips = 198.06B` (`110.05M/s`), `steps = 232.60M/s`, `plus = 1.458B`, `red_best = 1.454B` (`808k/s` — zero collapse vs. `slack = 2`), `resets = 116,310`, `dup_hits = 54,784,267`, `dup_max = 3`, `max_d = 48`, `nnz = 570`.
+- **Interpretation:** Both `slack = 2` (`56.8M` hits) and `slack = 4` (`54.8M` hits) plateau cleanly at `dup_max = 3` (`d = (48, 48, 48)`) over `Z_T`. Next pivot for `max_d <= 47` is duplicate maximization over `F_2`/`F_3` followed by lifting to `Z_T`.

@@ -609,6 +609,32 @@
       "c": 5.727273,
       "floor_core": 132,
       "verified": "ats slp-audit (Brent + SLP)"
+    },
+    {
+      "id": "ats-48-z12-d18-18-32",
+      "source": "ats",
+      "date_utc": "2026-12-22T18:46:00Z",
+      "base_scheme": "Dumas et al. arXiv:2609.12027 / PLinOpt 4x4x4_48_203 (AlphaEvolve orbit)",
+      "ats_commit": "57ddc62",
+      "dims": "4x4x4",
+      "rank": 48,
+      "ring": "Z[1/2]",
+      "basis": "alt-rect-mixed",
+      "d": [18, 18, 32],
+      "core_ops": 112,
+      "core_split": [40, 40, 32],
+      "add_sub": 112,
+      "scalings": 0,
+      "unary_neg": 0,
+      "cob_ops": 139,
+      "cob_split": [39, 37, 63],
+      "one_shot_n4": 251,
+      "c_exact": "17/3",
+      "c": 5.666667,
+      "floor_core": 92,
+      "beats_arxiv_2609_12027_from_n": 64,
+      "path": "runs/20261222-4x4-48-d18-18-32",
+      "verified": "4096-entry exact Q Fraction Brent check (bad=0) + all 6 SLPs strict"
     }
   ]
 }
