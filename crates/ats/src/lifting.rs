@@ -89,8 +89,9 @@ pub fn rational_text(input: &Scheme, terms: &RationalTerms, name: &str) -> Strin
     text
 }
 
-fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
+fn attempt(input: &Scheme, f3_quad: bool, attempts: u32) -> Result<(Option<Witness>, Value)> {
     input.verify().map_err(anyhow::Error::msg)?;
+    let attempts = attempts.max(1);
     let (rational, diagnostics) = match input.ring {
         Ring::F2 => {
             let gen4 = lift::general_mod4(input);
@@ -118,10 +119,10 @@ fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
                 }
                 return Ok((Some(Witness::Ternary(s)), diagnostics));
             }
-            let support = lift::hensel_support_rational(input, 1, input.fingerprint());
+            let support = lift::hensel_support_rational(input, attempts, input.fingerprint());
             let hensel = match support {
                 lift::HenselOutcome::Lifted { .. } => support,
-                _ => lift::hensel_rational(input, 1, input.fingerprint()),
+                _ => lift::hensel_rational(input, attempts, input.fingerprint()),
             };
             let terms = match hensel {
                 lift::HenselOutcome::Lifted { den, terms } => {
@@ -157,7 +158,7 @@ fn attempt(input: &Scheme, f3_quad: bool) -> Result<(Option<Witness>, Value)> {
             (terms, diagnostics)
         }
         Ring::F3 | Ring::F5 => {
-            let r = f3lift::f3_support_lift_attempts(input, 1, f3_quad);
+            let r = f3lift::f3_support_lift_attempts(input, attempts, f3_quad);
             let d = json!({"support_mod_p2":r.supp_mod9,"full_mod_p2":r.full_mod9,"exact_zt":r.exact_zt,
                 "lifted_steps":r.lifted_steps,
                 "step2_obstructions":if r.step2_obs==usize::MAX{None}else{Some(r.step2_obs)},
@@ -185,13 +186,14 @@ pub fn run(
     out: &Path,
     publish: bool,
     f3_quad: bool,
+    attempts: u32,
     mut provenance: Value,
 ) -> Result<Value> {
     let t0 = Instant::now();
     let input_hash = core::digest(input.to_text("ats", "canonical serialization").as_bytes());
     provenance["lift_input_sha256"] = json!(input_hash);
     provenance["lift_input_ring"] = json!(input.ring.name());
-    let result = attempt(input, f3_quad);
+    let result = attempt(input, f3_quad, attempts);
     let elapsed = t0.elapsed().as_secs_f64();
     let mut report = json!({"input_ring":input.ring.name(),"format":input.fmt.to_string(),
         "rank":input.rank(),"input_sha256":input_hash,"lift_s":elapsed,"publication_requested":publish});
@@ -234,7 +236,7 @@ pub fn run(
     Ok(report)
 }
 
-pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool) -> Result<()> {
+pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool, attempts: u32) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let scheme = Scheme::parse(&fs::read_to_string(input)?).map_err(anyhow::Error::msg)?;
     scheme
@@ -261,6 +263,7 @@ pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool) -> Resul
         &out,
         publish,
         f3_quad,
+        attempts,
         json!({"source_revision":String::from_utf8_lossy(&revision.stdout).trim()}),
     )?;
     println!(
@@ -285,7 +288,7 @@ mod tests {
     fn small_lifts_in_each_finite_field() {
         for ring in [Ring::F2, Ring::F3, Ring::F5] {
             let s = Scheme::naive_in(Format::parse("2x2x2").unwrap(), ring);
-            let (witness, _) = attempt(&s, false).unwrap();
+            let (witness, _) = attempt(&s, false, 1).unwrap();
             let Some(Witness::Ternary(z)) = witness else {
                 panic!("expected ternary lift for {ring:?}")
             };
@@ -304,7 +307,7 @@ mod tests {
         s.two[0][2] = p | n;
         s.verify().unwrap();
         assert_ne!(s.residual_z(), 0);
-        let (witness, _) = attempt(&s, false).unwrap();
+        let (witness, _) = attempt(&s, false, 1).unwrap();
         match witness.expect("expected a 5-adic lift") {
             Witness::Ternary(z) => z.verify().unwrap(),
             Witness::Rational(q) => verify_rational(&s, &q).unwrap(),

@@ -40,7 +40,28 @@ cargo run --locked -p ats --no-default-features -- doctor
 | G4 | evolution | bounded legal flag/parameter mutation and recombination, learned surrogate when validated |
 | G5 | population | four independent persistent CUDA contexts, adaptive time allocation, bounded elite re-seeding |
 
-The first implementation restricts benchmark/search to ZT (ternary coefficients, exact integer tensor identity). The vendored FMM executable retains F2/F3/F5 and lifting support; the ATS policy runner does not yet orchestrate cross-ring lifting. G5 allocates GPU time among persistent groups; it is not a per-warp dynamic kernel or simultaneous multi-kernel scheduling. Contexts are retained while inactive, and re-seeding loses the selected group's device state. G1 is an adaptation of the useful primitives, not a byte-for-byte port of the SAT controller.
+ATS supports `zt`, `f2`, `f3`, and `f5` search via `--ring`, CPU lifting via `ats lift --input FILE --attempts N [--f3-quad] [--publish-catalog]` (default 16 attempts), post-trial `--auto-lift`, and the background prioritized Harvester (`--harvest-rank`, `--harvest-min`, `--harvest-every`, `--lift-threads`, `--hensel-attempts`). Paired cross-family joint selection and trained budget datasets currently require `zt`. G5 allocates GPU time among persistent groups; it is not a per-warp dynamic kernel or simultaneous multi-kernel scheduling. Contexts are retained while inactive, and re-seeding loses the selected group's device state. G1 is an adaptation of the useful primitives, not a byte-for-byte port of the SAT controller.
+
+## Algebraic utilities (pure Rust, migrated from RaD)
+
+```bash
+# Reduce a verified ZT or Q (gcd(den, p) == 1) witness into a native F2/F3/F5 seed:
+target/release/ats reduce-mod --input scheme_zt.scheme.txt --ring f2 --out seed_f2.scheme.txt
+
+# Restrict a verified structured scheme from n to n-1 (single --drop M or --drop-all):
+target/release/ats restrict --input kk9_r303_zt.scheme.txt --drop-all --out kk8_best.scheme.txt
+
+# Exact orientation-matched total-order border extension (n -> n+1) for ss, sw, ww:
+target/release/ats border-extend --input ss9_r320_zt.scheme.txt --steps 1 --out ss10_r429_zt.scheme.txt
+
+# Derive exact isomorphic twins (uu<->ut, ug<->gt) for ZT, Fp, or Q schemes:
+target/release/ats twin --input ug9_r325_zt.scheme.txt --out gt9_r325_zt.scheme.txt
+
+# Retry finite-field lifting with configurable Hensel/support attempts:
+target/release/ats lift --input witness_f2.scheme.txt --attempts 16 [--f3-quad] [--publish-catalog]
+```
+
+All four algebraic subcommands verify their output independently before writing. The vendored `fmm` crate also retains `verify-struct`, `st-tower`, `ss-tower`, `assemble`, `assemble-kk`, `rect-seed`, `block-rev`, `border`, and `to-f3`.
 
 ## Experiments
 

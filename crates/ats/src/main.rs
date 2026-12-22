@@ -1,3 +1,4 @@
+mod algebra;
 mod core;
 mod harvester;
 mod lifting;
@@ -68,6 +69,10 @@ struct Budget{
     #[arg(long,default_value_t=4)]
     #[serde(default="default_lift_threads")]
     lift_threads:usize,
+    /// Hensel / support-lifting retry attempts for Harvester and post-trial auto-lift.
+    #[arg(long,default_value_t=harvester::DEFAULT_HENSEL_ATTEMPTS)]
+    #[serde(default="default_hensel_attempts")]
+    hensel_attempts:u32,
     /// Wall seconds per trial (not total campaign time).
     #[arg(long,default_value_t=45.0)]
     seconds:f64,
@@ -153,6 +158,7 @@ fn default_publish_catalog()->bool{true}
 fn default_harvest_min()->usize{1}
 fn default_harvest_every()->u64{4}
 fn default_lift_threads()->usize{4}
+fn default_hensel_attempts()->u32{harvester::DEFAULT_HENSEL_ATTEMPTS}
 fn default_resident_limit()->u64{8192}
 fn default_max_arms()->usize{32}
 fn default_min_dwell_quanta()->usize{1}
@@ -183,6 +189,7 @@ impl Budget{
         if !self.static_arm().valid(self.ring.engine()){bail!("invalid static {} arm: {}",self.ring.name(),self.static_arm().label());}
         if self.ring!=core::SearchRing::Zt && (self.joint_mode!=paired::Mode::Off || self.time_policy.budget_data.is_some()) {bail!("paired and trained budget datasets currently require ZT");}
         if !(1..=64).contains(&self.lift_threads){bail!("lift-threads must be in [1,64]");}
+        if !(1..=256).contains(&self.hensel_attempts){bail!("hensel-attempts must be in [1,256]");}
         if self.harvest_every==0||self.harvest_min==0{bail!("harvest-every and harvest-min must be >= 1");}
         if let Some(hr)=self.harvest_rank{
             if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}
@@ -259,7 +266,35 @@ enum Cmd{
         budget:Budget,
     },
     /// Lift a verified finite-field witness on CPU.
-    Lift{#[arg(long)]input:PathBuf,#[arg(long)]publish_catalog:bool,#[arg(long)]f3_quad:bool},
+    Lift{#[arg(long)]input:PathBuf,#[arg(long)]publish_catalog:bool,#[arg(long)]f3_quad:bool,#[arg(long,default_value_t=16)]attempts:u32},
+    /// Restrict a verified structured scheme from size n to n-1 by dropping one index (or --drop-all).
+    Restrict{
+        #[arg(long)]input:PathBuf,
+        #[arg(long)]op:Option<String>,
+        #[arg(long)]n:Option<usize>,
+        #[arg(long)]drop:Option<usize>,
+        #[arg(long)]drop_all:bool,
+        #[arg(long)]out:Option<PathBuf>,
+    },
+    /// Exact orientation-matched total-order border extension (n -> n+1) for ss, sw, ww.
+    BorderExtend{
+        #[arg(long)]input:PathBuf,
+        #[arg(long)]op:Option<String>,
+        #[arg(long)]n:Option<usize>,
+        #[arg(long,default_value_t=1)]steps:usize,
+        #[arg(long)]out:PathBuf,
+    },
+    /// Reduce a verified ZT or Q (gcd(den, p) == 1) scheme into a native F2, F3, or F5 seed.
+    ReduceMod{
+        #[arg(long)]input:PathBuf,
+        #[arg(long,value_enum)]ring:core::SearchRing,
+        #[arg(long)]out:PathBuf,
+    },
+    /// Derive the exact isomorphic twin (uu<->ut, ug<->gt) for a ZT, Fp, or Q scheme.
+    Twin{
+        #[arg(long)]input:PathBuf,
+        #[arg(long)]out:PathBuf,
+    },
     Resume{#[arg(long)]run:PathBuf},
     /// Import completed trials and/or retry the durable catalog queue without CUDA.
     PublishCatalog{#[arg(long)]run:Vec<PathBuf>,#[arg(long)]paired_data:Vec<PathBuf>},
@@ -346,7 +381,11 @@ fn main()->Result<()>{
             #[cfg(feature="gpu")]{runner::start(&cli.root,vec![c],vec![policy],1,history,budget,context)}
             #[cfg(not(feature="gpu"))]{let _=(policy,history,c,budget,context);bail!("search requires a GPU-enabled build")}
         }
-        Cmd::Lift{input,publish_catalog,f3_quad}=>lifting::command(&cli.root,&input,publish_catalog,f3_quad),
+        Cmd::Lift{input,publish_catalog,f3_quad,attempts}=>lifting::command(&cli.root,&input,publish_catalog,f3_quad,attempts),
+        Cmd::Restrict{input,op,n,drop,drop_all,out}=>algebra::cmd_restrict(&input,op.as_deref(),n,drop,drop_all,out.as_deref()),
+        Cmd::BorderExtend{input,op,n,steps,out}=>algebra::cmd_border_extend(&input,op.as_deref(),n,steps,&out),
+        Cmd::ReduceMod{input,ring,out}=>algebra::cmd_reduce_mod(&input,ring,&out),
+        Cmd::Twin{input,out}=>algebra::cmd_twin(&input,&out),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{

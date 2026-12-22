@@ -446,7 +446,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             per_rank:crate::harvester::DEFAULT_PER_RANK,
             mod4_watermark:crate::harvester::DEFAULT_MOD4_WATERMARK,
             ternary_budget:crate::harvester::DEFAULT_TERNARY_BUDGET,
-            hensel_attempts:crate::harvester::DEFAULT_HENSEL_ATTEMPTS,
+            hensel_attempts:b.hensel_attempts,
         })?)
     }else{None};
     let mut progress=Vec::new();let mut dynamics=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
@@ -830,7 +830,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let lift_path=attempt_dir.join("lift.json");
                     let report=if !lift_path.is_file(){
                         let best=crate::export::scheme(&attempt_dir.join("best.scheme.txt"),r.best_rank as u64,&r.best_hash,&c.format,c.ring.engine())?;
-                        let rep=crate::lifting::run(root,&best,&attempt_dir,manifest.budget.publish_catalog,manifest.budget.f3_quad,
+                        let rep=crate::lifting::run(root,&best,&attempt_dir,manifest.budget.publish_catalog,manifest.budget.f3_quad,manifest.budget.hensel_attempts,
                             json!({"source_revision":manifest.source_revision,"campaign":run.file_name().and_then(|n|n.to_str()),
                                 "case":c.id,"repeat":repeat,"policy":method.name(),"seed":r.seed}))?;
                         println!("[lift] {}",rep);
