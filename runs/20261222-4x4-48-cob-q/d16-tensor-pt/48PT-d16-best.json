@@ -1,0 +1,13 @@
+{
+  "adds": 53,
+  "c_leg": 1.65625,
+  "c_leg_exact": "53/32",
+  "canon": 15,
+  "d": 16,
+  "elapsed_s": 445.717963406,
+  "evals": 363686904,
+  "q_total": 53,
+  "rank": 48,
+  "rem_dim": 32,
+  "shifts": 0
+}

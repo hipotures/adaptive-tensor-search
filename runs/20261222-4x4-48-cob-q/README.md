@@ -19,5 +19,16 @@ Both runs exited `0` cleanly and produced independently verified exact `Q`/`Z[1/
 ## Reference Comparison & Limitation
 
 - Against `arXiv:2609.12027` (`d_L = 24`, `q_L = 32`, `C_L = 4/3 = 1.3333`), pure signed Greedy-Intersections (`cob-q` without signed Boyar–Peralta) sits just **`2` additions above** at `d = 24` (`34` vs `32`).
-- *Cosmetic bug note:* Run `006f1da4` printed `eval=3757` on its final summary line due to a `local_eval & 0xff` batch-increment skip on `continue` paths (fixed in `crates/ats/src/slp_q.rs`).
-- *Telemetry note:* These two runs predated Visualis integration into `cob-q`; Visualis 30s telemetry should be added to `cob-q` (and `cob-iso-f2`) before launching the next sustained CPU batch.
+- *Cosmetic bug note:* Run `006f1da4` printed `eval=3757` on its final summary line due to a `local_eval & 0xff` batch-increment skip on `continue` paths (fixed in `9d51258`).
+- *Telemetry note:* The `d=24`/`d=32` runs predated Visualis integration into `cob-q`; both `d=16` runs below used full Visualis 30s telemetry (`pending=0 rejected=0 stale=0`).
+
+## Completed Square `d = 16` Signed Boyar–Peralta Runs (`30m` each, Visualis 30s)
+
+After adding `solve_once_signed_bp` (`--bp-mode`) and Visualis 30s telemetry (`9d51258`), both square `d = 16` runs matched `arXiv:2609.12027`'s square alternative-basis record (`44 + 44 + 85 = 173`, `C = 205/32 = 6.406250`) with **strictly `0` residual shifts/scalings** (vs. `171 + 2` shifts in `arXiv:2609.12027`) and **`0` unary negations** in `ALT`:
+
+| Bundle Dir | `a2` Run ID | Host / Threads | Matrix (`d=16`) | `q (adds+shifts)` | `uneg` | `canon` | Exact `C_leg` | `evals` (`rate`) | Visualis |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`d16-gpum-l/`** | `160f7880` | `gpum` / `28T` | `48_201.L` | **`44`** (`44 + 0`) | `0` | `13` | `44/32` (`1.375000`) | `505,147,445` (`280.6k/s`, hit at `3.2s`) | `pending=0 rejected=0 stale=0` |
+| **`d16-tensor-pt/`** | `8370858d` | `tensor` / `16T` | `48_201.P^T` | **`53`** (`53 + 0`, `q_P=85`) | `0` | `15` | `53/32` (`1.656250`) | `1,466,928,651` (`814.9k/s`, hit at `445.7s`) | `pending=0 rejected=0 stale=0` |
+
+Both factorizations were independently verified over exact `Q` (`ALT * CoB == M` exact; `.slp` evaluates to `ALT` up to absorbed row signs, `0` shifts, `0` unary negations). *Note:* `48_201.R` was not run separately in this pair (it is structurally symmetric to `L` in the AlphaEvolve orbit; verify `48_201.R` directly before claiming a full 3-leg `48_201` zero-shift triple).

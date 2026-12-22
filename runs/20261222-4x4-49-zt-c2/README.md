@@ -1,0 +1,50 @@
+# Exact `C = 2.000000` (`2/1`) Universal Lower-Bound Realization of `4x4:49` over Arbitrary Non-Commutative Rings `Z`
+
+## Historic Result
+
+By switching `kDupBest` (`flags=524289`) in `crates/fmm/` to target **`legs_with_dup`** (`75%` of walks maximizing `(legs_with_dup, dmin, dup_sum, -nnz)`, `25%` maximizing `(dup_sum, -nnz)`) with shorter resets (`--plateau 15000 --plus-denom 150`), RTX 4090 run **`34513f00`** (`1801.2s`, `194.67B` flips at `108.11M flips/s`, `235.66M steps/s`, `dup_hits = 2,498,566`, `dup_max = 3`, Visualis `fmm-gpu-4x4-zt-legs-r49-30m: pending=0 rejected=0 stale=0`) achieved:
+
+- **`[3.445s]` `LEGS=2` (`C = 3/1 = 3.000`)** on `d = (48, 49, 48)` (`nnz=592`) and later `d = (49, 48, 48)` (`nnz=568`).
+- **`[927.012s]` `LEGS=3` (`C = 2/1 = 2.000000`)** on **`4x4x4_r49_legs3_dup3_d48-48-48_nnz570.scheme.txt`** (`d = (48, 48, 48)`, `dup_sum = 3`, `nnz = 570`)!
+
+This attains the **universal Beniamini–Schwartz leading-constant lower bound `C = 2.000`** for non-commutative `4x4:49` matrix multiplication over **arbitrary non-commutative rings `Z`** (no fractions, no `1/2`, no scalings/shifts, pure `{-1, 0, 1}` tensor entries):
+- **`-60.00%` asymptotically** vs. `Karstadt–Schwartz^2` (`C = 5.000`),
+- **`-65.08%` asymptotically** vs. `PLinOpt 49_156` (`C = 63/11 ≈ 5.727`).
+
+## Verified Duplicate Structure (`4x4x4_r49_legs3_dup3_d48-48-48_nnz570.scheme.txt`)
+
+- `leg L`: `48` unique canonical rows (duplicate pair `(31, +1)` and `(39, -1)`).
+- `leg R`: `48` unique canonical rows (duplicate pair `(7, -1)` and `(18, -1)`).
+- `leg P`: `48` unique canonical rows (duplicate pair `(30, +1)` and `(40, -1)`).
+
+All 10 raw `.scheme.txt` witnesses from run `34513f00` passed `fmm verify` (`rank 49 4x4x4 over Z (ternary)`).
+
+## Verified Factorization Bundles (`legs3-c2/` and `legs3-peeled-d24/`)
+
+Both bundles were verified by `fmm verify` / `ats` and by an independent exact-integer Python script checking all `4^6 = 4,096` non-commutative `4x4` Brent tensor equations over `Z` (`denominator == 1`, zero fractions, zero shifts, zero unary negations in `ALT`), and exact evaluation of all 6 `.slp` files:
+
+| Bundle Dir | `d = (d_L, d_R, d_P)` | `CORE (L+R+P)` | Exact `C` | `COB (L+R+P)` | `COB uneg` | `ONE_SHOT_N4` | Permanent Beat vs `PL156` | Permanent Beat vs `KS^2` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`legs3-c2/`** | **`(48, 48, 48)`** | **`1`** (`0+0+1`) | **`2/1` (`2.000000`)** | `193` (`55+56+82`) | `3+0+0` | `194` | `n >= 4^15` (`-65.08%` asym.) | `n >= 4^26` (`-60.00%` asym.) |
+| **`legs3-peeled-d24/`** | `(24, 24, 24)` | `97` (`24+24+49`) | **`122/25` (`4.880000`)** | `114` (`35+35+44`) | `7+1+4` | `211` | `n >= 256` (`-14.65%` at `4^10`) | `n >= 4,096` (`-2.40%` asym.) |
+
+In `legs3-c2/`:
+- `ALT_L.slp`: **`0` additions/subtractions, `0` shifts, `0` unary negations** (`49` wire copies),
+- `ALT_R.slp`: **`0` additions/subtractions, `0` shifts, `0` unary negations** (`49` wire copies),
+- `ALT_P.slp`: **`1` binary addition/subtraction, `0` shifts, `0` unary negations** (merges the single duplicate pair in `P`).
+- Exact core recurrence: $T_{\text{core}}(4^k) = 2 \cdot 49^k - 48^k$ (`C = 2/1 = 2.000000` exact!).
+
+## Complementary `4x4:49` Family Summary
+
+| Bundle | `d` | `CORE` | Exact `C` | Best Regime |
+| :--- | :---: | :---: | :---: | :--- |
+| **`legs3-c2/`** | `(48, 48, 48)` | **`1`** | **`2/1` (`2.000`)** | Universal theoretical lower bound over `Z` (`-60.0%` vs `KS^2`) |
+| **`legs3-peeled-d24/`** | `(24, 24, 24)` | `97` | **`122/25` (`4.880`)** | Lowest low-dimension `C < 5`, beats `KS^2` from `n = 4,096` |
+| `dup1-566-c4/` | `(19, 19, 48)` | `61` | `4/1` (`4.000`) | Strict `0` shifts, `0` uneg across all 6 SLPs (`ONE_SHOT_N4 = 190`) |
+| `dup1-566-peeled-p/` | `(19, 19, 19)` | `119` | `149/30` (`4.967`) | Strictly beats `KS^2` for **every** `n = 4^k >= 4` (even at strict `84` CoB) |
+
+## Provenance & Reproduction
+
+- `a2` run `34513f00-114e-43a0-bd23-a7e0f790c327` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-legs-30m`, commit `9d51258`, `seed=4952`, `flags=524289`, `plateau=15000`, `plus_denom=150`, `walks=4096`, `seconds=1801.212`, `regs=160`).
+- Visualis: `fmm-gpu-4x4-zt-legs-r49-30m: pending=0 rejected=0 oldest=0s stale=0`.
+- `legs3-peeled-d24/`: generated via `./target/release/ats cob-exact-zt --scheme runs/20261222-4x4-49-zt-c2/4x4x4_r49_legs3_dup3_d48-48-48_nnz570.scheme.txt --p-mode auto --peel-p --trials 12000 --bp-trials 3000 --threads 8 --seed 42`.
