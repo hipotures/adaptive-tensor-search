@@ -38,4 +38,16 @@ All three legs of `48_201` at square `d = 16` (`44 + 44 + 85 = 173`, `C = 205/32
 ## Follow-Up `d = 24` Signed-BP Run (`9c98798f`) & Critical Seed-Mismatch Finding
 
 - **`9c98798f`** (`gpum` `28T`, `30m`, `DONE exit=0`, `250,505,583` evals at `139.2k/s`, Visualis `pending=0 rejected=0 stale=0`): reached **`q_L = 35 (adds=35, shifts=0, canon=23)`** at `t = 79.3s` (1 synthetic vector; `006f1da4` had `q_L = 34` with `canon = 24`).
-- **Root cause found:** `4x4x4_48_203-24ALT_L * 48_203-24CoB_L != 48_201_L` (all 48 rows differ — `48_203` is a different orbit representative / row scaling than `48_201`!). Consequently `--cob-init 48_203-24CoB_L.sms` was skipped silently on both `006f1da4` and `9c98798f`, so both searched from scratch. Next `d = 24` campaign should optimize directly on `48_203-24ALT_L * 48_203-24CoB_L` (matching the exact `32/24` seed!) and warn loudly if `--cob-init` fails to factor.
+- **Root cause found:** `4x4x4_48_203-24ALT_L * 48_203-24CoB_L != 48_201_L` (all 48 rows differ — `48_203` is a different orbit representative / row scaling than `48_201`!). Consequently `--cob-init 48_203-24CoB_L.sms` was skipped silently on both `006f1da4` and `9c98798f`, so both searched from scratch. Fixed in `151aa6b` (hard `--cob-init` verification + `sign_norm` fix in `factor_alt_fast_int`).
+
+## Follow-Up `cob-ambient-q` Square `d = 16` Runs on `48_203.{L,R}` (`30m` each, Visualis 30s)
+
+After introducing pure-Rust ambient-16D BP (`cob-ambient-q`, `57ddc62`, eliminating `ker(CoB^T)` freezing), both `30m` runs hit `44/32` (`canon = 16`, `0` shifts) in `<0.04s` and saw zero improvement across **`32.02M` evaluations**, cleanly closing square `d = 16` on `48_203.{L,R}`:
+
+| `a2` Run ID | Host / Threads | Matrix (`d=16`) | `q (adds+shifts)` | `canon` | Exact `C_leg` | `evals` (`rate`) | Visualis |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`f1e796df`** | `gpum` / `28T` | `48_203.L` | **`44`** (`44 + 0`) | `16` | `44/32` (`1.375000`) | `13,065,081` (`7,258/s`, hit at `0.02s`) | `pending=0 rejected=0 stale=0` |
+| **`7a9b33aa`** | `tensor` / `16T` | `48_203.R` | **`44`** (`44 + 0`) | `16` | `44/32` (`1.375000`) | `18,953,981` (`10,530/s`, hit at `0.03s`) | `pending=0 rejected=0 stale=0` |
+
+- Note on earlier stopped `cob-q` runs (`107d91d2` `48_203.L d=24` `33/24`, `a6e78829` `48_203.L d=23` `34/25`): both stopped cleanly (`exit_code=75`) when superseded by `cob-ambient-q`, which achieved `d=18, q=40/30` (persisted in `runs/20261222-4x4-48-d18-18-32/`).
+- Square `d = 16` on `48_201` (`44 + 44 + 85 = 173`, `0` shifts, `0` uneg) remains our best square-basis witness (`C = 205/32 = 6.406250`).
