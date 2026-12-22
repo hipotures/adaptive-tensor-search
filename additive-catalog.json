@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-22T11:57:00Z",
+  "updated_utc": "2026-12-22T12:32:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
   "entries": [
@@ -185,6 +185,35 @@
       "c": 6.354839,
       "floor_core": 124,
       "verified": "ats slp-audit (Brent + SLP)"
+    },
+    {
+      "id": "ats-47-c5-f2-d16-154",
+      "source": "ats",
+      "date_utc": "2026-12-22T12:16:38Z",
+      "equivalence_class": "C5 (Tomar 2026)",
+      "base_scheme": "Tomar Zenodo 23652770 schemes/c5_47.txt (L->PT cyclic perm)",
+      "ats_commit": "ba32e6a",
+      "a2_run_id": "a3fb90b4-ee5f-4347-860e-3b1ccc566d9d",
+      "dims": "4x4x4",
+      "rank": 47,
+      "ring": "F2",
+      "basis": "alt-square",
+      "d": [16, 16, 16],
+      "core_ops": 154,
+      "core_split": [38, 38, 78],
+      "core_pt": 47,
+      "add_sub": 154,
+      "scalings": 0,
+      "unary_neg": 0,
+      "cob_ops": 49,
+      "cob_split": [13, 14, 22],
+      "one_shot_n4": 203,
+      "c_exact": "185/31",
+      "c": 5.967742,
+      "floor_core": 124,
+      "beats_plinopt_166_from_n": 64,
+      "path": "runs/20261222-4x4-47-f2-cob/d16-c5-154",
+      "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
     },
     {
       "id": "ats-47-c5-f2-d16-155",
