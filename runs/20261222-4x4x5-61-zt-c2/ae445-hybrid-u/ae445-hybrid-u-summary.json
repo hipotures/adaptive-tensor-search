@@ -1,0 +1,72 @@
+{
+  "scheme": "4x4x5_m61_mod0.json",
+  "source": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_evolve/4x4x5_m61_mod0.json)",
+  "dims": "4x4x5",
+  "rank": 61,
+  "ring": "Z",
+  "omega_0": 2.814365,
+  "variant": "ae445-hybrid-u",
+  "convention": "cyclic (U, V, W all forward input modes; 3-level cube T1 \u2297 T2 \u2297 T3 gives square <N,N,N:R^3>)",
+  "cube_n": 80,
+  "cube_rank": 226981,
+  "cube_d": 162000,
+  "cube_d_over_r": 0.713716,
+  "peel_flags": [
+    true,
+    false,
+    false
+  ],
+  "uniq": [
+    61,
+    60,
+    60
+  ],
+  "d": [
+    45,
+    60,
+    60
+  ],
+  "q_fwd": [
+    16,
+    0,
+    0
+  ],
+  "q_transpose": [
+    32,
+    1,
+    1
+  ],
+  "core_cube_qa": 57600,
+  "core_cube_qb": 57600,
+  "core_cube_qc": 122581,
+  "core_cube_total": 237781,
+  "c_cube_exact": "302762/64981",
+  "c_cube": 4.659239,
+  "cob_ops": [
+    51,
+    65,
+    63
+  ],
+  "cob_sum": 179,
+  "cob_t_ops": [
+    80,
+    105,
+    103
+  ],
+  "cob_cube_a": 249000,
+  "cob_cube_b": 249000,
+  "cob_cube_c": 404600,
+  "cob_cube_total": 902600,
+  "shifts": 0,
+  "unary_neg_alt_fwd": [
+    33,
+    29,
+    29
+  ],
+  "unary_neg_cob": [
+    0,
+    19,
+    10
+  ],
+  "verified": "independent Python exact-Z (6400/6400 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+}

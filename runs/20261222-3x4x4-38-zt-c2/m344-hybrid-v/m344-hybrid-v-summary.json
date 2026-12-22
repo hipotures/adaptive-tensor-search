@@ -1,0 +1,72 @@
+{
+  "scheme": "3x4x4_tensor.mpl",
+  "source": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/tensor/3x4x4_tensor.mpl)",
+  "dims": "3x4x4",
+  "rank": 38,
+  "ring": "Z",
+  "omega_0": 2.818959,
+  "variant": "m344-hybrid-v",
+  "convention": "cyclic (U, V, W all forward input modes; 3-level cube T1 \u2297 T2 \u2297 T3 gives square <N,N,N:R^3>)",
+  "cube_n": 48,
+  "cube_rank": 54872,
+  "cube_d": 34300,
+  "cube_d_over_r": 0.625091,
+  "peel_flags": [
+    false,
+    true,
+    false
+  ],
+  "uniq": [
+    35,
+    38,
+    35
+  ],
+  "d": [
+    35,
+    28,
+    35
+  ],
+  "q_fwd": [
+    0,
+    10,
+    0
+  ],
+  "q_transpose": [
+    3,
+    20,
+    3
+  ],
+  "core_cube_qa": 12250,
+  "core_cube_qb": 12250,
+  "core_cube_qc": 32822,
+  "core_cube_total": 57322,
+  "c_cube_exact": "38947/10286",
+  "c_cube": 3.786409,
+  "cob_ops": [
+    30,
+    34,
+    31
+  ],
+  "cob_sum": 95,
+  "cob_t_ops": [
+    53,
+    46,
+    54
+  ],
+  "cob_cube_a": 44712,
+  "cob_cube_b": 44712,
+  "cob_cube_c": 76708,
+  "cob_cube_total": 166132,
+  "shifts": 0,
+  "unary_neg_alt_fwd": [
+    11,
+    15,
+    6
+  ],
+  "unary_neg_cob": [
+    0,
+    0,
+    0
+  ],
+  "verified": "independent Python exact-Z (2304/2304 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+}
