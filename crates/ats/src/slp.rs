@@ -1348,7 +1348,12 @@ fn cob_f2_definition(experiment_id: &str, title: &str, d: usize, rank: usize, fl
     });
     if let Ok(sess) = std::env::var("A2_SESSION") {
         if mv_protocol::valid_id(&sess) {
-            def["session"] = json!({"id": sess, "title": title});
+            def["session"] = json!({
+                "id": sess,
+                "title": title,
+                "group_id": "cob-f2",
+                "group_title": "4x4 F2 CoB"
+            });
         }
     }
     def
@@ -2579,7 +2584,13 @@ mod tests {
 
     #[test]
     fn cob_f2_visualis_definition_and_measurement_validate() {
-        let def = cob_f2_definition("cob-f2-test", "4x4:47 F2 CoB d=16", 16, 47, 124, "test");
+        let mut def = cob_f2_definition("cob-f2-test", "4x4:47 F2 CoB d=16", 16, 47, 124, "test");
+        def["session"] = json!({
+            "id": "cob-f2-session-test",
+            "title": "4x4:47 F2 CoB d=16",
+            "group_id": "cob-f2",
+            "group_title": "4x4 F2 CoB"
+        });
         mv_protocol::validate_definition(&def).unwrap();
         let m = json!({
             "protocol_version": 1,
