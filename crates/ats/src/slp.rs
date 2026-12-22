@@ -976,10 +976,10 @@ pub(crate) fn bp_optimize_f2(n_in: usize, targets: &[u64], cfg: &BpConfig) -> F2
                         best = Some(c);
                     }
                 }
-                best.expect("at least one BP run")
+                best
             }));
         }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+        handles.into_iter().filter_map(|h| h.join().unwrap()).collect()
     });
     results.into_iter().min_by_key(F2Circuit::gate_count).unwrap()
 }

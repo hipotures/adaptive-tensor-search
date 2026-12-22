@@ -5,6 +5,7 @@ mod lifting;
 mod policy;
 mod recomb;
 mod slp;
+mod slp_q;
 mod telemetry;
 mod export;
 mod catalog;
@@ -362,6 +363,23 @@ enum Cmd{
         #[arg(long)]out_prefix:Option<PathBuf>,
     },
     /// Construct exact mixed-dimension F2 CoB via reverse-peeling triangle DAGs (achieves exact C = 5.000000).
+    /// Optimize an integer/dyadic linear map (.sms) via parallel signed Greedy-Intersections
+    SlpOptQ{
+        #[arg(long)]
+        matrix:PathBuf,
+        #[arg(long)]
+        transpose:bool,
+        #[arg(long,default_value_t=50000)]
+        trials:usize,
+        #[arg(long,default_value_t=16)]
+        threads:usize,
+        #[arg(long,default_value_t=1)]
+        seed:u64,
+        #[arg(long)]
+        allow_row_sign:bool,
+        #[arg(long)]
+        out:Option<PathBuf>,
+    },
     CobExactF2{
         #[arg(long)]prefix:PathBuf,
         #[arg(long,default_value_t=4000)]trials:usize,
@@ -468,6 +486,7 @@ fn main()->Result<()>{
         Cmd::SlpAudit{prefix,ring}=>slp::cmd_slp_audit(&prefix,&ring),
         Cmd::SlpBpF2{prefix,out_prefix,runs,slack,prob,seed,threads}=>slp::cmd_slp_bp_f2(&prefix,out_prefix.as_deref(),runs,slack,prob,seed,threads),
         Cmd::CobF2{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp::cmd_cob_f2(slp::CobF2Config{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}),
+        Cmd::SlpOptQ{matrix,transpose,trials,threads,seed,allow_row_sign,out}=>slp_q::cmd_slp_opt_q(&matrix,transpose,trials,threads,seed,allow_row_sign,out.as_deref()),
         Cmd::CobExactF2{prefix,trials,bp_runs,threads,seed,out_prefix}=>slp::cmd_cob_exact_f2(&prefix,trials,bp_runs,threads,seed,out_prefix.as_deref()),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}

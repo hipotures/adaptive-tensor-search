@@ -50,7 +50,7 @@ impl BigUint {
     fn is_one(&self) -> bool {
         self.limbs.len() == 1 && self.limbs[0] == 1
     }
-    fn to_u128(&self) -> Option<u128> {
+    pub(crate) fn to_u128(&self) -> Option<u128> {
         let mut v = 0u128;
         for &l in self.limbs.iter().rev() {
             v = v.checked_mul(BASE as u128)?.checked_add(l as u128)?;

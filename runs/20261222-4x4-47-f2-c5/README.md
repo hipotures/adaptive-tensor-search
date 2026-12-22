@@ -27,11 +27,15 @@ Every bundle (`ALT_{L,R,P}.{sms,slp}`, `CoB_{L,R,P}.{sms,slp}`, `*-summary.json`
 
 *Note:* The five triangle-count multisets (`sum = 55, 53, 51, 50, 49`) are pairwise distinct and uniquely separate all five equivalence classes under `GL_4(F_2)^3` and leg permutation.
 
-## Exact Triangle-Peeling Optimality on `P^T`
+## Exact Triangle-Peeling Optimality on `P^T` (and Unconditional `d_M` Optimality)
 
 All 15 legs across all 5 classes reach the exact maximum pure 3-row XOR triangle-DAG peeling count. The only two legs where `peeled < tri` are:
 - **`AT47.P^T`** (`13` triangles → `10` peeled): decomposes into a 6-triangle component (`12` vertices, rank `6`, all `6` peeled) plus a single **Fano plane `PG(2, F_2)`** (`7` vertices, `7` triangles, rank `3`, max `7 - 3 = 4` peeled). Thus `d_P = 37` is exact optimal for pure triangle-DAG peeling (`log_4 37 ≈ 2.6047`).
 - **`C4.P^T`** (`7` triangles → `4` peeled): consists of a single **Fano plane `PG(2, F_2)`** (`7` vertices, `7` triangles, rank `3`, max `4` peeled). Thus `d_P = 43` is exact optimal.
+
+**Unconditional `d_M` minimality among all `C = 5` encodings:** Because all 47 rows of each leg are pairwise distinct over `F_2`, achieving zero slack `q_M = 47 - d_M` in `M_alt` (necessary for `C = 5`) requires all `d_M` basis inputs to appear directly as canonical rows of `M_alt` with zero helper gates. Therefore no arbitrary `M_cob in F_2^{d x 16}` containing auxiliary vectors outside the rows of `M` can achieve `C = 5` at a smaller `d_M`; the reported `d = (d_L, d_R, d_P)` triples are exact minima over *all* single-level `C = 5` factorizations (and by Tellegen transposition on `P^T`).
+
+**Cyclic-permutation invariance and memory trade-off:** For any exact `C = 5` scheme where both `ALT` and `CoB` obey exact Tellegen transposition (`q_P = 2(47-d)` and `c_P = c_in + (d-16)`), swapping a leg between input and output satisfies $F_{\text{out}}(4^k) - F_{\text{in}}(4^k) = 47^k - 16^k$, independent of `d` and `c_in`. Placing the fewest-triangle leg on `P` minimizes `CORE` (`54` vs. `75` on `C5`) and keeps transformed inputs smaller (`23^k` vs. `44^k`), though it does not reduce total recursive XORs (beyond minor Boyar–Peralta variation). In full mixed recursion, intermediate output buffers scale as $n^{\log_4 d_P}$ (`d_P = 37..44`); square `d = (16, 16, 16)` encodings avoid this memory overhead.
 
 ## Exact Recursive Operation Count `F(4^k)` vs. PLinOpt `47_166` (`166` XORs, `C = 197/31`)
 
