@@ -231,7 +231,7 @@ impl BigUint {
         r.trim();
         Ok(r)
     }
-    fn to_decimal(&self) -> String {
+    pub(crate) fn to_decimal(&self) -> String {
         if self.is_zero() {
             return "0".to_string();
         }

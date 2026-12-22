@@ -1,0 +1,1980 @@
+//! Pure-Rust PLinOpt `.sms`/`.slp` auditing, exact Tellegen transposition,
+//! randomized Boyar-Peralta XOR-SLP synthesis, and square/rectangular F2
+//! alternative-basis (CoB) optimization.
+
+use crate::algebra::{BigRat, BigUint};
+use anyhow::{bail, Context, Result};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SmsMatrix {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) kind: char,
+    /// Row-major dense entries (exact rationals; small matrices <= 64x64).
+    pub(crate) data: Vec<BigRat>,
+}
+
+impl SmsMatrix {
+    pub(crate) fn from_file(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        Self::parse(&text)
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let hdr = lines.next().context("empty .sms file")?;
+        let parts: Vec<&str> = hdr.split_whitespace().collect();
+        if parts.len() < 3 {
+            bail!("invalid .sms header: {hdr:?}");
+        }
+        let rows: usize = parts[0].parse().context("invalid .sms rows")?;
+        let cols: usize = parts[1].parse().context("invalid .sms cols")?;
+        let kind = parts[2].chars().next().context("empty .sms kind")?;
+        if rows == 0 || cols == 0 {
+            bail!("zero dimension in .sms header: {rows}x{cols}");
+        }
+        if rows.saturating_mul(cols) > 1_000_000 {
+            bail!(".sms matrix too large for dense representation: {rows}x{cols}");
+        }
+        let mut data = vec![BigRat::zero(); rows * cols];
+        for line in lines {
+            let tok: Vec<&str> = line.split_whitespace().collect();
+            if tok.len() < 3 {
+                bail!("invalid .sms entry: {line:?}");
+            }
+            let r: usize = tok[0].parse().context("invalid .sms row index")?;
+            let c: usize = tok[1].parse().context("invalid .sms col index")?;
+            if r == 0 && c == 0 {
+                break;
+            }
+            if r == 0 || r > rows || c == 0 || c > cols {
+                bail!(".sms index out of range: ({r},{c}) for {rows}x{cols}");
+            }
+            let val = BigRat::parse(tok[2]).with_context(|| format!("invalid .sms value {:?}", tok[2]))?;
+            data[(r - 1) * cols + (c - 1)] = val;
+        }
+        Ok(Self { rows, cols, kind, data })
+    }
+
+    pub(crate) fn at(&self, r: usize, c: usize) -> &BigRat {
+        &self.data[r * self.cols + c]
+    }
+
+    pub(crate) fn nnz(&self) -> usize {
+        self.data.iter().filter(|x| !x.is_zero()).count()
+    }
+
+    pub(crate) fn transpose(&self) -> Self {
+        let mut data = vec![BigRat::zero(); self.rows * self.cols];
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                data[c * self.rows + r] = self.at(r, c).clone();
+            }
+        }
+        Self { rows: self.cols, cols: self.rows, kind: self.kind, data }
+    }
+
+    pub(crate) fn to_f2_rows(&self) -> Result<Vec<u64>> {
+        if self.cols > 64 {
+            bail!("F2 row bitmask requires cols <= 64, got {}", self.cols);
+        }
+        let mut out = vec![0u64; self.rows];
+        for r in 0..self.rows {
+            let mut mask = 0u64;
+            for c in 0..self.cols {
+                let v = self.at(r, c);
+                let i = v.to_i64().with_context(|| {
+                    format!("non-integer entry at ({},{}) cannot be reduced mod 2", r + 1, c + 1)
+                })?;
+                if i.rem_euclid(2) == 1 {
+                    mask |= 1u64 << c;
+                }
+            }
+            out[r] = mask;
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn from_f2_rows(cols: usize, rows_bits: &[u64]) -> Self {
+        let rows = rows_bits.len();
+        let mut data = vec![BigRat::zero(); rows * cols];
+        for (r, &mask) in rows_bits.iter().enumerate() {
+            for c in 0..cols {
+                if (mask >> c) & 1 == 1 {
+                    data[r * cols + c] = BigRat::one();
+                }
+            }
+        }
+        Self { rows, cols, kind: 'M', data }
+    }
+
+    pub(crate) fn write_sms(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out = format!("{} {} {}\n", self.rows, self.cols, self.kind);
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let v = self.at(r, c);
+                if !v.is_zero() {
+                    out.push_str(&format!("{} {} {}\n", r + 1, c + 1, fmt_rat(v)));
+                }
+            }
+        }
+        out.push_str("0 0 0\n");
+        fs::write(path, out).with_context(|| format!("failed to write {}", path.display()))
+    }
+
+    /// Count distinct nonzero rows (up to sign over Q; exact over F2) and canonical rows.
+    pub(crate) fn row_stats_f2(rows_bits: &[u64]) -> (usize, usize) {
+        let mut uniq = HashSet::new();
+        let mut canon = HashSet::new();
+        for &m in rows_bits {
+            if m == 0 {
+                continue;
+            }
+            uniq.insert(m);
+            if m.count_ones() == 1 {
+                canon.insert(m);
+            }
+        }
+        (uniq.len(), canon.len())
+    }
+
+    pub(crate) fn row_stats_q(&self) -> (usize, usize) {
+        let mut uniq: HashSet<Vec<BigRat>> = HashSet::new();
+        let mut canon: HashSet<usize> = HashSet::new();
+        for r in 0..self.rows {
+            let row = &self.data[r * self.cols..(r + 1) * self.cols];
+            let Some(first) = row.iter().find(|x| !x.is_zero()) else {
+                continue;
+            };
+            let inv = BigRat::one().div(first);
+            let norm: Vec<BigRat> = row.iter().map(|x| x.mul(&inv)).collect();
+            let nz: Vec<usize> = norm
+                .iter()
+                .enumerate()
+                .filter_map(|(c, x)| if x.is_zero() { None } else { Some(c) })
+                .collect();
+            if nz.len() == 1 {
+                canon.insert(nz[0]);
+            }
+            uniq.insert(norm);
+        }
+        (uniq.len(), canon.len())
+    }
+}
+
+fn fmt_rat(r: &BigRat) -> String {
+    if r.is_zero() {
+        return "0".to_string();
+    }
+    let s = if r.neg { "-" } else { "" };
+    if r.den == BigUint::one() {
+        format!("{s}{}", r.num.to_decimal())
+    } else {
+        format!("{s}{}/{}", r.num.to_decimal(), r.den.to_decimal())
+    }
+}
+
+fn is_unit_rat(r: &BigRat) -> bool {
+    r.den == BigUint::one() && r.num == BigUint::one()
+}
+
+/// Counts for a straight-line program (strict accounting: binary +/-, non-unit scalings, unary neg).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SlpStats {
+    pub(crate) add_sub: usize,
+    pub(crate) scalings: usize,
+    pub(crate) unary_neg: usize,
+}
+
+impl SlpStats {
+    pub(crate) fn total(&self) -> usize {
+        self.add_sub + self.scalings + self.unary_neg
+    }
+}
+
+// --- SLP recursive-descent parser & symbolic evaluator ---
+
+enum Expr {
+    Var(String),
+    Const(BigRat),
+    Neg(Box<Expr>),
+    Bin(char, Box<Expr>, Box<Expr>),
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { bytes: s.as_bytes(), pos: 0 }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr> {
+        let mut lhs = self.parse_term()?;
+        while let Some(op) = self.peek() {
+            if op == b'+' || op == b'-' {
+                self.pos += 1;
+                let rhs = self.parse_term()?;
+                lhs = Expr::Bin(op as char, Box::new(lhs), Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_term(&mut self) -> Result<Expr> {
+        let mut lhs = self.parse_unary()?;
+        while let Some(op) = self.peek() {
+            if op == b'*' || op == b'/' {
+                self.pos += 1;
+                let rhs = self.parse_unary()?;
+                lhs = Expr::Bin(op as char, Box::new(lhs), Box::new(rhs));
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr> {
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                let inner = self.parse_unary()?;
+                Ok(Expr::Neg(Box::new(inner)))
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr> {
+        self.skip_ws();
+        match self.bytes.get(self.pos).copied() {
+            Some(b'(') => {
+                self.pos += 1;
+                let e = self.parse_expr()?;
+                if self.peek() != Some(b')') {
+                    bail!("missing ')' in SLP expression");
+                }
+                self.pos += 1;
+                Ok(e)
+            }
+            Some(b) if b.is_ascii_digit() => {
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                let s = std::str::from_utf8(&self.bytes[start..self.pos])?;
+                Ok(Expr::Const(BigRat::parse(s)?))
+            }
+            Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = self.pos;
+                while self.pos < self.bytes.len()
+                    && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+                {
+                    self.pos += 1;
+                }
+                let name = std::str::from_utf8(&self.bytes[start..self.pos])?.to_string();
+                Ok(Expr::Var(name))
+            }
+            other => bail!("unexpected token in SLP expression: {:?}", other.map(|x| x as char)),
+        }
+    }
+}
+
+fn eval_q(
+    e: &Expr,
+    env: &HashMap<String, Vec<BigRat>>,
+    n_in: usize,
+    stats: &mut SlpStats,
+) -> Result<Vec<BigRat>> {
+    match e {
+        Expr::Var(name) => env
+            .get(name)
+            .cloned()
+            .with_context(|| format!("undefined variable {name:?} in SLP")),
+        Expr::Const(_) => bail!("bare constant vector not supported in linear SLP"),
+        Expr::Neg(inner) => {
+            if let Expr::Const(_) = inner.as_ref() {
+                bail!("bare constant negation not supported in linear SLP");
+            }
+            let v = eval_q(inner, env, n_in, stats)?;
+            stats.unary_neg += 1;
+            Ok(v.into_iter().map(|x| x.neg()).collect())
+        }
+        Expr::Bin(op, lhs, rhs) => match op {
+            '+' | '-' => {
+                let l = eval_q(lhs, env, n_in, stats)?;
+                let r = eval_q(rhs, env, n_in, stats)?;
+                stats.add_sub += 1;
+                Ok((0..n_in)
+                    .map(|i| if *op == '+' { l[i].add(&r[i]) } else { l[i].sub(&r[i]) })
+                    .collect())
+            }
+            '*' => {
+                let (c, vec_e) = match (lhs.as_ref(), rhs.as_ref()) {
+                    (Expr::Const(c), v) => (c.clone(), v),
+                    (v, Expr::Const(c)) => (c.clone(), v),
+                    (Expr::Neg(inner), v) => {
+                        if let Expr::Const(c) = inner.as_ref() {
+                            (c.neg(), v)
+                        } else {
+                            bail!("nonlinear '*' in SLP")
+                        }
+                    }
+                    (v, Expr::Neg(inner)) => {
+                        if let Expr::Const(c) = inner.as_ref() {
+                            (c.neg(), v)
+                        } else {
+                            bail!("nonlinear '*' in SLP")
+                        }
+                    }
+                    _ => bail!("nonlinear '*' in SLP"),
+                };
+                let v = eval_q(vec_e, env, n_in, stats)?;
+                if !is_unit_rat(&c) && !c.is_zero() {
+                    stats.scalings += 1;
+                } else if c.neg && c.num == BigUint::one() && c.den == BigUint::one() {
+                    stats.unary_neg += 1;
+                }
+                Ok(v.into_iter().map(|x| x.mul(&c)).collect())
+            }
+            '/' => {
+                let c = match rhs.as_ref() {
+                    Expr::Const(c) => c.clone(),
+                    Expr::Neg(inner) => match inner.as_ref() {
+                        Expr::Const(c) => c.neg(),
+                        _ => bail!("non-constant divisor in SLP"),
+                    },
+                    _ => bail!("non-constant divisor in SLP"),
+                };
+                let v = eval_q(lhs, env, n_in, stats)?;
+                if !is_unit_rat(&c) {
+                    stats.scalings += 1;
+                } else if c.neg && c.num == BigUint::one() && c.den == BigUint::one() {
+                    stats.unary_neg += 1;
+                }
+                Ok(v.into_iter().map(|x| x.div(&c)).collect())
+            }
+            _ => bail!("unknown operator {op}"),
+        },
+    }
+}
+
+fn eval_f2(
+    e: &Expr,
+    env: &HashMap<String, u64>,
+    stats: &mut SlpStats,
+) -> Result<u64> {
+    match e {
+        Expr::Var(name) => env
+            .get(name)
+            .copied()
+            .with_context(|| format!("undefined variable {name:?} in SLP")),
+        Expr::Const(_) => bail!("bare constant in F2 SLP"),
+        Expr::Neg(inner) => {
+            // Over F2 negation is identity, but count it strictly if written explicitly.
+            stats.unary_neg += 1;
+            eval_f2(inner, env, stats)
+        }
+        Expr::Bin('+' | '-', lhs, rhs) => {
+            let l = eval_f2(lhs, env, stats)?;
+            let r = eval_f2(rhs, env, stats)?;
+            stats.add_sub += 1;
+            Ok(l ^ r)
+        }
+        Expr::Bin('*', _, _) | Expr::Bin('/', _, _) => {
+            bail!("scaling operator not supported in F2 SLP")
+        }
+        Expr::Bin(op, _, _) => bail!("unknown operator {op}"),
+    }
+}
+
+pub(crate) fn verify_slp_file_q(slp_path: &Path, mat: &SmsMatrix) -> Result<SlpStats> {
+    let text = fs::read_to_string(slp_path)
+        .with_context(|| format!("failed to read {}", slp_path.display()))?;
+    let mut env: HashMap<String, Vec<BigRat>> = HashMap::new();
+    for i in 0..mat.cols {
+        let mut e = vec![BigRat::zero(); mat.cols];
+        e[i] = BigRat::one();
+        env.insert(format!("i{i}"), e);
+    }
+    let mut stats = SlpStats::default();
+    for raw in text.split(';') {
+        let stmt = raw.trim();
+        if stmt.is_empty() || stmt.starts_with('#') {
+            continue;
+        }
+        let (lhs, rhs) = stmt
+            .split_once(":=")
+            .with_context(|| format!("missing ':=' in SLP statement {stmt:?}"))?;
+        let lhs = lhs.trim();
+        let mut p = Parser::new(rhs);
+        let expr = p.parse_expr()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            bail!("trailing characters in SLP statement: {stmt:?}");
+        }
+        let val = eval_q(&expr, &env, mat.cols, &mut stats)?;
+        env.insert(lhs.to_string(), val);
+    }
+    for r in 0..mat.rows {
+        let name = format!("o{r}");
+        let got = env.get(&name).with_context(|| format!("missing output {name} in {}", slp_path.display()))?;
+        let want = &mat.data[r * mat.cols..(r + 1) * mat.cols];
+        if got != want {
+            bail!("SLP mismatch at row {name} in {}", slp_path.display());
+        }
+    }
+    Ok(stats)
+}
+
+pub(crate) fn verify_slp_text_f2(text: &str, n_in: usize, target_rows: &[u64]) -> Result<SlpStats> {
+    let mut env: HashMap<String, u64> = HashMap::new();
+    for i in 0..n_in {
+        env.insert(format!("i{i}"), 1u64 << i);
+    }
+    let mut stats = SlpStats::default();
+    for raw in text.split(';') {
+        let stmt = raw.trim();
+        if stmt.is_empty() || stmt.starts_with('#') {
+            continue;
+        }
+        let (lhs, rhs) = stmt
+            .split_once(":=")
+            .with_context(|| format!("missing ':=' in SLP statement {stmt:?}"))?;
+        let lhs = lhs.trim();
+        let mut p = Parser::new(rhs);
+        let expr = p.parse_expr()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            bail!("trailing characters in SLP statement: {stmt:?}");
+        }
+        let val = eval_f2(&expr, &env, &mut stats)?;
+        env.insert(lhs.to_string(), val);
+    }
+    for (r, &want) in target_rows.iter().enumerate() {
+        let name = format!("o{r}");
+        let got = if want == 0 {
+            env.get(&name).copied().unwrap_or(0)
+        } else {
+            *env.get(&name).with_context(|| format!("missing output {name}"))?
+        };
+        if got != want {
+            bail!("F2 SLP mismatch at {name}: got {got:#x}, want {want:#x}");
+        }
+    }
+    Ok(stats)
+}
+
+// --- Exact Brent tensor verification ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum COrder {
+    RowMajor,
+    ColMajor,
+}
+
+fn verify_brent_f2_order(
+    l: &[u64],
+    r: &[u64],
+    p_rows: &[u64],
+    m: usize,
+    k: usize,
+    p: usize,
+    order: COrder,
+) -> usize {
+    let rank = l.len();
+    let ab_cols = m * k;
+    let bc_cols = k * p;
+    let c_rows = m * p;
+    let mut mismatches = 0usize;
+    for a in 0..ab_cols {
+        let ai = a / k;
+        let aj = a % k;
+        for b in 0..bc_cols {
+            let bi = b / p;
+            let bj = b % p;
+            let target_c = if aj == bi {
+                let ci = ai;
+                let cj = bj;
+                Some(match order {
+                    COrder::RowMajor => ci * p + cj,
+                    COrder::ColMajor => cj * m + ci,
+                })
+            } else {
+                None
+            };
+            for c in 0..c_rows {
+                let mut acc = 0u64;
+                for t in 0..rank {
+                    let la = (l[t] >> a) & 1;
+                    let rb = (r[t] >> b) & 1;
+                    let pc = (p_rows[c] >> t) & 1;
+                    acc ^= la & rb & pc;
+                }
+                let want = if target_c == Some(c) { 1 } else { 0 };
+                if acc != want {
+                    mismatches += 1;
+                }
+            }
+        }
+    }
+    mismatches
+}
+
+pub(crate) fn verify_brent_f2(
+    l: &[u64],
+    r: &[u64],
+    p_rows: &[u64],
+    m: usize,
+    k: usize,
+    p: usize,
+) -> Result<COrder> {
+    if verify_brent_f2_order(l, r, p_rows, m, k, p, COrder::RowMajor) == 0 {
+        return Ok(COrder::RowMajor);
+    }
+    if verify_brent_f2_order(l, r, p_rows, m, k, p, COrder::ColMajor) == 0 {
+        return Ok(COrder::ColMajor);
+    }
+    bail!("Brent equations failed over F2 for <{m},{k},{p}:{}>", l.len())
+}
+
+pub(crate) fn verify_brent_q(
+    l: &SmsMatrix,
+    r: &SmsMatrix,
+    p_mat: &SmsMatrix,
+    m: usize,
+    k: usize,
+    p: usize,
+) -> Result<COrder> {
+    let rank = l.rows;
+    for order in [COrder::RowMajor, COrder::ColMajor] {
+        let mut ok = true;
+        'outer: for a in 0..(m * k) {
+            let ai = a / k;
+            let aj = a % k;
+            for b in 0..(k * p) {
+                let bi = b / p;
+                let bj = b % p;
+                let target_c = if aj == bi {
+                    Some(match order {
+                        COrder::RowMajor => ai * p + bj,
+                        COrder::ColMajor => bj * m + ai,
+                    })
+                } else {
+                    None
+                };
+                for c in 0..(m * p) {
+                    let mut acc = BigRat::zero();
+                    for t in 0..rank {
+                        let la = l.at(t, a);
+                        if la.is_zero() {
+                            continue;
+                        }
+                        let rb = r.at(t, b);
+                        if rb.is_zero() {
+                            continue;
+                        }
+                        let pc = p_mat.at(c, t);
+                        if pc.is_zero() {
+                            continue;
+                        }
+                        acc = acc.add(&la.mul(rb).mul(pc));
+                    }
+                    let want = if target_c == Some(c) { BigRat::one() } else { BigRat::zero() };
+                    if acc != want {
+                        ok = false;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        if ok {
+            return Ok(order);
+        }
+    }
+    bail!("Brent equations failed over Q for <{m},{k},{p}:{rank}>")
+}
+
+// --- Linear F2 circuits, pruning, emission, and exact Tellegen transposition ---
+
+#[derive(Clone, Debug)]
+pub(crate) struct F2Circuit {
+    pub(crate) n_in: usize,
+    /// Each gate `g` is index `n_in + g`, computed as `gates[g].0 ^ gates[g].1`.
+    pub(crate) gates: Vec<(usize, usize)>,
+    /// Output signal index for each target row (None means constant 0).
+    pub(crate) outputs: Vec<Option<usize>>,
+}
+
+impl F2Circuit {
+    pub(crate) fn prune(&self) -> Self {
+        let total = self.n_in + self.gates.len();
+        let mut live = vec![false; total];
+        let mut stack = Vec::new();
+        for &out in &self.outputs {
+            if let Some(s) = out {
+                if s >= self.n_in && !live[s] {
+                    live[s] = true;
+                    stack.push(s);
+                }
+            }
+        }
+        while let Some(s) = stack.pop() {
+            let (a, b) = self.gates[s - self.n_in];
+            if a >= self.n_in && !live[a] {
+                live[a] = true;
+                stack.push(a);
+            }
+            if b >= self.n_in && !live[b] {
+                live[b] = true;
+                stack.push(b);
+            }
+        }
+        let mut remap = vec![usize::MAX; total];
+        for i in 0..self.n_in {
+            remap[i] = i;
+        }
+        let mut new_gates = Vec::new();
+        for g in 0..self.gates.len() {
+            let sig = self.n_in + g;
+            if live[sig] {
+                let (a, b) = self.gates[g];
+                remap[sig] = self.n_in + new_gates.len();
+                new_gates.push((remap[a], remap[b]));
+            }
+        }
+        let new_outputs = self.outputs.iter().map(|o| o.map(|s| remap[s])).collect();
+        Self { n_in: self.n_in, gates: new_gates, outputs: new_outputs }
+    }
+
+    pub(crate) fn gate_count(&self) -> usize {
+        self.gates.len()
+    }
+
+    pub(crate) fn to_slp_string(&self) -> String {
+        let sig_is_out: HashMap<usize, Vec<usize>> = {
+            let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (r, &o) in self.outputs.iter().enumerate() {
+                if let Some(s) = o {
+                    m.entry(s).or_default().push(r);
+                }
+            }
+            m
+        };
+        let mut names: Vec<String> = (0..self.n_in).map(|i| format!("i{i}")).collect();
+        let mut lines = Vec::new();
+        let mut out_written = vec![false; self.outputs.len()];
+        for (g, &(a, b)) in self.gates.iter().enumerate() {
+            let sig = self.n_in + g;
+            let name = if let Some(outs) = sig_is_out.get(&sig) {
+                let n = format!("o{}", outs[0]);
+                out_written[outs[0]] = true;
+                n
+            } else {
+                format!("x{g}")
+            };
+            lines.push(format!("{name}:={}+{};", names[a], names[b]));
+            names.push(name);
+        }
+        for (r, &o) in self.outputs.iter().enumerate() {
+            if out_written[r] {
+                continue;
+            }
+            if let Some(s) = o {
+                lines.push(format!("o{r}:={};", names[s]));
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+
+    /// Exact Tellegen transposition of a linear F2 circuit computing y = M x (r outputs, d inputs)
+    /// into PLinOpt SLP computing x' = M^T y' (d outputs, r inputs).
+    pub(crate) fn transpose_to_slp(&self) -> String {
+        let n_in = self.n_in;
+        let n_gates = self.gates.len();
+        let n_out = self.outputs.len();
+        let total = n_in + n_gates;
+
+        // Gather adjoint terms for every signal s in 0..total.
+        // Each term is a variable name (i<r> or y<g>).
+        let mut terms: Vec<Vec<String>> = vec![Vec::new(); total];
+        for (r, &o) in self.outputs.iter().enumerate() {
+            if let Some(s) = o {
+                terms[s].push(format!("i{r}"));
+            }
+        }
+        let mut lines = Vec::new();
+        for g in (0..n_gates).rev() {
+            let sig = n_in + g;
+            let ts = std::mem::take(&mut terms[sig]);
+            if ts.is_empty() {
+                continue;
+            }
+            let var = if ts.len() == 1 {
+                ts[0].clone()
+            } else {
+                let name = format!("y{g}");
+                lines.push(format!("{name}:={};", ts.join("+")));
+                name
+            };
+            let (a, b) = self.gates[g];
+            terms[a].push(var.clone());
+            terms[b].push(var);
+        }
+        for i in 0..n_in {
+            let ts = std::mem::take(&mut terms[i]);
+            if !ts.is_empty() {
+                lines.push(format!("o{i}:={};", ts.join("+")));
+            }
+        }
+        // Sanity: no unused output warning
+        let _ = n_out;
+        lines.join("\n") + "\n"
+    }
+}
+
+/// Boyar-Peralta randomized XOR-SLP optimizer with exact 2^n_in distance table (n_in <= 16).
+pub(crate) struct BpConfig {
+    pub(crate) runs: usize,
+    pub(crate) slack: u8,
+    pub(crate) prob: f64,
+    pub(crate) seed: u64,
+    pub(crate) threads: usize,
+}
+
+fn update_dist_inplace(dist: &mut [u8], s: usize) {
+    debug_assert!(s != 0 && s < dist.len());
+    let msb = 1usize << (usize::BITS - 1 - s.leading_zeros());
+    let n = dist.len();
+    // Visit each unordered pair (v, v^s) exactly once: those with (v & msb) == 0.
+    let mut v = 0usize;
+    while v < n {
+        let block_end = (v | (msb - 1)) + 1;
+        for u in v..block_end {
+            let w = u ^ s;
+            let a = dist[u];
+            let b = dist[w];
+            let nb = b.saturating_add(1);
+            let na = a.saturating_add(1);
+            if nb < a {
+                dist[u] = nb;
+            }
+            if na < b {
+                dist[w] = na;
+            }
+        }
+        v = block_end + msb;
+    }
+}
+
+pub(crate) fn bp_once_f2(n_in: usize, targets: &[u64], cfg: &BpConfig, rng: &mut StdRng) -> F2Circuit {
+    assert!(n_in <= 16, "exact BP distance table requires n_in <= 16");
+    let tbl_len = 1usize << n_in;
+    let mut dist = vec![0u8; tbl_len];
+    for (v, d) in dist.iter_mut().enumerate().skip(1) {
+        *d = (v.count_ones() as u8).saturating_sub(1);
+    }
+    let mut base: Vec<u16> = (0..n_in).map(|i| 1u16 << i).collect();
+    let mut gates: Vec<(usize, usize)> = Vec::new();
+    let mut sig_idx: HashMap<u16, usize> = HashMap::new();
+    for (i, &b) in base.iter().enumerate() {
+        sig_idx.insert(b, i);
+    }
+
+    // Deduplicate nonzero targets
+    let mut rem_targets: Vec<u16> = Vec::new();
+    let mut seen_t: HashSet<u16> = HashSet::new();
+    for &t in targets {
+        let t16 = t as u16;
+        if t16 != 0 && !sig_idx.contains_key(&t16) && seen_t.insert(t16) {
+            rem_targets.push(t16);
+        }
+    }
+
+    // Track distances of remaining targets
+    let mut tdist: Vec<u8> = rem_targets.iter().map(|&t| dist[t as usize]).collect();
+
+    while !rem_targets.is_empty() {
+        // Easy case: any remaining target is at distance 1 (sum of 2 base signals)
+        if let Some(pos) = tdist.iter().position(|&d| d == 1) {
+            let t = rem_targets[pos];
+            // Find pair (i, j) with base[i] ^ base[j] == t
+            let mut found = None;
+            for i in 0..base.len() {
+                let need = t ^ base[i];
+                if let Some(&j) = sig_idx.get(&need) {
+                    if i != j {
+                        found = Some((i, j));
+                        break;
+                    }
+                }
+            }
+            let (i, j) = found.expect("distance 1 target must be a pair sum");
+            let new_idx = base.len();
+            base.push(t);
+            gates.push((i, j));
+            sig_idx.insert(t, new_idx);
+            update_dist_inplace(&mut dist, t as usize);
+            rem_targets.swap_remove(pos);
+            tdist.swap_remove(pos);
+            for k in 0..rem_targets.len() {
+                let nd = dist[rem_targets[k] as usize];
+                tdist[k] = nd;
+            }
+            continue;
+        }
+
+        // General BP step: evaluate candidate pair sums s = base[i] ^ base[j]
+        let cur_sum: usize = tdist.iter().map(|&d| d as usize).sum();
+        let mut best_sum = usize::MAX;
+        let mut best_sq = 0usize;
+        let mut best_pair = (0usize, 1usize, 0u16);
+        let mut candidates: Vec<(usize, usize, usize, u16)> = Vec::new();
+        let use_rand = cfg.slack > 0 && cfg.prob > 0.0 && rng.gen::<f64>() < cfg.prob;
+        let mut seen_cand: HashSet<u16> = HashSet::with_capacity(base.len() * 4);
+
+        for i in 0..base.len() {
+            for j in (i + 1)..base.len() {
+                let s = base[i] ^ base[j];
+                if s == 0 || sig_idx.contains_key(&s) || !seen_cand.insert(s) {
+                    continue;
+                }
+                let mut nsum = 0usize;
+                let mut nsq = 0usize;
+                let su = s as usize;
+                for k in 0..rem_targets.len() {
+                    let old_d = tdist[k];
+                    let alt_d = dist[(rem_targets[k] as usize) ^ su].saturating_add(1);
+                    let nd = if alt_d < old_d { alt_d } else { old_d } as usize;
+                    nsum += nd;
+                    nsq += nd * nd;
+                }
+                if nsum >= cur_sum {
+                    continue;
+                }
+                if use_rand {
+                    if nsum <= best_sum.saturating_add(cfg.slack as usize) {
+                        candidates.push((nsum, i, j, s));
+                    }
+                    if nsum < best_sum {
+                        best_sum = nsum;
+                        best_pair = (i, j, s);
+                    }
+                } else if nsum < best_sum || (nsum == best_sum && nsq > best_sq) {
+                    best_sum = nsum;
+                    best_sq = nsq;
+                    best_pair = (i, j, s);
+                }
+            }
+        }
+
+        let (i, j, s) = if use_rand && !candidates.is_empty() {
+            let cutoff = best_sum + cfg.slack as usize;
+            let good: Vec<_> = candidates.into_iter().filter(|c| c.0 <= cutoff).collect();
+            let pick = &good[rng.gen_range(0..good.len())];
+            (pick.1, pick.2, pick.3)
+        } else if best_sum < usize::MAX {
+            best_pair
+        } else {
+            // Fallback: halve a highest-distance target by picking any two of its base bits.
+            let pos = tdist.iter().enumerate().max_by_key(|&(_, &d)| d).unwrap().0;
+            let t = rem_targets[pos];
+            let mut bits = Vec::new();
+            for b in 0..n_in {
+                if (t >> b) & 1 == 1 {
+                    bits.push(b);
+                }
+            }
+            let s = base[bits[0]] ^ base[bits[1]];
+            (bits[0], bits[1], s)
+        };
+
+        let new_idx = base.len();
+        base.push(s);
+        gates.push((i, j));
+        sig_idx.insert(s, new_idx);
+        update_dist_inplace(&mut dist, s as usize);
+        let mut k = 0;
+        while k < rem_targets.len() {
+            if rem_targets[k] == s {
+                rem_targets.swap_remove(k);
+                tdist.swap_remove(k);
+            } else {
+                tdist[k] = dist[rem_targets[k] as usize];
+                k += 1;
+            }
+        }
+    }
+
+    let outputs = targets
+        .iter()
+        .map(|&t| if t == 0 { None } else { Some(sig_idx[&(t as u16)]) })
+        .collect();
+    F2Circuit { n_in, gates, outputs }.prune()
+}
+
+pub(crate) fn bp_optimize_f2(n_in: usize, targets: &[u64], cfg: &BpConfig) -> F2Circuit {
+    let threads = cfg.threads.max(1).min(cfg.runs.max(1));
+    let runs = cfg.runs.max(1);
+    let next = AtomicUsize::new(0);
+    let results: Vec<F2Circuit> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let next = &next;
+            handles.push(scope.spawn(move || {
+                let mut best: Option<F2Circuit> = None;
+                loop {
+                    let id = next.fetch_add(1, Ordering::Relaxed);
+                    if id >= runs {
+                        break;
+                    }
+                    let mut rng = StdRng::seed_from_u64(
+                        cfg.seed.wrapping_add((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(tid as u64),
+                    );
+                    let run_cfg = if id == 0 {
+                        BpConfig { runs: 1, slack: 0, prob: 0.0, seed: 0, threads: 1 }
+                    } else {
+                        BpConfig { runs: 1, slack: cfg.slack, prob: cfg.prob, seed: 0, threads: 1 }
+                    };
+                    let c = bp_once_f2(n_in, targets, &run_cfg, &mut rng);
+                    if best.as_ref().map_or(true, |b| c.gate_count() < b.gate_count()) {
+                        best = Some(c);
+                    }
+                }
+                best.expect("at least one BP run")
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    results.into_iter().min_by_key(F2Circuit::gate_count).unwrap()
+}
+
+/// Fast greedy-intersection XOR-SLP optimizer for arbitrary n_in <= 64 (used for rectangular d > 16).
+pub(crate) fn greedy_xor_f2(n_in: usize, targets: &[u64], runs: usize, seed: u64) -> F2Circuit {
+    let mut best: Option<F2Circuit> = None;
+    for run in 0..runs.max(1) {
+        let mut rng = StdRng::seed_from_u64(seed.wrapping_add((run as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)));
+        let mut gates: Vec<(usize, usize)> = Vec::new();
+        // Current active signal representation for each unique target.
+        // Maintain list of unique nonzero targets not yet solved (popcount > 1).
+        let mut uniq: Vec<u64> = Vec::new();
+        let mut uniq_map: HashMap<u64, usize> = HashMap::new();
+        for &t in targets {
+            if t != 0 && !uniq_map.contains_key(&t) {
+                let id = uniq.len();
+                uniq_map.insert(t, id);
+                uniq.push(t);
+            }
+        }
+        // Represent each target as a bitmask over currently available signals (initially 0..n_in).
+        let mut cur: Vec<u128> = uniq.iter().map(|&t| t as u128).collect();
+        let mut sig_val: Vec<u64> = (0..n_in).map(|i| 1u64 << i).collect();
+        let mut sig_map: HashMap<u64, usize> = HashMap::new();
+        for (i, &v) in sig_val.iter().enumerate() {
+            sig_map.insert(v, i);
+        }
+        let mut n_sig = n_in;
+
+        while cur.iter().any(|&m| m.count_ones() > 1) {
+            if n_sig >= 128 {
+                break;
+            }
+            // Count occurrences of every pair (a, b) of signals inside target expressions.
+            let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
+            for &m in &cur {
+                if m.count_ones() <= 1 {
+                    continue;
+                }
+                let mut bits = Vec::new();
+                let mut tmp = m;
+                while tmp != 0 {
+                    let b = tmp.trailing_zeros() as usize;
+                    bits.push(b);
+                    tmp &= tmp - 1;
+                }
+                for i in 0..bits.len() {
+                    for j in (i + 1)..bits.len() {
+                        *counts.entry((bits[i], bits[j])).or_insert(0) += 1;
+                    }
+                }
+            }
+            let max_c = counts.values().copied().max().unwrap_or(1);
+            let top: Vec<(usize, usize)> = counts
+                .into_iter()
+                .filter(|&(_, c)| c == max_c || (run > 0 && c + 1 >= max_c && max_c > 2))
+                .map(|(p, _)| p)
+                .collect();
+            let (a, b) = if run == 0 {
+                top[0]
+            } else {
+                top[rng.gen_range(0..top.len())]
+            };
+            let new_bit = 1u128 << n_sig;
+            let new_val = sig_val[a] ^ sig_val[b];
+            gates.push((a, b));
+            sig_val.push(new_val);
+            sig_map.entry(new_val).or_insert(n_sig);
+            let pair_mask = (1u128 << a) | (1u128 << b);
+            for m in &mut cur {
+                if (*m & pair_mask) == pair_mask {
+                    *m = (*m ^ pair_mask) | new_bit;
+                }
+            }
+            n_sig += 1;
+        }
+        // Fallback if n_sig hit 128 (finish remaining targets directly using raw input bits)
+        for (idx, &t) in uniq.iter().enumerate() {
+            if cur[idx].count_ones() > 1 {
+                let mut rem = t;
+                let first = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                let mut acc = first;
+                while rem != 0 {
+                    let b = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    let val = sig_val[acc] ^ sig_val[b];
+                    if let Some(&existing) = sig_map.get(&val) {
+                        acc = existing;
+                    } else {
+                        let new_id = sig_val.len();
+                        gates.push((acc, b));
+                        sig_val.push(val);
+                        sig_map.insert(val, new_id);
+                        acc = new_id;
+                    }
+                }
+                cur[idx] = 1u128 << acc.min(127);
+                if acc >= 128 {
+                    // Use exact index map directly via a side table
+                    let _ = acc;
+                }
+            }
+        }
+        let mut final_sig_map: HashMap<u64, usize> = HashMap::new();
+        for (i, &v) in sig_val.iter().enumerate() {
+            final_sig_map.entry(v).or_insert(i);
+        }
+        let outputs: Vec<Option<usize>> = targets
+            .iter()
+            .map(|&t| if t == 0 { None } else { final_sig_map.get(&t).copied() })
+            .collect();
+        if outputs.iter().zip(targets).all(|(o, &t)| t == 0 || o.is_some()) {
+            let circ = F2Circuit { n_in, gates, outputs }.prune();
+            if best.as_ref().map_or(true, |b| circ.gate_count() < b.gate_count()) {
+                best = Some(circ);
+            }
+        }
+    }
+    best.expect("greedy_xor_f2 must produce a valid circuit")
+}
+
+// --- GF(2) linear algebra helpers (16x16) ---
+
+fn invert_f2_16(rows: &[u16; 16]) -> Option<[u16; 16]> {
+    let mut a = *rows;
+    let mut inv = [0u16; 16];
+    for i in 0..16 {
+        inv[i] = 1u16 << i;
+    }
+    for col in 0..16 {
+        let piv = (col..16).find(|&r| (a[r] >> col) & 1 == 1)?;
+        if piv != col {
+            a.swap(piv, col);
+            inv.swap(piv, col);
+        }
+        let ar = a[col];
+        let ir = inv[col];
+        for r in 0..16 {
+            if r != col && (a[r] >> col) & 1 == 1 {
+                a[r] ^= ar;
+                inv[r] ^= ir;
+            }
+        }
+    }
+    Some(inv)
+}
+
+fn matmul_f2_m16(m_rows: &[u16], b_inv: &[u16; 16]) -> Vec<u16> {
+    m_rows
+        .iter()
+        .map(|&r| {
+            let mut out = 0u16;
+            let mut x = r;
+            while x != 0 {
+                let c = x.trailing_zeros() as usize;
+                out ^= b_inv[c];
+                x &= x - 1;
+            }
+            out
+        })
+        .collect()
+}
+
+fn transpose_f2_16(rows: &[u16; 16]) -> [u16; 16] {
+    let mut out = [0u16; 16];
+    for (r, &m) in rows.iter().enumerate() {
+        for c in 0..16 {
+            if (m >> c) & 1 == 1 {
+                out[c] |= 1u16 << r;
+            }
+        }
+    }
+    out
+}
+
+/// Apply elementary 1-row basis swap: row `r_idx` (must have bit `slot` == 1) replaces basis slot `slot`.
+fn basis_swap_weight(m_alt: &[u16], slot: usize, r_idx: usize) -> usize {
+    let mask = m_alt[r_idx] ^ (1u16 << slot);
+    let mut w = 0usize;
+    for (idx, &v) in m_alt.iter().enumerate() {
+        let nv = if idx == r_idx {
+            1u16 << slot
+        } else if (v >> slot) & 1 == 1 {
+            v ^ mask
+        } else {
+            v
+        };
+        let pop = nv.count_ones() as usize;
+        if pop > 1 {
+            w += pop;
+        }
+    }
+    w
+}
+
+fn apply_basis_swap(m_alt: &mut [u16], basis_rows: &mut [usize; 16], slot: usize, r_idx: usize) {
+    let mask = m_alt[r_idx] ^ (1u16 << slot);
+    for (idx, v) in m_alt.iter_mut().enumerate() {
+        if idx == r_idx {
+            *v = 1u16 << slot;
+        } else if (*v >> slot) & 1 == 1 {
+            *v ^= mask;
+        }
+    }
+    basis_rows[slot] = r_idx;
+}
+
+/// Optimize a single square d=16 alternative basis B for an (R x 16) F2 matrix M so that
+/// M = M_alt * B, minimizing core XOR gates of M_alt (and breaking ties by CoB gates of B).
+fn find_best_sq_cob_f2(
+    m_rows: &[u16],
+    restarts: usize,
+    swaps: usize,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+) -> (Vec<u16>, [u16; 16], F2Circuit, F2Circuit) {
+    let r = m_rows.len();
+    let threads = threads.max(1).min(restarts.max(1));
+    let next = AtomicUsize::new(0);
+
+    // Parallel restarts of O(R)-per-swap hill climbing by weight, keeping best unique bases by BP.
+    let top_bases: Vec<(usize, [usize; 16], Vec<u16>)> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let next = &next;
+            handles.push(scope.spawn(move || {
+                let mut local: Vec<(usize, [usize; 16], Vec<u16>)> = Vec::new();
+                loop {
+                    let id = next.fetch_add(1, Ordering::Relaxed);
+                    if id >= restarts {
+                        break;
+                    }
+                    let mut rng = StdRng::seed_from_u64(
+                        seed.wrapping_add((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(tid as u64),
+                    );
+                    // Build random invertible 16-row subset
+                    let mut perm: Vec<usize> = (0..r).collect();
+                    for i in (1..r).rev() {
+                        let j = rng.gen_range(0..=i);
+                        perm.swap(i, j);
+                    }
+                    let mut basis_rows = [0usize; 16];
+                    let mut basis_mat = [0u16; 16];
+                    let mut rank = 0usize;
+                    let mut piv_rows = [0u16; 16];
+                    for &idx in &perm {
+                        let mut v = m_rows[idx];
+                        for p in 0..rank {
+                            let lsb = piv_rows[p].trailing_zeros();
+                            if (v >> lsb) & 1 == 1 {
+                                v ^= piv_rows[p];
+                            }
+                        }
+                        if v != 0 {
+                            piv_rows[rank] = v;
+                            basis_mat[rank] = m_rows[idx];
+                            basis_rows[rank] = idx;
+                            rank += 1;
+                            if rank == 16 {
+                                break;
+                            }
+                        }
+                    }
+                    assert_eq!(rank, 16, "matrix must have full rank 16");
+                    let b_inv = invert_f2_16(&basis_mat).expect("basis must be invertible");
+                    let mut m_alt = matmul_f2_m16(m_rows, &b_inv);
+                    let mut cur_w: usize = m_alt
+                        .iter()
+                        .map(|&v| {
+                            let p = v.count_ones() as usize;
+                            if p > 1 { p } else { 0 }
+                        })
+                        .sum();
+
+                    // Steepest-descent / randomized 1-row-swap local search
+                    let mut stagnant = 0usize;
+                    for _ in 0..swaps {
+                        let slot = rng.gen_range(0..16);
+                        let mut best_r = None;
+                        let mut best_w = cur_w;
+                        for cand in 0..r {
+                            if basis_rows.contains(&cand) || (m_alt[cand] >> slot) & 1 == 0 {
+                                continue;
+                            }
+                            let nw = basis_swap_weight(&m_alt, slot, cand);
+                            if nw < best_w || (nw == best_w && rng.gen_bool(0.05)) {
+                                best_w = nw;
+                                best_r = Some(cand);
+                            }
+                        }
+                        if let Some(cand) = best_r {
+                            let improved = best_w < cur_w;
+                            apply_basis_swap(&mut m_alt, &mut basis_rows, slot, cand);
+                            cur_w = best_w;
+                            if improved {
+                                stagnant = 0;
+                            } else {
+                                stagnant += 1;
+                            }
+                        } else {
+                            stagnant += 1;
+                        }
+                        if stagnant > 96 {
+                            break;
+                        }
+                    }
+                    // Also count distinct non-canonical targets (should always be R-16 if pairwise distinct)
+                    local.push((cur_w, basis_rows, m_alt));
+                }
+                local.sort_by_key(|x| x.0);
+                local.truncate(6);
+                local
+            }));
+        }
+        let mut all: Vec<(usize, [usize; 16], Vec<u16>)> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+        all.sort_by_key(|x| x.0);
+        // Deduplicate by sorted basis_rows
+        let mut seen = HashSet::new();
+        let mut uniq = Vec::new();
+        for item in all {
+            let mut key = item.1;
+            key.sort_unstable();
+            if seen.insert(key) {
+                uniq.push(item);
+                if uniq.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        uniq
+    });
+
+    // Screen top candidate bases with fast BP, then polish winner with full bp_runs.
+    let screen_cfg = BpConfig { runs: 8, slack: 1, prob: 0.4, seed, threads };
+    let mut best_entry: Option<(usize, usize, Vec<u16>, [u16; 16], F2Circuit)> = None;
+    for (_, basis_rows, m_alt) in top_bases {
+        let mut b_mat = [0u16; 16];
+        for (i, &ri) in basis_rows.iter().enumerate() {
+            b_mat[i] = m_rows[ri];
+        }
+        let targets_u64: Vec<u64> = m_alt.iter().map(|&x| x as u64).collect();
+        let circ = bp_optimize_f2(16, &targets_u64, &screen_cfg);
+        let cob_w: usize = b_mat.iter().map(|&x| x.count_ones() as usize).sum();
+        let key = (circ.gate_count(), cob_w);
+        if best_entry.as_ref().map_or(true, |b| key < (b.0, b.1)) {
+            best_entry = Some((circ.gate_count(), cob_w, m_alt, b_mat, circ));
+        }
+    }
+
+    let (_, _, m_alt, b_mat, screen_circ) = best_entry.expect("must find at least one basis");
+    let polish_cfg = BpConfig { runs: bp_runs, slack: 1, prob: 0.5, seed: seed ^ 0xA5A5_5A5A_1234_5678, threads };
+    let targets_u64: Vec<u64> = m_alt.iter().map(|&x| x as u64).collect();
+    let alt_circ = {
+        let c = bp_optimize_f2(16, &targets_u64, &polish_cfg);
+        if c.gate_count() <= screen_circ.gate_count() { c } else { screen_circ }
+    };
+    let b_u64: Vec<u64> = b_mat.iter().map(|&x| x as u64).collect();
+    let cob_circ = bp_optimize_f2(16, &b_u64, &polish_cfg);
+
+    (m_alt, b_mat, alt_circ, cob_circ)
+}
+
+/// Optimize a rectangular d-dimensional (16 < d <= 32) basis B_rect (d x 16) for M (R x 16),
+/// expressing every non-chosen row as a minimum-weight XOR combination of the d chosen rows.
+fn find_best_rect_cob_f2(
+    m_rows: &[u16],
+    d: usize,
+    restarts: usize,
+    seed: u64,
+) -> (Vec<u64>, Vec<u16>, F2Circuit, F2Circuit) {
+    let r = m_rows.len();
+    let extra_k = d - 16;
+    assert!(d > 16 && d <= 32 && d < r, "d must be in (16, min(32, R))");
+
+    let mut best: Option<(usize, usize, Vec<u64>, Vec<u16>)> = None;
+    let mut rng = StdRng::seed_from_u64(seed);
+
+    for _ in 0..restarts.max(1) {
+        // 1. Pick a random 16-row invertible basis B, plus `extra_k` extra rows.
+        let mut perm: Vec<usize> = (0..r).collect();
+        for i in (1..r).rev() {
+            let j = rng.gen_range(0..=i);
+            perm.swap(i, j);
+        }
+        let mut b_rows = [0usize; 16];
+        let mut b_mat = [0u16; 16];
+        let mut rank = 0usize;
+        let mut piv_rows = [0u16; 16];
+        let mut chosen = vec![false; r];
+        for &idx in &perm {
+            let mut v = m_rows[idx];
+            for p in 0..rank {
+                let lsb = piv_rows[p].trailing_zeros();
+                if (v >> lsb) & 1 == 1 {
+                    v ^= piv_rows[p];
+                }
+            }
+            if v != 0 {
+                piv_rows[rank] = v;
+                b_mat[rank] = m_rows[idx];
+                b_rows[rank] = idx;
+                chosen[idx] = true;
+                rank += 1;
+                if rank == 16 {
+                    break;
+                }
+            }
+        }
+        let b_inv = invert_f2_16(&b_mat).expect("invertible basis");
+        let base_alt = matmul_f2_m16(m_rows, &b_inv);
+
+        // Pick extra_k rows greedily with high weight (or random mix) to maximize cancellations.
+        let mut remaining: Vec<usize> = (0..r).filter(|&i| !chosen[i]).collect();
+        remaining.sort_by_key(|&i| std::cmp::Reverse(base_alt[i].count_ones()));
+        let mut extras: Vec<usize> = Vec::with_capacity(extra_k);
+        for _ in 0..extra_k {
+            let pool = remaining.len().min(extra_k + 8);
+            let pick = rng.gen_range(0..pool);
+            let ri = remaining.remove(pick);
+            chosen[ri] = true;
+            extras.push(ri);
+        }
+        let extra_vecs: Vec<u16> = extras.iter().map(|&i| base_alt[i]).collect();
+
+        // Build full cob_rows (d x 16)
+        let mut cob_rows = Vec::with_capacity(d);
+        let mut row_to_slot = vec![usize::MAX; r];
+        for (slot, &ri) in b_rows.iter().enumerate() {
+            cob_rows.push(m_rows[ri]);
+            row_to_slot[ri] = slot;
+        }
+        for (j, &ri) in extras.iter().enumerate() {
+            cob_rows.push(m_rows[ri]);
+            row_to_slot[ri] = 16 + j;
+        }
+
+        // Express each non-chosen row as min-weight combination over the d basis vectors.
+        // For extra_k <= 10, exact enumeration over all 2^extra_k subsets is instant (<= 1024).
+        let exact_span = extra_k <= 10;
+        let mut span: Vec<(u16, u16)> = Vec::new();
+        if exact_span {
+            let n_sub = 1usize << extra_k;
+            span.reserve(n_sub);
+            span.push((0, 0));
+            for mask in 1..n_sub {
+                let lsb = mask.trailing_zeros() as usize;
+                let prev = span[mask ^ (1 << lsb)];
+                span.push((prev.0 ^ extra_vecs[lsb], mask as u16));
+            }
+        }
+
+        let mut m_alt = vec![0u64; r];
+        let mut resid_weight = 0usize;
+        for i in 0..r {
+            if row_to_slot[i] != usize::MAX {
+                m_alt[i] = 1u64 << row_to_slot[i];
+                continue;
+            }
+            let target = base_alt[i];
+            if exact_span {
+                let mut best_w = usize::MAX;
+                let mut best_mask = 0u64;
+                for &(sv, emask) in &span {
+                    let rem = target ^ sv;
+                    let w = rem.count_ones() as usize + emask.count_ones() as usize;
+                    if w < best_w {
+                        best_w = w;
+                        best_mask = (rem as u64) | ((emask as u64) << 16);
+                    }
+                }
+                m_alt[i] = best_mask;
+                resid_weight += best_w;
+            } else {
+                // Greedy reduction against extra_vecs
+                let mut rem = target;
+                let mut emask = 0u64;
+                loop {
+                    let cur = rem.count_ones() as usize + emask.count_ones() as usize;
+                    let mut best_j = None;
+                    let mut best_nw = cur;
+                    for j in 0..extra_k {
+                        let nrem = rem ^ extra_vecs[j];
+                        let nemask = emask ^ (1u64 << j);
+                        let nw = nrem.count_ones() as usize + nemask.count_ones() as usize;
+                        if nw < best_nw {
+                            best_nw = nw;
+                            best_j = Some(j);
+                        }
+                    }
+                    if let Some(j) = best_j {
+                        rem ^= extra_vecs[j];
+                        emask ^= 1u64 << j;
+                    } else {
+                        break;
+                    }
+                }
+                let mask = (rem as u64) | (emask << 16);
+                resid_weight += mask.count_ones() as usize;
+                m_alt[i] = mask;
+            }
+        }
+        let cob_w: usize = cob_rows.iter().map(|&x| x.count_ones() as usize).sum();
+        if best.as_ref().map_or(true, |b| (resid_weight, cob_w) < (b.0, b.1)) {
+            best = Some((resid_weight, cob_w, m_alt, cob_rows));
+        }
+    }
+
+    let (_, _, m_alt, cob_rows) = best.expect("must find rectangular basis");
+    let alt_circ = greedy_xor_f2(d, &m_alt, 16, seed);
+    let cob_u64: Vec<u64> = cob_rows.iter().map(|&x| x as u64).collect();
+    let cob_circ = bp_optimize_f2(16, &cob_u64, &BpConfig { runs: 32, slack: 1, prob: 0.4, seed, threads: 1 });
+    (m_alt, cob_rows, alt_circ, cob_circ)
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn exact_c(items: &[(usize, usize)]) -> (u64, u64, f64) {
+    // 1 + sum(num / den)
+    let mut num = 1u64;
+    let mut den = 1u64;
+    for &(n, d) in items {
+        let g = gcd_u64(den, d as u64);
+        let new_den = den / g * (d as u64);
+        let new_num = num * (d as u64 / g) + (n as u64) * (den / g);
+        let g2 = gcd_u64(new_num, new_den);
+        num = new_num / g2;
+        den = new_den / g2;
+    }
+    (num, den, num as f64 / den as f64)
+}
+
+fn load_triple(prefix: &Path) -> Result<(SmsMatrix, SmsMatrix, SmsMatrix)> {
+    let base = prefix.to_string_lossy();
+    let l = SmsMatrix::from_file(Path::new(&format!("{base}_L.sms")))?;
+    let r = SmsMatrix::from_file(Path::new(&format!("{base}_R.sms")))?;
+    let p = SmsMatrix::from_file(Path::new(&format!("{base}_P.sms")))?;
+    Ok((l, r, p))
+}
+
+fn dims_from_16(cols: usize) -> Result<(usize, usize, usize)> {
+    match cols {
+        4 => Ok((2, 2, 2)),
+        9 => Ok((3, 3, 3)),
+        16 => Ok((4, 4, 4)),
+        _ => bail!("cannot infer (m,k,p) from cols={cols}; pass --dims"),
+    }
+}
+
+pub(crate) fn cmd_slp_audit(prefix: &Path, ring: &str) -> Result<()> {
+    let base = prefix.to_string_lossy();
+    let (l, r, p) = load_triple(prefix)?;
+    let (m, k, pp) = dims_from_16(l.cols)?;
+    let rank = l.rows;
+    let m_out = m * pp;
+    match ring {
+        "f2" => {
+            let lf = l.to_f2_rows()?;
+            let rf = r.to_f2_rows()?;
+            let pf = p.to_f2_rows()?;
+            let pt = p.transpose().to_f2_rows()?;
+            let order = verify_brent_f2(&lf, &rf, &pf, m, k, pp)?;
+            let (dl, cl) = SmsMatrix::row_stats_f2(&lf);
+            let (dr, cr) = SmsMatrix::row_stats_f2(&rf);
+            let (dp, cp) = SmsMatrix::row_stats_f2(&pt);
+            let fl_l = dl - cl;
+            let fl_r = dr - cr;
+            let fl_p = (dp - cp) + (rank - m_out);
+            let sq_floor = dl + dr + dp + rank - 4 * m_out;
+            println!("AUDIT {base} ring=F2 dims=<{m},{k},{pp}:{rank}> c_order={order:?} BRENT=OK");
+            println!("  L: {}x{} nnz={} distinct={dl} canon={cl} std_floor={fl_l}", l.rows, l.cols, l.nnz());
+            println!("  R: {}x{} nnz={} distinct={dr} canon={cr} std_floor={fl_r}", r.rows, r.cols, r.nnz());
+            println!("  P: {}x{} nnz={} distinct_Pt={dp} canon_Pt={cp} std_floor={fl_p}", p.rows, p.cols, p.nnz());
+            println!("  floors: std_fixed={} sq_cob_d16={sq_floor}", fl_l + fl_r + fl_p);
+            let mut total = 0usize;
+            let mut have_all = true;
+            for leg in ["L", "R", "P"] {
+                let sp_buf = PathBuf::from(format!("{base}_{leg}.slp"));
+                let sp = sp_buf.as_path();
+                if sp.exists() {
+                    let text = fs::read_to_string(sp)?;
+                    let (n_in, target) = if leg == "L" {
+                        (l.cols, lf.as_slice())
+                    } else if leg == "R" {
+                        (r.cols, rf.as_slice())
+                    } else {
+                        (p.cols, pf.as_slice())
+                    };
+                    let st = verify_slp_text_f2(&text, n_in, target)?;
+                    println!("  SLP {leg}: total={} (add_sub={} scalings={} unary_neg={}) VERIFIED", st.total(), st.add_sub, st.scalings, st.unary_neg);
+                    total += st.total();
+                } else {
+                    have_all = false;
+                }
+            }
+            if have_all {
+                let (cn, cd, cf) = exact_c(&[(total, rank - m_out)]);
+                println!("  TOTAL={total} slack_vs_fixed=+{} C={cn}/{cd} ({cf:.6})", total.saturating_sub(fl_l + fl_r + fl_p));
+            }
+        }
+        "q" => {
+            let order = verify_brent_q(&l, &r, &p, m, k, pp)?;
+            let (dl, cl) = l.row_stats_q();
+            let (dr, cr) = r.row_stats_q();
+            let (dp, cp) = p.transpose().row_stats_q();
+            let fl_l = dl - cl;
+            let fl_r = dr - cr;
+            let fl_p = (dp - cp) + (rank - m_out);
+            let sq_floor = dl + dr + dp + rank - 4 * m_out;
+            println!("AUDIT {base} ring=Q dims=<{m},{k},{pp}:{rank}> c_order={order:?} BRENT=OK");
+            println!("  L: {}x{} nnz={} distinct={dl} canon={cl} std_floor={fl_l}", l.rows, l.cols, l.nnz());
+            println!("  R: {}x{} nnz={} distinct={dr} canon={cr} std_floor={fl_r}", r.rows, r.cols, r.nnz());
+            println!("  P: {}x{} nnz={} distinct_Pt={dp} canon_Pt={cp} std_floor={fl_p}", p.rows, p.cols, p.nnz());
+            println!("  floors: std_fixed={} sq_cob_d16={sq_floor}", fl_l + fl_r + fl_p);
+            let mut total = 0usize;
+            let mut total_add = 0usize;
+            let mut total_sc = 0usize;
+            let mut total_neg = 0usize;
+            let mut have_all = true;
+            for (leg, mat) in [("L", &l), ("R", &r), ("P", &p)] {
+                let sp_buf = PathBuf::from(format!("{base}_{leg}.slp"));
+                let sp = sp_buf.as_path();
+                if sp.exists() {
+                    let st = verify_slp_file_q(sp, mat)?;
+                    println!("  SLP {leg}: total={} (add_sub={} scalings={} unary_neg={}) VERIFIED", st.total(), st.add_sub, st.scalings, st.unary_neg);
+                    total += st.total();
+                    total_add += st.add_sub;
+                    total_sc += st.scalings;
+                    total_neg += st.unary_neg;
+                } else {
+                    have_all = false;
+                }
+            }
+            if have_all {
+                let (cn, cd, cf) = exact_c(&[(total, rank - m_out)]);
+                println!("  TOTAL={total} (add_sub={total_add} scalings={total_sc} unary_neg={total_neg}) slack_vs_fixed=+{} C={cn}/{cd} ({cf:.6})", total.saturating_sub(fl_l + fl_r + fl_p));
+            }
+        }
+        _ => bail!("unsupported ring {ring:?}; use f2 or q"),
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_slp_bp_f2(
+    prefix: &Path,
+    out_prefix: Option<&Path>,
+    runs: usize,
+    slack: u8,
+    prob: f64,
+    seed: u64,
+    threads: usize,
+) -> Result<()> {
+    let (l, r, p) = load_triple(prefix)?;
+    let (m, k, pp) = dims_from_16(l.cols)?;
+    let rank = l.rows;
+    let m_out = m * pp;
+    let lf = l.to_f2_rows()?;
+    let rf = r.to_f2_rows()?;
+    let pf = p.to_f2_rows()?;
+    let ptf = p.transpose().to_f2_rows()?;
+    verify_brent_f2(&lf, &rf, &pf, m, k, pp)?;
+
+    let cfg = BpConfig { runs, slack, prob, seed, threads };
+    let cl = bp_optimize_f2(l.cols, &lf, &cfg);
+    let cr = bp_optimize_f2(r.cols, &rf, &cfg);
+    let cpt = bp_optimize_f2(p.rows, &ptf, &cfg);
+
+    let slp_l = cl.to_slp_string();
+    let slp_r = cr.to_slp_string();
+    let slp_p = cpt.transpose_to_slp();
+
+    let st_l = verify_slp_text_f2(&slp_l, l.cols, &lf)?;
+    let st_r = verify_slp_text_f2(&slp_r, r.cols, &rf)?;
+    let st_p = verify_slp_text_f2(&slp_p, p.cols, &pf)?;
+    let total = st_l.total() + st_r.total() + st_p.total();
+    let (cn, cd, cf) = exact_c(&[(total, rank - m_out)]);
+    println!(
+        "BP-F2 <{m},{k},{pp}:{rank}> L={} R={} P={} (Pt={}) TOTAL={total} C={cn}/{cd} ({cf:.6}) VERIFIED",
+        st_l.total(),
+        st_r.total(),
+        st_p.total(),
+        cpt.gate_count()
+    );
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        if let Some(parent) = op.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(format!("{base}_L.slp"), slp_l)?;
+        fs::write(format!("{base}_R.slp"), slp_r)?;
+        fs::write(format!("{base}_P.slp"), slp_p)?;
+        println!("wrote {base}_{{L,R,P}}.slp");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_cob_f2(
+    prefix: &Path,
+    d: usize,
+    restarts: usize,
+    swaps: usize,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    let (l, r, p) = load_triple(prefix)?;
+    let (m, k, pp) = dims_from_16(l.cols)?;
+    let rank = l.rows;
+    let m_out = m * pp;
+    if m_out != 16 {
+        bail!("cob-f2 currently targets 4x4 (m*p=16), got {m_out}");
+    }
+    let lf = l.to_f2_rows()?;
+    let rf = r.to_f2_rows()?;
+    let pf = p.to_f2_rows()?;
+    let ptf = p.transpose().to_f2_rows()?;
+    verify_brent_f2(&lf, &rf, &pf, m, k, pp)?;
+
+    let lf16: Vec<u16> = lf.iter().map(|&x| x as u16).collect();
+    let rf16: Vec<u16> = rf.iter().map(|&x| x as u16).collect();
+    let ptf16: Vec<u16> = ptf.iter().map(|&x| x as u16).collect();
+
+    if d == 16 {
+        let (alt_l, cob_l, cl_alt, cl_cob) = find_best_sq_cob_f2(&lf16, restarts, swaps, bp_runs, threads, seed);
+        let (alt_r, cob_r, cr_alt, cr_cob) = find_best_sq_cob_f2(&rf16, restarts, swaps, bp_runs, threads, seed ^ 0x1111);
+        let (alt_pt, cob_pt, cpt_alt, _cpt_cob) = find_best_sq_cob_f2(&ptf16, restarts, swaps, bp_runs, threads, seed ^ 0x2222);
+
+        // Verify factorizations: ALT_L * CoB_L == L, ALT_R * CoB_R == R, CoB_P * ALT_P == P
+        let recom_l = matmul_f2_16_rect(&alt_l, &cob_l);
+        let recom_r = matmul_f2_16_rect(&alt_r, &cob_r);
+        let recom_pt = matmul_f2_16_rect(&alt_pt, &cob_pt);
+        if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
+            bail!("CoB factorization mismatch");
+        }
+
+        // Convert P matrices (P = CoB_P * ALT_P where CoB_P = cob_pt^T, ALT_P = alt_pt^T)
+        let cob_p = transpose_f2_16(&cob_pt);
+        let cob_p_u64: Vec<u64> = cob_p.iter().map(|&x| x as u64).collect();
+        let bp_cfg = BpConfig { runs: bp_runs, slack: 1, prob: 0.5, seed: seed ^ 0x3333, threads };
+        let cp_cob = bp_optimize_f2(16, &cob_p_u64, &bp_cfg);
+
+        // Note: ALT_P is 16 x R; verify its transposed SLP against ALT_P directly.
+        let mut alt_p_rows = vec![0u64; 16];
+        for (t, &mask) in alt_pt.iter().enumerate() {
+            for c in 0..16 {
+                if (mask >> c) & 1 == 1 {
+                    alt_p_rows[c] |= 1u64 << t;
+                }
+            }
+        }
+        let slp_alt_l = cl_alt.to_slp_string();
+        let slp_alt_r = cr_alt.to_slp_string();
+        let slp_alt_p = cpt_alt.transpose_to_slp();
+        let slp_cob_l = cl_cob.to_slp_string();
+        let slp_cob_r = cr_cob.to_slp_string();
+        let slp_cob_p = cp_cob.to_slp_string();
+
+        let alt_l_u64: Vec<u64> = alt_l.iter().map(|&x| x as u64).collect();
+        let alt_r_u64: Vec<u64> = alt_r.iter().map(|&x| x as u64).collect();
+        let cob_l_u64: Vec<u64> = cob_l.iter().map(|&x| x as u64).collect();
+        let cob_r_u64: Vec<u64> = cob_r.iter().map(|&x| x as u64).collect();
+
+        let st_al = verify_slp_text_f2(&slp_alt_l, 16, &alt_l_u64)?;
+        let st_ar = verify_slp_text_f2(&slp_alt_r, 16, &alt_r_u64)?;
+        let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
+        let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
+        let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
+        let st_cp = verify_slp_text_f2(&slp_cob_p, 16, &cob_p_u64)?;
+
+        let core_tot = st_al.total() + st_ar.total() + st_ap.total();
+        let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
+        let (cn, cd, cf) = exact_c(&[(core_tot, rank - 16)]);
+        println!("COB-F2 SQ d=16 <{m},{k},{pp}:{rank}> VERIFIED (Brent + all 6 SLPs)");
+        println!(
+            "  CORE: L={} R={} P={} (Pt={}) TOTAL={core_tot} C={cn}/{cd} ({cf:.6})",
+            st_al.total(),
+            st_ar.total(),
+            st_ap.total(),
+            cpt_alt.gate_count()
+        );
+        println!(
+            "  COB:  L={} R={} P={} TOTAL={cob_tot} ONE_SHOT_N4={}",
+            st_cl.total(),
+            st_cr.total(),
+            st_cp.total(),
+            core_tot + cob_tot
+        );
+        if let Some(op) = out_prefix {
+            let base = op.to_string_lossy();
+            if let Some(parent) = op.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            SmsMatrix::from_f2_rows(16, &alt_l_u64).write_sms(Path::new(&format!("{base}-16ALT_L.sms")))?;
+            SmsMatrix::from_f2_rows(16, &alt_r_u64).write_sms(Path::new(&format!("{base}-16ALT_R.sms")))?;
+            SmsMatrix::from_f2_rows(rank, &alt_p_rows).write_sms(Path::new(&format!("{base}-16ALT_P.sms")))?;
+            SmsMatrix::from_f2_rows(16, &cob_l_u64).write_sms(Path::new(&format!("{base}-16CoB_L.sms")))?;
+            SmsMatrix::from_f2_rows(16, &cob_r_u64).write_sms(Path::new(&format!("{base}-16CoB_R.sms")))?;
+            SmsMatrix::from_f2_rows(16, &cob_p_u64).write_sms(Path::new(&format!("{base}-16CoB_P.sms")))?;
+            fs::write(format!("{base}-16ALT_L.slp"), slp_alt_l)?;
+            fs::write(format!("{base}-16ALT_R.slp"), slp_alt_r)?;
+            fs::write(format!("{base}-16ALT_P.slp"), slp_alt_p)?;
+            fs::write(format!("{base}-16CoB_L.slp"), slp_cob_l)?;
+            fs::write(format!("{base}-16CoB_R.slp"), slp_cob_r)?;
+            fs::write(format!("{base}-16CoB_P.slp"), slp_cob_p)?;
+            println!("wrote {base}-16{{ALT,CoB}}_{{L,R,P}}.{{sms,slp}}");
+        }
+        return Ok(());
+    }
+
+    // Rectangular d > 16
+    let (alt_l, cob_l, cl_alt, cl_cob) = find_best_rect_cob_f2(&lf16, d, restarts, seed);
+    let (alt_r, cob_r, cr_alt, cr_cob) = find_best_rect_cob_f2(&rf16, d, restarts, seed ^ 0x1111);
+    let (alt_pt, cob_pt, cpt_alt, cpt_cob) = find_best_rect_cob_f2(&ptf16, d, restarts, seed ^ 0x2222);
+
+    // Verify factorizations: ALT * CoB == M
+    let recom_l = matmul_f2_rect_d(&alt_l, &cob_l);
+    let recom_r = matmul_f2_rect_d(&alt_r, &cob_r);
+    let recom_pt = matmul_f2_rect_d(&alt_pt, &cob_pt);
+    if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
+        bail!("rectangular CoB factorization mismatch");
+    }
+
+    let mut alt_p_rows = vec![0u64; d];
+    for (t, &mask) in alt_pt.iter().enumerate() {
+        for c in 0..d {
+            if (mask >> c) & 1 == 1 {
+                alt_p_rows[c] |= 1u64 << t;
+            }
+        }
+    }
+    let mut cob_p_rows = vec![0u64; 16];
+    for (j, &mask) in cob_pt.iter().enumerate() {
+        for c in 0..16 {
+            if (mask >> c) & 1 == 1 {
+                cob_p_rows[c] |= 1u64 << j;
+            }
+        }
+    }
+    let cob_l_u64: Vec<u64> = cob_l.iter().map(|&x| x as u64).collect();
+    let cob_r_u64: Vec<u64> = cob_r.iter().map(|&x| x as u64).collect();
+
+    let slp_alt_l = cl_alt.to_slp_string();
+    let slp_alt_r = cr_alt.to_slp_string();
+    let slp_alt_p = cpt_alt.transpose_to_slp();
+    let slp_cob_l = cl_cob.to_slp_string();
+    let slp_cob_r = cr_cob.to_slp_string();
+    let slp_cob_p = cpt_cob.transpose_to_slp();
+
+    let st_al = verify_slp_text_f2(&slp_alt_l, d, &alt_l)?;
+    let st_ar = verify_slp_text_f2(&slp_alt_r, d, &alt_r)?;
+    let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
+    let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
+    let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
+    let st_cp = verify_slp_text_f2(&slp_cob_p, d, &cob_p_rows)?;
+
+    let core_tot = st_al.total() + st_ar.total() + st_ap.total();
+    let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
+    let (cn, cd, cf) = exact_c(&[
+        (st_al.total(), rank - d),
+        (st_ar.total(), rank - d),
+        (st_ap.total(), rank - d),
+    ]);
+    println!("COB-F2 RECT d={d} <{m},{k},{pp}:{rank}> VERIFIED (Brent + all 6 SLPs)");
+    println!(
+        "  CORE: L={} R={} P={} (Pt={}) TOTAL={core_tot} C={cn}/{cd} ({cf:.6})",
+        st_al.total(),
+        st_ar.total(),
+        st_ap.total(),
+        cpt_alt.gate_count()
+    );
+    println!(
+        "  COB:  L={} R={} P={} TOTAL={cob_tot} ONE_SHOT_N4={}",
+        st_cl.total(),
+        st_cr.total(),
+        st_cp.total(),
+        core_tot + cob_tot
+    );
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        if let Some(parent) = op.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        SmsMatrix::from_f2_rows(d, &alt_l).write_sms(Path::new(&format!("{base}-{d}ALT_L.sms")))?;
+        SmsMatrix::from_f2_rows(d, &alt_r).write_sms(Path::new(&format!("{base}-{d}ALT_R.sms")))?;
+        SmsMatrix::from_f2_rows(rank, &alt_p_rows).write_sms(Path::new(&format!("{base}-{d}ALT_P.sms")))?;
+        SmsMatrix::from_f2_rows(16, &cob_l_u64).write_sms(Path::new(&format!("{base}-{d}CoB_L.sms")))?;
+        SmsMatrix::from_f2_rows(16, &cob_r_u64).write_sms(Path::new(&format!("{base}-{d}CoB_R.sms")))?;
+        SmsMatrix::from_f2_rows(d, &cob_p_rows).write_sms(Path::new(&format!("{base}-{d}CoB_P.sms")))?;
+        fs::write(format!("{base}-{d}ALT_L.slp"), slp_alt_l)?;
+        fs::write(format!("{base}-{d}ALT_R.slp"), slp_alt_r)?;
+        fs::write(format!("{base}-{d}ALT_P.slp"), slp_alt_p)?;
+        fs::write(format!("{base}-{d}CoB_L.slp"), slp_cob_l)?;
+        fs::write(format!("{base}-{d}CoB_R.slp"), slp_cob_r)?;
+        fs::write(format!("{base}-{d}CoB_P.slp"), slp_cob_p)?;
+        println!("wrote {base}-{d}{{ALT,CoB}}_{{L,R,P}}.{{sms,slp}}");
+    }
+    Ok(())
+}
+
+fn matmul_f2_16_rect(alt: &[u16], cob: &[u16; 16]) -> Vec<u16> {
+    alt.iter()
+        .map(|&row| {
+            let mut out = 0u16;
+            let mut x = row;
+            while x != 0 {
+                let c = x.trailing_zeros() as usize;
+                out ^= cob[c];
+                x &= x - 1;
+            }
+            out
+        })
+        .collect()
+}
+
+fn matmul_f2_rect_d(alt: &[u64], cob: &[u16]) -> Vec<u16> {
+    alt.iter()
+        .map(|&row| {
+            let mut out = 0u16;
+            let mut x = row;
+            while x != 0 {
+                let c = x.trailing_zeros() as usize;
+                out ^= cob[c];
+                x &= x - 1;
+            }
+            out
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bp_and_tellegen_roundtrip_f2() {
+        // Random 12x8 F2 matrix
+        let mut rng = StdRng::seed_from_u64(42);
+        let targets: Vec<u64> = (0..12).map(|_| rng.gen_range(1u64..(1u64 << 8))).collect();
+        let cfg = BpConfig { runs: 16, slack: 1, prob: 0.4, seed: 7, threads: 1 };
+        let circ = bp_optimize_f2(8, &targets, &cfg);
+        let slp = circ.to_slp_string();
+        let st = verify_slp_text_f2(&slp, 8, &targets).unwrap();
+        assert_eq!(st.total(), circ.gate_count());
+        assert_eq!(st.scalings, 0);
+        assert_eq!(st.unary_neg, 0);
+
+        // Transpose targets (8 x 12)
+        let mut t_rows = vec![0u64; 8];
+        for (r, &m) in targets.iter().enumerate() {
+            for c in 0..8 {
+                if (m >> c) & 1 == 1 {
+                    t_rows[c] |= 1u64 << r;
+                }
+            }
+        }
+        let tslp = circ.transpose_to_slp();
+        let tst = verify_slp_text_f2(&tslp, 12, &t_rows).unwrap();
+        // Tellegen bound: g + r - d
+        assert!(tst.total() <= circ.gate_count() + 12 - 8);
+    }
+
+    #[test]
+    fn update_dist_matches_bruteforce() {
+        let n = 6;
+        let mut dist = vec![0u8; 1 << n];
+        for (v, d) in dist.iter_mut().enumerate().skip(1) {
+            *d = (v.count_ones() as u8) - 1;
+        }
+        for s in [0b001011usize, 0b110100, 0b010101] {
+            let mut want = dist.clone();
+            for v in 0..(1 << n) {
+                want[v] = want[v].min(dist[v ^ s].saturating_add(1));
+            }
+            update_dist_inplace(&mut dist, s);
+            assert_eq!(dist, want);
+        }
+    }
+
+    #[test]
+    fn parse_and_verify_q_slp() {
+        let mat = SmsMatrix::parse("2 3 R\n1 1 1/2\n1 2 -1/2\n2 1 1\n2 3 1\n0 0 0\n").unwrap();
+        let tmp = std::env::temp_dir().join("ats_slp_test_q.slp");
+        fs::write(&tmp, "o0:=(i0-i1)/2;\no1:=i0+i2;\n").unwrap();
+        let st = verify_slp_file_q(&tmp, &mat).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(st, SlpStats { add_sub: 2, scalings: 1, unary_neg: 0 });
+    }
+}
