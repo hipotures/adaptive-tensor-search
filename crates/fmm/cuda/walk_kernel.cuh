@@ -522,7 +522,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     dup1 = static_cast<int>(__reduce_add_sync(kFull, m1));
     dup2 = static_cast<int>(__reduce_add_sync(kFull, m2));
   };
-  auto dup_protect_reject = [&](F old_x, F old_y, F qx, F qy, int e_c, int f_c, int x_l, int y_l, int sx_s, int sy_s, uint32_t probe_k) -> bool {
+  auto dup_protect_reject = [&](F old_x, F old_y, F qx, F qy, int e_c, int f_c, int x_l, int y_l, int sx_s, int sy_s, uint32_t probe_k, uint32_t max_probes) -> bool {
     if constexpr (kZT && !kF3) {
       if (!dup_protect || rank != best || is_zero(qx) || is_zero(qy)) return false;
       bool old_dx = false, old_dy = false, new_dx = false, new_dy = false, near_h = false;
@@ -549,7 +549,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (d_dup < 0) {
         return (xs(ws) & 15u) != 0u;
       }
-      if (d_dup == 0 && (__ballot_sync(kFull, near_h) == 0) && probe_k + 2u < eff_probes) {
+      if (d_dup == 0 && (__ballot_sync(kFull, near_h) == 0) && probe_k + 2u < max_probes) {
         return (xs(ws) & 1u) != 0u;
       }
     }
@@ -1169,7 +1169,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           if (dup_protect && !would_reduce && k + 1 < eff_probes) {
             const F old_x_v = shfl_f(kFull, (best_oi == 1) ? mf : me, x);
             const F old_y_v = shfl_f(kFull, (best_oi == 1) ? me : mf, y);
-            if (dup_protect_reject(old_x_v, old_y_v, qx, qy, e, f, x, y, sx, sy, k)) continue;
+            if (dup_protect_reject(old_x_v, old_y_v, qx, qy, e, f, x, y, sx, sy, k, eff_probes)) continue;
           }
         }
         if constexpr (kUseTabu) {
@@ -1213,7 +1213,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if constexpr (kZT && !kF3) {
           if (dup_protect && rank == best && k + 1 < eff_probes) {
             const F qx_v = shfl_f(kFull, nxe, x), qy_v = shfl_f(kFull, nyf, y);
-            if (dup_protect_reject(tx.get(e), ty.get(f), qx_v, qy_v, e, f, x, y, sx, sy, k)) continue;
+            if (dup_protect_reject(tx.get(e), ty.get(f), qx_v, qy_v, e, f, x, y, sx, sy, k, eff_probes)) continue;
           }
         }
         if constexpr (kUseTabu) {
