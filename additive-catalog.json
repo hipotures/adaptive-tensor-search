@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-22T21:29:00Z",
+  "updated_utc": "2026-12-22T21:46:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
   "entries": [
@@ -21,16 +21,16 @@
       "add_sub": 1,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 194,
-      "cob_split": [56, 56, 82],
-      "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs)",
-      "one_shot_n4": 195,
+      "cob_ops": 167,
+      "cob_split": [45, 45, 77],
+      "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs; polished by cob-ambient-q --fixed-cob runs 7cc4eed9/d3473adf/0c8bc849)",
+      "one_shot_n4": 168,
       "c_exact": "2/1",
       "c": 2.0,
       "floor_core": 129,
-      "permanent_beats_ks2_from_k": 26,
-      "permanent_beats_pl156_from_k": 15,
-      "verified": "fmm verify + independent Python exact-Z (Brent 4096 + all 6 SLPs, 0 shifts, 0 uneg in ALT)"
+      "permanent_beats_ks2_from_k": 17,
+      "permanent_beats_pl156_from_k": 6,
+      "verified": "fmm verify + independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, 0 uneg)"
     },
     {
       "id": "ats-49-zt-legs3-d24",
@@ -107,15 +107,16 @@
       "add_sub": 61,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 129,
-      "cob_split": [25, 27, 77],
-      "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs)",
-      "one_shot_n4": 190,
+      "cob_ops": 124,
+      "cob_split": [24, 26, 74],
+      "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs; polished by cob-ambient-q --fixed-cob run 09456ebd + dup1-566-peeled-p CoB_L/R)",
+      "one_shot_n4": 185,
       "c_exact": "4/1",
       "c": 4.0,
       "floor_core": 131,
       "beats_pl156_from_n": 64,
-      "verified": "ats cob-exact-zt + independent Python exact-Z (Brent 4096 + all 6 SLPs)"
+      "permanent_beats_ks2_from_k": 14,
+      "verified": "ats cob-exact-zt + cob-ambient-q + independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, 0 uneg)"
     },
     {
       "id": "ats-49-zt-dup2-586-c4",

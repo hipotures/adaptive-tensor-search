@@ -8,7 +8,7 @@ Using the pure-Rust exact reverse-peeling triangle-DAG builder with explicit Tel
 
 - **Exact `C = 4/1 = 4.000000`** (`-20.00%` asymptotically vs. `Karstadt–Schwartz^2` `C = 5.000`, `-30.16%` vs. `PLinOpt 49_156` `C = 63/11 ≈ 5.727`): achieved by placing the duplicate-bearing leg on `P` (`d_P = 48` with `q_P = 1`, or `d_P = 47` with `q_P = 2`) and peeling `L` and `R` to zero slack (`q_L = 49 - d_L`, `q_R = 49 - d_R`).
 - **Near-square `d = (19, 19, 19)`, `C = 149/30 ≈ 4.966667 < 5.000`** (`dup1-566-peeled-p/`): strictly beats `Karstadt–Schwartz^2` at **every power-of-4 size `n = 4^k >= 4`** with **`0` shifts and `0` unary negations across all six `.slp` files** (`COB = 77 = 24+26+27`, `ONE_SHOT_N4 = 196`: `-11.55%` at `n = 4`, `-6.16%` at `n = 16`, `-2.72%` at `n = 64`, `-1.18%` at `n = 256`, `-0.68%` at `n = 1,024`, minimum `-0.58%` at `n = 4,096`, `-0.67%` as `n → ∞`).
-- **Zero-negation `C = 4/1` bundle** (`dup1-566-c4/`): **strictly `0` shifts and `0` unary negations across all six `.slp` files** (`ALT_{L,R,P}` and `CoB_{L,R,P}`, `COB = 129 = 25+27+77`, `ONE_SHOT_N4 = 190`).
+- **Zero-negation `C = 4/1` bundle** (`dup1-566-c4/`): **strictly `0` shifts and `0` unary negations across all six `.slp` files** (`ALT_{L,R,P}` and `CoB_{L,R,P}`, **`COB = 124 = 24+26+74`**, **`ONE_SHOT_N4 = 185`**; polished via `cob-ambient-q --fixed-cob`, `a2` run `09456ebd`, plus promoted `dup1-566-peeled-p` `CoB_L/R`; beats `PL156` from `n = 64` and `KS^2` from `n = 4^14`).
 - **Near-square `d = (21, 25, 20)`, `C = 143/29 ≈ 4.931034 < 5.000`** (`dup2-586-peeled-p/`): beats `Karstadt–Schwartz^2` from `n = 4,096` (`-0.33%`) and asymptotically by `-1.38%`.
 
 ## Why Duplicate Rows Break `C = 5.000` Over `Z`
@@ -40,7 +40,7 @@ Each bundle in this directory was verified both inside `ats cob-exact-zt` and by
 
 | Bundle Dir | Base Witness | `d = (d_L, d_R, d_P)` | `CORE (L+R+P)` | Exact `C` | `COB (L+R+P)` | `ONE_SHOT_N4` | `CoB` `uneg`* | `beats KS^2` | `beats PL156` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`dup1-566-c4/`** | `dup1 nnz566` (`p_mode=2`) | `(19, 19, 48)` | `61` (`30+30+1`) | **`4/1` (`4.000`)** | `129` (`25+27+77`) | **`190`** | **`0+0+0`** | `n→∞: -20.0%` | `n >= 64` |
+| **`dup1-566-c4/`** | `dup1 nnz566` (`p_mode=2`) | `(19, 19, 48)` | `61` (`30+30+1`) | **`4/1` (`4.000`)** | **`124`** (`24+26+74`) | **`185`** | **`0+0+0`** | **`n >= 4^14`** (`-20.0%` asym.) | `n >= 64` |
 | **`dup2-586-c4/`** | `dup2 nnz586` (`p_mode=2`) | `(21, 25, 47)` | `54` (`28+24+2`) | **`4/1` (`4.000`)** | `146` (`32+35+79`) | `200` | `8+6+7` | `n >= 4^11` | `n >= 256` |
 | **`dup1-566-peeled-p/`** | `dup1 nnz566` (`p_mode=2`, `--peel-p`) | `(19, 19, 19)` | `119` (`30+30+59`) | **`149/30` (`4.967`)** | `77` (`24+26+27`) | `196` | **`0+0+0`** | **all `n = 4^k >= 4`** | `n >= 64` |
 | **`dup2-586-peeled-p/`** | `dup2 nnz586` (`p_mode=2`, `--peel-p`) | `(21, 25, 20)` | `108` (`28+24+56`) | **`143/29` (`4.931`)** | `100` (`32+35+33`) | `208` | `9+3+10` | `n >= 4,096` | `n >= 64` |
@@ -53,12 +53,12 @@ Using $T_{\text{core}}(k) = 49^k + \sum_M \frac{q_M}{49 - d_M}(49^k - d_M^k)$ an
 
 | `k` | `n = 4^k` | `dup1-566-c4` vs `KS^2` | `dup2-586-c4` vs `KS^2` | `dup1-566-peeled-p` vs `KS^2` | `dup2-586-peeled-p` vs `KS^2` | `dup1-566-c4` vs `PL156` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 1 | 4 | `-14.08%` | `-10.11%` | **`-11.55%`** | `-7.22%` | `+16.10%` |
-| 2 | 16 | `-5.42%` | `-0.91%` | **`-6.16%`** | `-1.74%` | `+5.98%` |
-| 3 | 64 | `+0.61%` | `+4.39%` | **`-2.72%`** | `+0.67%` | **`-0.75%`** |
-| 4 | 256 | `+3.56%` | `+6.03%` | **`-1.18%`** | `+0.88%` | `-4.59%` |
-| 6 | 4,096 | `+4.59%` | `+4.68%` | **`-0.58%`** | **`-0.33%`** | `-7.89%` |
-| 10 | 1,048,576 | `+2.89%` | `+0.49%` | **`-0.66%`** | **`-1.29%`** | `-10.16%` |
+| 1 | 4 | `-15.52%` | `-10.11%` | **`-11.55%`** | `-7.22%` | `+14.15%` |
+| 2 | 16 | `-7.04%` | `-0.91%` | **`-6.16%`** | `-1.74%` | `+4.17%` |
+| 3 | 64 | `-1.08%` | `+4.39%` | **`-2.72%`** | `+0.67%` | **`-2.42%`** |
+| 4 | 256 | `+1.86%` | `+6.03%` | **`-1.18%`** | `+0.88%` | `-6.15%` |
+| 6 | 4,096 | `+2.93%` | `+4.68%` | **`-0.58%`** | **`-0.33%`** | `-9.35%` |
+| 10 | 1,048,576 | `+1.36%` | `+0.49%` | **`-0.66%`** | **`-1.29%`** | `-11.50%` |
 | ∞ | ∞ | **`-20.00%`** | **`-20.00%`** | **`-0.67%`** | **`-1.38%`** | **`-30.16%`** |
 
 ## Provenance & Reproduction

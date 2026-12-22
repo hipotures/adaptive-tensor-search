@@ -25,7 +25,7 @@ Both bundles were verified by `fmm verify` / `ats` and by an independent exact-i
 
 | Bundle Dir | `d = (d_L, d_R, d_P)` | `CORE (L+R+P)` | Exact `C` | `COB (L+R+P)` | `COB uneg` | `ONE_SHOT_N4` | Permanent Beat vs `PL156` | Permanent Beat vs `KS^2` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`legs3-c2/`** | **`(48, 48, 48)`** | **`1`** (`0+0+1`) | **`2/1` (`2.000000`)** | `194` (`56+56+82`) | **`0+0+0`** | `195` | `n >= 4^15` (`-65.08%` asym.) | `n >= 4^26` (`-60.00%` asym.) |
+| **`legs3-c2/`** | **`(48, 48, 48)`** | **`1`** (`0+0+1`) | **`2/1` (`2.000000`)** | **`167`** (`45+45+77`) | **`0+0+0`** | **`168`** | **`n >= 4,096` (`4^6`)** (`-65.08%` asym.) | **`n >= 4^17`** (`-60.00%` asym.) |
 | **`legs3-peeled-d24/`** | `(24, 24, 24)` | `97` (`24+24+49`) | **`122/25` (`4.880000`)** | `113` (`35+34+44`) | **`0+0+0`** | `210` | `n >= 256` (`-14.65%` at `4^10`) | `n >= 4,096` (`-0.68%`, `-2.40%` asym.) |
 
 In `legs3-c2/`:
@@ -40,13 +40,14 @@ In `legs3-c2/`:
 | :--- | :---: | :---: | :---: | :--- |
 | **`legs3-c2/`** | `(48, 48, 48)` | **`1`** | **`2/1` (`2.000`)** | Universal theoretical lower bound over `Z` (`-60.0%` vs `KS^2`) |
 | **`legs3-peeled-d24/`** | `(24, 24, 24)` | `97` | **`122/25` (`4.880`)** | Lowest low-dimension `C < 5`, beats `KS^2` from `n = 4,096` |
-| `dup1-566-c4/` | `(19, 19, 48)` | `61` | `4/1` (`4.000`) | Strict `0` shifts, `0` uneg across all 6 SLPs (`ONE_SHOT_N4 = 190`) |
+| `dup1-566-c4/` | `(19, 19, 48)` | `61` | `4/1` (`4.000`) | Strict `0` shifts, `0` uneg across all 6 SLPs (`COB = 124`, `ONE_SHOT_N4 = 185`) |
 | `dup1-566-peeled-p/` | `(19, 19, 19)` | `119` | `149/30` (`4.967`) | Strictly beats `KS^2` for **every** `n = 4^k >= 4` (even at strict `84` CoB) |
 
 ## Provenance & Reproduction
 
 - `a2` run `34513f00-114e-43a0-bd23-a7e0f790c327` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-legs-30m`, commit `9d51258`, `seed=4952`, `flags=524289`, `plateau=15000`, `plus_denom=150`, `walks=4096`, `seconds=1801.212`, `regs=160`).
 - Visualis: `fmm-gpu-4x4-zt-legs-r49-30m: pending=0 rejected=0 oldest=0s stale=0`.
+- `legs3-c2/`: `CoB_{L,R,P}` subsequently polished from `194` (`56+56+82`) down to **`167` (`45+45+77`, `-27` ops, `0` shifts, `0` uneg across all 6 SLPs)** with pure-Rust `cob-ambient-q --fixed-cob` + Tellegen transposition (`a2` runs `7cc4eed9`, `d3473adf`, `0c8bc849`, `3m` each on `gpum`) + WalkSAT zero-uneg sign propagation, re-verified over exact `Z` (`4,096/4,096` Brent `bad = 0`). This lowers the permanent crossover against `PLinOpt 49_156` from `4^15` to **`n = 4,096` (`4^6`)** (`-694,395` ops) and against `KS^2` from `4^26` to **`4^17`**.
 - `legs3-peeled-d24/`: generated via `./target/release/ats cob-exact-zt --scheme runs/20261222-4x4-49-zt-c2/4x4x4_r49_legs3_dup3_d48-48-48_nnz570.scheme.txt --p-mode auto --peel-p --trials 12000 --bp-trials 3000 --threads 8 --seed 42`; `CoB_{L,R,P}` subsequently polished to **`113` (`35+34+44`, `0` shifts, `0` uneg across all 6 SLPs)** with pure-Rust `cob-ambient-q --fixed-cob` + Tellegen transposition (vs. `114 + 7u` native PLinOpt `optimizer`), re-verified over exact `Z` (`4,096/4,096` Brent `bad = 0`).
 
 ## Follow-Up 50/50 Multi-Start Plateau (`ecb40dd9`)
