@@ -1189,7 +1189,7 @@ fn apply_basis_swap(m_alt: &mut [u16], basis_rows: &mut [usize; 16], slot: usize
     basis_rows[slot] = r_idx;
 }
 
-fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1207,7 +1207,7 @@ fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
     res
 }
 
-fn write_atomic_sms(mat: &SmsMatrix, path: &Path) -> Result<()> {
+pub(crate) fn write_atomic_sms(mat: &SmsMatrix, path: &Path) -> Result<()> {
     let mut out = format!("{} {} {}\n", mat.rows, mat.cols, mat.kind);
     for r in 0..mat.rows {
         for c in 0..mat.cols {

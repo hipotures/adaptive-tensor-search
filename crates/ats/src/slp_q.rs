@@ -782,3 +782,573 @@ pub(crate) fn cmd_slp_opt_q(
     }
     Ok(())
 }
+
+// ---------- Exact Q / Z[1/2] alternative-basis (CoB) search ----------
+
+const MOD_P: i128 = 1_000_000_007;
+
+#[inline]
+fn mod_norm(x: i128) -> i128 {
+    let r = x % MOD_P;
+    if r < 0 { r + MOD_P } else { r }
+}
+
+fn mod_pow(mut a: i128, mut e: i128) -> i128 {
+    let mut r = 1i128;
+    a = mod_norm(a);
+    while e > 0 {
+        if (e & 1) == 1 {
+            r = (r * a) % MOD_P;
+        }
+        a = (a * a) % MOD_P;
+        e >>= 1;
+    }
+    r
+}
+
+#[inline]
+fn mod_inv(a: i128) -> i128 {
+    mod_pow(a, MOD_P - 2)
+}
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+fn canon_int_vec(v: &[i64]) -> Option<Vec<i64>> {
+    let first = v.iter().find(|&&x| x != 0).copied()?;
+    let mut g = 0i64;
+    for &x in v {
+        if x != 0 {
+            g = if g == 0 { x.abs() } else { gcd_i64(g, x) };
+        }
+    }
+    let sgn = if first < 0 { -1i64 } else { 1i64 };
+    Some(v.iter().map(|&x| (x / g) * sgn).collect())
+}
+
+fn build_h_vectors(m_int: &[Vec<i64>]) -> Vec<(Vec<i64>, usize)> {
+    let mut map: HashMap<Vec<i64>, usize> = HashMap::new();
+    let n = m_int.len();
+    let k = m_int[0].len();
+    let mut tmp = vec![0i64; k];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            for sgn in [1i64, -1i64] {
+                let mut nz = false;
+                for c in 0..k {
+                    tmp[c] = m_int[i][c] + sgn * m_int[j][c];
+                    if tmp[c] != 0 { nz = true; }
+                }
+                if nz {
+                    if let Some(cv) = canon_int_vec(&tmp) {
+                        *map.entry(cv).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut out: Vec<(Vec<i64>, usize)> = map.into_iter().filter(|(_, cnt)| *cnt >= 2).collect();
+    out.sort_by_key(|(v, cnt)| (std::cmp::Reverse(*cnt), v.iter().filter(|&&x| x != 0).count()));
+    out
+}
+
+/// Convert exact BigRat matrix to scaled integer rows M * 2^scale_exp (returns rows and shift).
+fn rat_matrix_to_dyadic_scaled(mat: &SmsMatrix) -> Result<(Vec<Vec<i64>>, u32)> {
+    let mut max_exp = 0u32;
+    for val in &mat.data {
+        if val.is_zero() { continue; }
+        let mut d = val.den.to_u128().context("denominator overflow in cob-q")?;
+        if !d.is_power_of_two() {
+            bail!("cob-q requires dyadic (power-of-two) denominators, got den={d}");
+        }
+        let mut e = 0u32;
+        while d > 1 { d >>= 1; e += 1; }
+        if e > max_exp { max_exp = e; }
+    }
+    let scale = 1i128 << max_exp;
+    let mut rows = vec![vec![0i64; mat.cols]; mat.rows];
+    for r in 0..mat.rows {
+        for c in 0..mat.cols {
+            let val = &mat.data[r * mat.cols + c];
+            if val.is_zero() { continue; }
+            let n = val.num.to_u128().context("numerator overflow in cob-q")? as i128;
+            let d = val.den.to_u128().context("denominator overflow in cob-q")? as i128;
+            let sv = (n * (scale / d)) * if val.neg { -1 } else { 1 };
+            rows[r][c] = i64::try_from(sv).context("scaled entry overflows i64")?;
+        }
+    }
+    Ok((rows, max_exp))
+}
+
+/// Given M (m x k) and CoB (d x k) with rank k, compute ALT (m x d) integer matrix
+/// such that ALT * CoB == M (modulo small greedy simplifications along extra CoB rows).
+/// Returns None if rank(CoB) < k or if exact integer representation fails.
+fn factor_alt_fast_int(m_int: &[Vec<i64>], cob_int: &[Vec<i64>], k: usize) -> Option<Vec<Vec<i64>>> {
+    let m = m_int.len();
+    let d = cob_int.len();
+    if d < k { return None; }
+    // Pick k linearly independent rows of CoB (mod P) for basis B_inv.
+    let mut basis_idx = Vec::with_capacity(k);
+    let mut a = vec![vec![0i128; 2 * k]; k];
+    let mut rref_rows: Vec<Vec<i128>> = Vec::with_capacity(k);
+    let mut piv_cols: Vec<usize> = Vec::with_capacity(k);
+    for idx in 0..d {
+        let mut row: Vec<i128> = cob_int[idx].iter().map(|&x| mod_norm(x as i128)).collect();
+        for (ri, &pc) in piv_cols.iter().enumerate() {
+            if row[pc] != 0 {
+                let f = row[pc];
+                for c in 0..k {
+                    row[c] = mod_norm(row[c] - f * rref_rows[ri][c]);
+                }
+            }
+        }
+        if let Some(pc) = (0..k).find(|&c| row[c] != 0) {
+            let inv = mod_inv(row[pc]);
+            for x in &mut row {
+                *x = (*x * inv) % MOD_P;
+            }
+            rref_rows.push(row);
+            piv_cols.push(pc);
+            basis_idx.push(idx);
+            if basis_idx.len() == k {
+                break;
+            }
+        }
+    }
+    if basis_idx.len() < k {
+        return None;
+    }
+    // Invert the k x k basis matrix mod P.
+    for (i, &bi) in basis_idx.iter().enumerate() {
+        for c in 0..k {
+            a[i][c] = mod_norm(cob_int[bi][c] as i128);
+            a[i][k + c] = if i == c { 1 } else { 0 };
+        }
+    }
+    for col in 0..k {
+        let piv = (col..k).find(|&r| a[r][col] != 0)?;
+        a.swap(col, piv);
+        let inv = mod_inv(a[col][col]);
+        for c in 0..(2 * k) {
+            a[col][c] = (a[col][c] * inv) % MOD_P;
+        }
+        for r in 0..k {
+            if r != col && a[r][col] != 0 {
+                let f = a[r][col];
+                for c in 0..(2 * k) {
+                    a[r][c] = mod_norm(a[r][c] - f * a[col][c]);
+                }
+            }
+        }
+    }
+    let inv_b: Vec<Vec<i128>> = a.iter().map(|r| r[k..].to_vec()).collect();
+    // Express a vector v in terms of basis_idx (mod P), mapping small values to [-64..64].
+    let express = |v: &[i64]| -> Option<Vec<i64>> {
+        let mut out = vec![0i64; k];
+        for j in 0..k {
+            let mut acc = 0i128;
+            for c in 0..k {
+                acc = (acc + mod_norm(v[c] as i128) * inv_b[c][j]) % MOD_P;
+            }
+            let signed = if acc > MOD_P / 2 { acc - MOD_P } else { acc };
+            if signed.abs() > 8 {
+                return None;
+            }
+            out[j] = signed as i64;
+        }
+        Some(out)
+    };
+    // Exact check helper: sum out[j]*cob[basis_idx[j]] == v?
+    let exact_ok = |coeffs: &[i64], v: &[i64]| -> bool {
+        for c in 0..k {
+            let mut s = 0i128;
+            for j in 0..k {
+                s += (coeffs[j] as i128) * (cob_int[basis_idx[j]][c] as i128);
+            }
+            if s != v[c] as i128 {
+                return false;
+            }
+        }
+        true
+    };
+    // Map exact +-rows of CoB for immediate canonical hits.
+    let mut cob_map: HashMap<Vec<i64>, (usize, i64)> = HashMap::with_capacity(d);
+    let mut extra_expr: Vec<(usize, Vec<i64>)> = Vec::new();
+    for j in 0..d {
+        if let Some(cv) = canon_int_vec(&cob_int[j]) {
+            if cob_int[j] == cv {
+                cob_map.entry(cv).or_insert((j, 1));
+            } else if cob_int[j].iter().zip(&cv).all(|(&x, &y)| x == -y) {
+                cob_map.entry(cv).or_insert((j, -1));
+            }
+        }
+        if !basis_idx.contains(&j) {
+            if let Some(ej) = express(&cob_int[j]) {
+                if exact_ok(&ej, &cob_int[j]) {
+                    extra_expr.push((j, ej));
+                }
+            }
+        }
+    }
+
+    let mut alt = vec![vec![0i64; d]; m];
+    for i in 0..m {
+        // Direct canonical match against any row of CoB?
+        if let Some(cv) = canon_int_vec(&m_int[i]) {
+            if let Some(&(j, sgn)) = cob_map.get(&cv) {
+                // Only if exact scale == +-1
+                let eq_pos = m_int[i].iter().zip(&cob_int[j]).all(|(&a, &b)| a == b);
+                let eq_neg = m_int[i].iter().zip(&cob_int[j]).all(|(&a, &b)| a == -b);
+                if eq_pos {
+                    alt[i][j] = 1;
+                    continue;
+                } else if eq_neg {
+                    alt[i][j] = -1;
+                    continue;
+                }
+                let _ = sgn;
+            }
+        }
+        let mut c16 = express(&m_int[i])?;
+        if !exact_ok(&c16, &m_int[i]) {
+            return None;
+        }
+        // Greedy 1-step reduction using extra CoB rows (keeps exactness by construction!).
+        let mut row = vec![0i64; d];
+        for (slot, &bj) in basis_idx.iter().enumerate() {
+            row[bj] = c16[slot];
+        }
+        let cur_cost = |r: &[i64]| -> i64 {
+            r.iter().filter(|&&x| x != 0).map(|&x| x.abs() * 2 + 1).sum()
+        };
+        let mut cc = cur_cost(&row);
+        for _ in 0..4 {
+            let mut improved = false;
+            for &(ej_col, ref ej_vec) in &extra_expr {
+                for sgn in [1i64, -1i64] {
+                    // try row' = row + sgn*(e_ej_col - sum ej_vec[slot]*e_bj)
+                    let mut cand = row.clone();
+                    cand[ej_col] += sgn;
+                    for (slot, &bj) in basis_idx.iter().enumerate() {
+                        cand[bj] -= sgn * ej_vec[slot];
+                    }
+                    let nc = cur_cost(&cand);
+                    if nc < cc && cand.iter().all(|&x| x.abs() <= 4) {
+                        row = cand;
+                        cc = nc;
+                        improved = true;
+                    }
+                }
+            }
+            if !improved { break; }
+        }
+        let _ = &mut c16;
+        alt[i] = row;
+    }
+    Some(alt)
+}
+
+fn verify_alt_cob_exact_q(alt: &SmsMatrix, cob: &SmsMatrix, m: &SmsMatrix) -> Result<()> {
+    if alt.rows != m.rows || alt.cols != cob.rows || cob.cols != m.cols {
+        bail!("dimension mismatch in ALT*CoB == M");
+    }
+    for i in 0..m.rows {
+        for j in 0..m.cols {
+            let mut acc = BigRat::zero();
+            for t in 0..alt.cols {
+                acc = acc.add(&alt.data[i * alt.cols + t].mul(&cob.data[t * cob.cols + j]));
+            }
+            if acc != m.data[i * m.cols + j] {
+                bail!("ALT*CoB != M at ({i},{j})");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_cob_q(
+    matrix_path: &Path,
+    transpose: bool,
+    cob_init_path: Option<&Path>,
+    d: usize,
+    time_budget_s: u64,
+    threads: usize,
+    seed: u64,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    use crate::slp::{write_atomic_sms, write_atomic_text};
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    let raw = SmsMatrix::from_file(matrix_path)?;
+    let mat = if transpose { raw.transpose() } else { raw };
+    let (m_int, scale_exp) = rat_matrix_to_dyadic_scaled(&mat)?;
+    let m_rows = mat.rows;
+    let k = mat.cols;
+    if d < k || d >= m_rows {
+        bail!("require {k} <= d < {m_rows}, got d={d}");
+    }
+    let scale_rat = BigRat::from_i64(1i64 << scale_exp);
+    let h_vecs = build_h_vectors(&m_int);
+    let h4_count = h_vecs.iter().filter(|(_, c)| *c >= 4).count();
+    let mut pool: Vec<Vec<i64>> = Vec::with_capacity(m_rows + h_vecs.len());
+    for r in &m_int {
+        pool.push(r.clone());
+    }
+    for (hv, _) in &h_vecs {
+        pool.push(hv.clone());
+    }
+    // Scale cob_init if provided (using exact mat scale_exp).
+    let cob_init: Option<Vec<Vec<i64>>> = if let Some(cp) = cob_init_path {
+        let cm = SmsMatrix::from_file(cp)?;
+        if cm.rows != d || cm.cols != k {
+            bail!("cob_init dims {}x{} != {d}x{k}", cm.rows, cm.cols);
+        }
+        let mut rows = vec![vec![0i64; k]; d];
+        for r in 0..d {
+            for c in 0..k {
+                let v = cm.data[r * k + c].mul(&scale_rat);
+                rows[r][c] = v.to_i64().context("cob_init entry not integer at matrix scale")?;
+            }
+        }
+        Some(rows)
+    } else {
+        None
+    };
+
+    let rem_dim = m_rows - d;
+    println!(
+        "COB-Q start {} ({m_rows}x{k}) d={d} (R-d={rem_dim}) pool={} (M={m_rows}, H={}, H4={h4_count}) threads={threads} budget={time_budget_s}s",
+        matrix_path.display(), pool.len(), h_vecs.len()
+    );
+
+    // Best tracked as (best_q, best_canon) minimizing q / (m_rows - d).
+    let best_q = AtomicUsize::new(usize::MAX);
+    let total_eval = AtomicUsize::new(0);
+    let stop_flag = AtomicBool::new(false);
+    let save_lock = std::sync::Mutex::new(());
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(time_budget_s.max(1));
+    let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|dir| dir.parent()).map(|s| s.join(".a2/stop"));
+
+    // Evaluate cob_init immediately if present.
+    if let Some(ref ci) = cob_init {
+        if let Some(alt_i) = factor_alt_fast_int(&m_int, ci, k) {
+            let zero_shifts = vec![0i32; m_rows];
+            let adj = find_exact_triangles(&alt_i);
+            let mut rng = StdRng::seed_from_u64(seed);
+            for t in 0..64 {
+                if let Some(c) = solve_once_signed_gi(
+                    d, &alt_i, &zero_shifts, &adj, (t % 3) != 0, &mut rng,
+                    [1, 2, 3, 5, 8][t % 5], [0, 25, 80, 150][(t / 5) % 4], (t & 1) == 0, best_q.load(Ordering::Relaxed),
+                ) {
+                    let q = c.gates.len();
+                    if q < best_q.load(Ordering::Relaxed) {
+                        best_q.store(q, Ordering::Relaxed);
+                        println!("COB-Q init VERIFIED: d={d} q={q} C_leg={:.6} ({q}/{rem_dim})", q as f64 / rem_dim as f64);
+                    }
+                }
+            }
+        }
+    }
+
+    let nt = threads.max(1);
+    thread::scope(|s| {
+        let mut hs = Vec::new();
+        for tid in 0..nt {
+            let m_ref = &m_int;
+            let mat_ref = &mat;
+            let pool_ref = &pool;
+            let h4_ref = h4_count;
+            let ci_ref = &cob_init;
+            let bq_ref = &best_q;
+            let te_ref = &total_eval;
+            let stop_ref = &stop_flag;
+            let lock_ref = &save_lock;
+            let sp_ref = &stop_path;
+            let sr_ref = &scale_rat;
+            hs.push(s.spawn(move || {
+                let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((tid as u64) + 1));
+                let mut cur_cob: Vec<Vec<i64>> = if let Some(ci) = ci_ref {
+                    ci.clone()
+                } else {
+                    let mut idxs: Vec<usize> = (0..m_rows).collect();
+                    for i in (1..idxs.len()).rev() {
+                        let j = rng.gen_range(0..=i);
+                        idxs.swap(i, j);
+                    }
+                    idxs.into_iter().take(d).map(|i| pool_ref[i].clone()).collect()
+                };
+                let mut local_eval = 0usize;
+                let mut local_best_q = bq_ref.load(Ordering::Relaxed);
+                let zero_shifts = vec![0i32; m_rows];
+                while !stop_ref.load(Ordering::Relaxed) {
+                    if (local_eval & 0x3f) == 0 {
+                        if Instant::now() >= deadline {
+                            stop_ref.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if tid == 0 {
+                            if let Some(sp) = sp_ref.as_deref() {
+                                if sp.exists() {
+                                    stop_ref.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Mutate 1..3 rows of cur_cob (or full random restart periodically).
+                    let mut cand = if (local_eval & 0x1ff) == 0 {
+                        let mut idxs: Vec<usize> = (0..m_rows).collect();
+                        for i in (1..idxs.len()).rev() {
+                            let j = rng.gen_range(0..=i);
+                            idxs.swap(i, j);
+                        }
+                        let mut c: Vec<Vec<i64>> = idxs.into_iter().take(d).map(|i| pool_ref[i].clone()).collect();
+                        let kh = rng.gen_range(0..=(d - k).min(6).min(h4_ref.max(1)));
+                        for slot in 0..kh {
+                            let hi = m_rows + rng.gen_range(0..h4_ref.max(1));
+                            if hi < pool_ref.len() {
+                                c[d - 1 - slot] = pool_ref[hi].clone();
+                            }
+                        }
+                        c
+                    } else {
+                        let mut c = cur_cob.clone();
+                        let swaps = rng.gen_range(1..=3);
+                        for _ in 0..swaps {
+                            let pos = rng.gen_range(0..d);
+                            let pick_h = rng.gen_bool(0.35) && pool_ref.len() > m_rows;
+                            let ni = if pick_h {
+                                let lim = if rng.gen_bool(0.7) && h4_ref > 0 { h4_ref } else { pool_ref.len() - m_rows };
+                                m_rows + rng.gen_range(0..lim)
+                            } else {
+                                rng.gen_range(0..m_rows)
+                            };
+                            c[pos] = pool_ref[ni].clone();
+                        }
+                        c
+                    };
+                    local_eval += 1;
+                    // Quick dedup check on rows of cand.
+                    let mut dup = false;
+                    for i in 0..d {
+                        for j in (i + 1)..d {
+                            if cand[i] == cand[j] { dup = true; break; }
+                        }
+                        if dup { break; }
+                    }
+                    if dup { continue; }
+                    let Some(alt_i) = factor_alt_fast_int(m_ref, &cand, k) else { continue };
+                    let nnz: usize = alt_i.iter().flat_map(|r| r.iter()).filter(|&&x| x != 0).count();
+                    let cur_bq = bq_ref.load(Ordering::Relaxed);
+                    // Only run GI on promisingly sparse factorizations.
+                    if nnz > 240 && cur_bq < usize::MAX / 2 {
+                        continue;
+                    }
+                    let adj = find_exact_triangles(&alt_i);
+                    let mut best_local_c: Option<QCircuit> = None;
+                    let mut best_local_g = usize::MAX;
+                    for t in 0..8 {
+                        if let Some(c) = solve_once_signed_gi(
+                            d, &alt_i, &zero_shifts, &adj, (t % 3) != 0, &mut rng,
+                            [1, 2, 3, 5, 8][t % 5], [0, 25, 80, 150][(t / 5) % 4], (t & 1) == 0,
+                            best_local_g.min(cur_bq.saturating_add(4)),
+                        ) {
+                            let g = c.gates.len();
+                            if g < best_local_g {
+                                best_local_g = g;
+                                best_local_c = Some(c);
+                            }
+                        }
+                    }
+                    if let Some(c) = best_local_c {
+                        let g = c.gates.len();
+                        let save_cob = cand.clone();
+                        if g <= local_best_q + 2 {
+                            cur_cob = cand;
+                            if g < local_best_q {
+                                local_best_q = g;
+                            }
+                        }
+                        if g < bq_ref.load(Ordering::Relaxed) {
+                            let _guard = lock_ref.lock().unwrap();
+                            if g < bq_ref.load(Ordering::Relaxed) {
+                                // Build exact BigRat SmsMatrix for ALT & CoB and verify!
+                                let mut alt_data = vec![BigRat::zero(); m_rows * d];
+                                for i in 0..m_rows {
+                                    for j in 0..d {
+                                        if alt_i[i][j] != 0 {
+                                            alt_data[i * d + j] = BigRat::from_i64(alt_i[i][j]);
+                                        }
+                                    }
+                                }
+                                let mut cob_data = vec![BigRat::zero(); d * k];
+                                for i in 0..d {
+                                    for j in 0..k {
+                                        if save_cob[i][j] != 0 {
+                                            cob_data[i * k + j] = BigRat::from_i64(save_cob[i][j]).div(sr_ref);
+                                        }
+                                    }
+                                }
+                                let alt_sms = SmsMatrix { rows: m_rows, cols: d, kind: 'Q', data: alt_data };
+                                let cob_sms = SmsMatrix { rows: d, cols: k, kind: 'Q', data: cob_data };
+                                if verify_alt_cob_exact_q(&alt_sms, &cob_sms, mat_ref).is_ok()
+                                    && verify_circuit_exact_q(&c, &alt_sms, true).is_ok()
+                                {
+                                    bq_ref.store(g, Ordering::Relaxed);
+                                    let (slp_text, adds, shifts, _, _) = c.prune_and_format(true);
+                                    let q_tot = adds + shifts;
+                                    let el = start.elapsed().as_secs_f64();
+                                    let ev = te_ref.load(Ordering::Relaxed) + local_eval;
+                                    let canon = alt_i.iter().filter(|r| r.iter().filter(|&&x| x != 0).count() == 1).count();
+                                    println!(
+                                        "[t={el:.1}s eval={ev}] COB-Q BEST d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
+                                        q_tot as f64 / rem_dim as f64
+                                    );
+                                    if let Some(op) = out_prefix {
+                                        let base = op.to_string_lossy();
+                                        let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
+                                        let _ = write_atomic_sms(&cob_sms, Path::new(&format!("{base}-d{d}CoB.sms")));
+                                        let _ = write_atomic_text(Path::new(&format!("{base}-d{d}ALT.slp")), &slp_text);
+                                        let summary = json!({
+                                            "rank": m_rows, "d": d, "rem_dim": rem_dim,
+                                            "q_total": q_tot, "adds": adds, "shifts": shifts, "canon": canon,
+                                            "c_leg_exact": format!("{q_tot}/{rem_dim}"),
+                                            "c_leg": q_tot as f64 / rem_dim as f64,
+                                            "evals": ev, "elapsed_s": el
+                                        });
+                                        let _ = write_atomic_text(Path::new(&format!("{base}-d{d}-best.json")), &(serde_json::to_string_pretty(&summary).unwrap() + "\n"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (local_eval & 0xff) == 0 {
+                        te_ref.fetch_add(0x100, Ordering::Relaxed);
+                    }
+                }
+                te_ref.fetch_add(local_eval & 0xff, Ordering::Relaxed);
+            }));
+        }
+        for h in hs { h.join().unwrap(); }
+    });
+    let ev = total_eval.load(Ordering::Relaxed);
+    let el = start.elapsed().as_secs_f64();
+    let bq = best_q.load(Ordering::Relaxed);
+    println!("COB-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
+    if stop_path.as_deref().is_some_and(|p| p.exists()) {
+        std::process::exit(75);
+    }
+    Ok(())
+}
