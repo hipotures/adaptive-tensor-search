@@ -51,3 +51,23 @@ After introducing pure-Rust ambient-16D BP (`cob-ambient-q`, `57ddc62`, eliminat
 
 - Note on earlier stopped `cob-q` runs (`107d91d2` `48_203.L d=24` `33/24`, `a6e78829` `48_203.L d=23` `34/25`): both stopped cleanly (`exit_code=75`) when superseded by `cob-ambient-q`, which achieved `d=18, q=40/30` (persisted in `runs/20261222-4x4-48-d18-18-32/`).
 - Square `d = 16` on `48_201` (`44 + 44 + 85 = 173`, `0` shifts, `0` uneg) remains our best square-basis witness (`C = 205/32 = 6.406250`).
+
+## Standard-Basis `48_201` Runs (`--fixed-cob`, `1b18b79`, `30m` each, Visualis 30s)
+
+Verified baseline: PLinOpt's `4x4x4_48_201` already achieves `55 (53+2) + 57 (55+2) + 89 (89+0) = 201` (`0` uneg, exact Brent match, beating `rp440`'s `202`). Its two fractional cosets per input leg are weight-2 pairs (`L`: `(3,7),(9,13)`; `R`: `(1,3),(8,10)`), costing `4` ops total (`2` adds + `2` `/2`-shifts). A 20-vec sign sweep `(±, ±)` on `desktop` (`I_16 + {u1, u2, u1/2, u2/2}`) scored `q = 54 (+4 = 58)` across all 4 signs on `R` and `q = 52 (+4 = 56)` on `L`, strictly worse than/tied with `d = 18` (`q = 53` on `R`).
+
+Using `--fixed-cob` and `0x400`-batched atomic eval counting (`16T` physical cores on `gpum` doubled throughput vs. `28T` SMT: **`14,981/s` vs. `7,258/s`**):
+
+| `a2` Run ID | Host / Threads | Matrix / Fixed Basis | Best `q` (`total`) | `evals` (`rate`) | Visualis |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **`efe4c5df`** | `gpum` / `16T` | `48_201.R` (`I_16+{y11,y12}`, `d=18`) | **`53`** (`+4 = 57`, ties PLinOpt) | `26,965,425` (`14,981/s`, hit `2.1s`) | `pending=0 rejected=0 stale=0` |
+| **`3f09db1d`** | `tensor` / `16T` | `48_201.P^T` (`I_16`, `d=16`, `0` shifts) | **`58`** (ties `rp440`, `1` above PLinOpt `57`) | `12,885,695` (`7,159/s`, hit `27.6s`) | `pending=0 rejected=0 stale=0` |
+
+## `4x4:48` `F_3` Orbit-Escape Attempt (`c15a2174`, RTX 4090, `30m`, Visualis 30s)
+
+- **Seeds:** `48_201 mod 3` (`nnz = 696`, `d = (48, 48, 48)`) and `48_203 mod 3` (`nnz = 760`, `d = (48, 48, 48)`), both verified rank `48` over `F_3` (`2^-1 ≡ 2 mod 3`, exact unordered `F_3` de Groote invariant multiset `sorted([(48,0,((4,16),(3,16),(2,120),(1,1904))), (48,0,((4,16),(3,16),(2,120),(1,1904))), (48,48,((3,16),(2,12),(1,2184)))])`).
+- **Tuning:** rigid rank-48 starts yielded `96.4%` misses at `plus_denom = 150` (`6.16M flips/s`); tuning `--plus-denom 2 --slack 4` lifted throughput **`35.2x`** (`216.7M/s` in probe, **`230.18M/s`** sustained).
+- **Result (`DONE exit=0`, `1800.28s`, Visualis `pending=0 rejected=0 stale=0`):**
+  - `flips = 414,257,936,200` (`230.18M/s`, `308.85M steps/s`), `plus = 70.78B`, `reductions = 70.78B`, `red_best = 66.15B` (~`6.26` flips/return), `resets = 10` (because `since` resets on return to rank `48`), `dup_hits = 0`, `dup_max = 0`, `0` rank-47 drops.
+  - Final `4x4x4_r48_7b5e15b892955b04_best.scheme.txt` (`nnz = 696`) has the **exact same unordered `F_3` orbit invariant multiset** as `48_201_f3_start`.
+- **Diagnostic takeaway:** `kDupBest` on rigid rank-48 `F_3` does not log non-duplicate new orbits with `nnz > 696`, and `plus_denom = 2` keeps walks in shallow `~6`-flip round-trips (`resets = 10`). Escaping AlphaEvolve requires logging/saving any rank-48 state whose unordered `(d, tri_hits, H_hist)` differs from AlphaEvolve (regardless of `nnz`) plus deeper plateau/reset dynamics.
