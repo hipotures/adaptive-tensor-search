@@ -626,15 +626,15 @@
       "add_sub": 112,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 139,
-      "cob_split": [39, 37, 63],
-      "one_shot_n4": 251,
+      "cob_ops": 134,
+      "cob_split": [36, 35, 63],
+      "one_shot_n4": 246,
       "c_exact": "17/3",
       "c": 5.666667,
       "floor_core": 92,
-      "beats_arxiv_2609_12027_from_n": 64,
+      "beats_arxiv_2609_12027_from_n": 16,
       "path": "runs/20261222-4x4-48-d18-18-32",
-      "verified": "4096-entry exact Q Fraction Brent check (bad=0) + all 6 SLPs strict"
+      "verified": "4096-entry exact Q Fraction Brent check (bad=0) + all 6 SLPs AST-verified (0 uneg)"
     }
   ]
 }
