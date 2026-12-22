@@ -23,8 +23,8 @@ use std::{
 
 const BASE: u64 = 1_000_000_000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BigUint {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BigUint {
     /// Little-endian limbs in `0..BASE`; empty means zero; no trailing zeros.
     limbs: Vec<u32>,
 }
@@ -33,10 +33,10 @@ impl BigUint {
     fn zero() -> Self {
         Self { limbs: Vec::new() }
     }
-    fn one() -> Self {
+    pub(crate) fn one() -> Self {
         Self { limbs: vec![1] }
     }
-    fn from_u128(mut v: u128) -> Self {
+    pub(crate) fn from_u128(mut v: u128) -> Self {
         let mut limbs = Vec::new();
         while v > 0 {
             limbs.push((v % BASE as u128) as u32);
@@ -44,7 +44,7 @@ impl BigUint {
         }
         Self { limbs }
     }
-    fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.limbs.is_empty()
     }
     fn is_one(&self) -> bool {
@@ -243,42 +243,42 @@ impl BigUint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BigRat {
-    neg: bool,
-    num: BigUint,
-    den: BigUint,
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BigRat {
+    pub(crate) neg: bool,
+    pub(crate) num: BigUint,
+    pub(crate) den: BigUint,
 }
 
 impl BigRat {
-    fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self {
             neg: false,
             num: BigUint::zero(),
             den: BigUint::one(),
         }
     }
-    fn one() -> Self {
+    pub(crate) fn one() -> Self {
         Self {
             neg: false,
             num: BigUint::one(),
             den: BigUint::one(),
         }
     }
-    fn from_i64(v: i64) -> Self {
+    pub(crate) fn from_i64(v: i64) -> Self {
         Self {
             neg: v < 0,
             num: BigUint::from_u128((v as i128).unsigned_abs()),
             den: BigUint::one(),
         }
     }
-    fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.num.is_zero()
     }
-    fn is_zt(&self) -> bool {
+    pub(crate) fn is_zt(&self) -> bool {
         self.is_zero() || (self.num.is_one() && self.den.is_one())
     }
-    fn to_i64(&self) -> Option<i64> {
+    pub(crate) fn to_i64(&self) -> Option<i64> {
         if !self.den.is_one() {
             return None;
         }
@@ -306,7 +306,7 @@ impl BigRat {
         }
         Self { neg, num, den }
     }
-    fn parse(s: &str) -> Result<Self> {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         let (ns, ds) = s.split_once('/').unwrap_or((s, "1"));
         let parse_signed = |t: &str| -> Result<(bool, BigUint)> {
@@ -326,7 +326,7 @@ impl BigRat {
         }
         Ok(Self::normalized(nn ^ dn, num, den))
     }
-    fn neg(&self) -> Self {
+    pub(crate) fn neg(&self) -> Self {
         if self.is_zero() {
             Self::zero()
         } else {
@@ -337,7 +337,7 @@ impl BigRat {
             }
         }
     }
-    fn add(&self, o: &Self) -> Self {
+    pub(crate) fn add(&self, o: &Self) -> Self {
         if self.is_zero() {
             return o.clone();
         }
@@ -360,10 +360,10 @@ impl BigRat {
             }
         }
     }
-    fn sub(&self, o: &Self) -> Self {
+    pub(crate) fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
-    fn mul(&self, o: &Self) -> Self {
+    pub(crate) fn mul(&self, o: &Self) -> Self {
         if self.is_zero() || o.is_zero() {
             return Self::zero();
         }
@@ -379,7 +379,7 @@ impl BigRat {
             den: d1.mul_mag(&d2),
         }
     }
-    fn div(&self, o: &Self) -> Self {
+    pub(crate) fn div(&self, o: &Self) -> Self {
         assert!(!o.is_zero(), "division by zero");
         let inv = BigRat {
             neg: o.neg,
@@ -387,6 +387,17 @@ impl BigRat {
             den: o.num.clone(),
         };
         self.mul(&inv)
+    }
+    pub(crate) fn lcm_den(a: &BigUint, b: &BigUint) -> BigUint {
+        if a.is_zero() || b.is_zero() {
+            return BigUint::zero();
+        }
+        let g = BigUint::gcd(a.clone(), b.clone());
+        let (da, _) = a.div_rem(&g);
+        da.mul_mag(b)
+    }
+    pub(crate) fn from_uint(u: BigUint) -> Self {
+        if u.is_zero() { Self::zero() } else { Self { neg: false, num: u, den: BigUint::one() } }
     }
     fn mod_prime(&self, p: u64) -> Option<u64> {
         let p128 = p as u128;
@@ -502,7 +513,7 @@ fn restrict_maps(op: &str, n: usize, drop: usize) -> Result<[(Vec<Option<usize>>
     }
 }
 
-fn parse_format_op_n(s: &str) -> Result<(String, usize)> {
+pub(crate) fn parse_format_op_n(s: &str) -> Result<(String, usize)> {
     if s.len() < 3 {
         bail!("invalid structured format {s:?}");
     }
@@ -514,7 +525,7 @@ fn parse_format_op_n(s: &str) -> Result<(String, usize)> {
     Ok((op.to_string(), n))
 }
 
-fn is_zero_token(tok: &str) -> bool {
+pub(crate) fn is_zero_token(tok: &str) -> bool {
     let t = tok.trim();
     t.is_empty() || t == "0" || t == "0/1" || t == "-0" || t == "+0"
 }
@@ -856,7 +867,7 @@ fn op_eps(op: &str) -> Result<(i64, i64)> {
     }
 }
 
-fn pair_index_sym(n: usize) -> (HashMap<(usize, usize), usize>, Vec<(usize, usize)>) {
+pub(crate) fn pair_index_sym(n: usize) -> (HashMap<(usize, usize), usize>, Vec<(usize, usize)>) {
     let mut map = HashMap::new();
     let mut rev = Vec::with_capacity(n * (n + 1) / 2);
     for i in 0..n {

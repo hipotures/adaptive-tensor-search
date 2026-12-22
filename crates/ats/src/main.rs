@@ -3,6 +3,7 @@ mod core;
 mod harvester;
 mod lifting;
 mod policy;
+mod recomb;
 mod telemetry;
 mod export;
 mod catalog;
@@ -295,6 +296,38 @@ enum Cmd{
         #[arg(long)]input:PathBuf,
         #[arg(long)]out:PathBuf,
     },
+    /// Project w input modes onto k by setting the n diagonal entries to zero.
+    ZeroDiag{
+        #[arg(long)]input:PathBuf,
+        #[arg(long)]op:Option<String>,
+        #[arg(long)]n:Option<usize>,
+        #[arg(long)]out:PathBuf,
+    },
+    /// Project a square ugN ZT scheme onto rectangular ug{m}x{N} across all C(N, m) subsets.
+    ProjUgRect{
+        #[arg(long)]input:PathBuf,
+        #[arg(long)]m:usize,
+        #[arg(long,default_value_t=3)]keep:usize,
+        #[arg(long)]out_dir:PathBuf,
+    },
+    /// Exact mod-4 GF(2) ternary sign-lift for rectangular ug(p, c) in small_fg format.
+    UgRectLift{
+        #[arg(long)]p:usize,
+        #[arg(long)]c:usize,
+        #[arg(long)]f2_in:PathBuf,
+        #[arg(long)]out:PathBuf,
+    },
+    /// Uneven general or structure-aware block recombination with exact prune-and-merge.
+    Recomb{
+        #[arg(long,default_value="general")]mode:String,
+        #[arg(long,default_value="strassen")]outer:String,
+        #[arg(long)]op:Option<String>,
+        #[arg(long)]m_parts:String,
+        #[arg(long)]k_parts:String,
+        #[arg(long)]p_parts:String,
+        #[arg(long)]inner_dir:Option<PathBuf>,
+        #[arg(long)]out:PathBuf,
+    },
     Resume{#[arg(long)]run:PathBuf},
     /// Import completed trials and/or retry the durable catalog queue without CUDA.
     PublishCatalog{#[arg(long)]run:Vec<PathBuf>,#[arg(long)]paired_data:Vec<PathBuf>},
@@ -386,6 +419,10 @@ fn main()->Result<()>{
         Cmd::BorderExtend{input,op,n,steps,out}=>algebra::cmd_border_extend(&input,op.as_deref(),n,steps,&out),
         Cmd::ReduceMod{input,ring,out}=>algebra::cmd_reduce_mod(&input,ring,&out),
         Cmd::Twin{input,out}=>algebra::cmd_twin(&input,&out),
+        Cmd::ZeroDiag{input,op,n,out}=>recomb::cmd_zero_diag(&input,op.as_deref(),n,&out),
+        Cmd::ProjUgRect{input,m,keep,out_dir}=>recomb::cmd_proj_ug_rect(&input,m,keep,&out_dir),
+        Cmd::UgRectLift{p,c,f2_in,out}=>recomb::cmd_ug_rect_lift(p,c,&f2_in,&out),
+        Cmd::Recomb{mode,outer,op,m_parts,k_parts,p_parts,inner_dir,out}=>recomb::cmd_recomb(&mode,&outer,op.as_deref(),&m_parts,&k_parts,&p_parts,inner_dir.as_deref(),&out),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{

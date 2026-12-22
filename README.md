@@ -59,9 +59,21 @@ target/release/ats twin --input ug9_r325_zt.scheme.txt --out gt9_r325_zt.scheme.
 
 # Retry finite-field lifting with configurable Hensel/support attempts:
 target/release/ats lift --input witness_f2.scheme.txt --attempts 16 [--f3-quad] [--publish-catalog]
+
+# Project w input modes onto k (wt->kt, uw->uk, sw->sk, ww->kk, wg->kg):
+target/release/ats zero-diag --input ww9_r320_q.scheme.txt --out kk9_proj.scheme.txt
+
+# Project square ugN ZT onto rectangular ug{m}x{N} across all C(N, m) subsets:
+target/release/ats proj-ug-rect --input ug9_r325_zt.scheme.txt --m 4 --keep 3 --out-dir work/proj
+
+# Exact mod-4 GF(2) ternary sign-lift for rectangular ug(p, c) in small_fg format:
+target/release/ats ug-rect-lift --p 4 --c 3 --f2-in ug43_f2.out --out ug4x3_zt.scheme.txt
+
+# Uneven general or structure-aware block recombination (exact prune-and-merge + verification):
+target/release/ats recomb --mode struct --outer strassen --op st --m-parts 2,2 --k-parts 2,2 --p-parts 2,2 --out st4_recomb.scheme.txt
 ```
 
-All four algebraic subcommands verify their output independently before writing. The vendored `fmm` crate also retains `verify-struct`, `st-tower`, `ss-tower`, `assemble`, `assemble-kk`, `rect-seed`, `block-rev`, `border`, and `to-f3`.
+All algebraic and recombination subcommands verify their output independently before writing. The vendored `fmm` crate also retains `verify-struct`, `st-tower`, `ss-tower`, `assemble`, `assemble-kk`, `rect-seed`, `block-rev`, `border`, and `to-f3`.
 
 ## Experiments
 
