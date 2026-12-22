@@ -74,6 +74,8 @@ In `legs3-c2/`:
   - Retained as a verified methodological milestone; `legs3-c2/` (`Z_T`, pure `{-1, 0, +1}`, `0` shifts, `0` uneg) remains strictly cleaner for `C = 2/1`.
 - **Interpretation:** Even over `F_3` (where `±1 ± 1 = ±2` overflow is gone) at `585.9B` flips, undirected blind flips stall at `dup_max = 3`. Breaking `max_d <= 47` or finding a new `4x4:48` orbit over `F_3` requires either duplicate-preserving move bias or an unconstrained `49 -> 48` search over `F_3` without `kDupBest`.
 
+- **AlphaTensor `4x4:49` baseline check (Dec 2026):** Scanning all `14,236` non-equivalent AlphaTensor `4x4:49` integer decompositions (`jeffchen006/tensor-rank-4x4`, `schemes/known/batches/alphatensor-Z-r49-nonequiv.jsonl.gz`, sourced from `google-deepmind/alphatensor@1949163da3be`, `14,187` ternary): `14,207` have `0` duplicate-bearing legs, `29` have `1` leg (`C = 4/1`, max `dup_sum = 3` with entry `-2`), **`0` have `2` legs (`C = 3/1`), and `0` have `3` legs (`C = 2/1`)**. Thus `legs3-c2/` reaches `C = 2/1` outside both `Strassen^2` and the entire published `14,236`-class AlphaTensor `Z` catalogue.
+
 ## Follow-Up `kDupProtect` (`flags = 2621441`) & Deep `legs3-c2` CoB Polish
 
 - **GPU `kDupProtect` (`a2` run `a42c2c53`, `gpum` RTX 4090, `r49-zt-dup-protect-20m`, `gpu0`, `1200.8s`, `DONE exit=0`):**
