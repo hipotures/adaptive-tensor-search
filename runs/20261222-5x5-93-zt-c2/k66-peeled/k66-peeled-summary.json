@@ -1,0 +1,45 @@
+{
+  "scheme": "k66ce4c614c48bda5-555-93-mod0.exp",
+  "source": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/meta_flip_graph/structured/k66ce4c614c48bda5-555-93-mod0.exp)",
+  "dims": "5x5x5",
+  "rank": 93,
+  "ring": "Z",
+  "convention": "standard (W transposed from cyclic source)",
+  "uniq": [
+    88,
+    86,
+    87
+  ],
+  "d": [
+    57,
+    57,
+    56
+  ],
+  "core_ops": 128,
+  "core_split": [
+    31,
+    29,
+    68
+  ],
+  "shifts": 0,
+  "unary_neg_alt": [
+    45,
+    32,
+    11
+  ],
+  "c_exact": "500/111",
+  "c": 4.504505,
+  "cob_ops": 398,
+  "cob_split": [
+    156,
+    113,
+    129
+  ],
+  "unary_neg_cob": [
+    0,
+    0,
+    3
+  ],
+  "one_shot_n5": 526,
+  "verified": "independent Python exact-Z (15,625/15,625 standard Brent bad=0 + all 6 SLPs AST-verified, 0 shifts)"
+}
