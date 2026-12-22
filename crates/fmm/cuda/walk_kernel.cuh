@@ -483,6 +483,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // best_terms at rank == best when nnz <= best_nnz so sparse liftable anchors are preserved.
   const bool dup_mode = kZT && ((p.flags & kDupBest) != 0);
   const bool delayed_reduce = kZT && ((p.flags & kDelayedReduce) != 0);
+  const bool dup_protect = kZT && !kF3 && ((p.flags & kDupProtect) != 0);
   uint32_t flips_above = 0u;
   const bool anchor_drift = !dup_mode && ((p.flags & kAnchorDrift) != 0) && ((walk_id & 7) != 0);
   auto dup_profile = [&](int& dup0, int& dup1, int& dup2) {
@@ -520,6 +521,39 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     dup0 = static_cast<int>(__reduce_add_sync(kFull, m0));
     dup1 = static_cast<int>(__reduce_add_sync(kFull, m1));
     dup2 = static_cast<int>(__reduce_add_sync(kFull, m2));
+  };
+  auto dup_protect_reject = [&](F old_x, F old_y, F qx, F qy, int e_c, int f_c, int x_l, int y_l, int sx_s, int sy_s, uint32_t probe_k) -> bool {
+    if constexpr (kZT && !kF3) {
+      if (!dup_protect || rank != best || is_zero(qx) || is_zero(qy)) return false;
+      bool old_dx = false, old_dy = false, new_dx = false, new_dy = false, near_h = false;
+      const bool chk_old_x = !is_zero(old_x), chk_old_y = !is_zero(old_y);
+      for (int i = 0; i < S; ++i) {
+        const bool live_i = ((live >> i) & 1u) != 0;
+        if (!live_i) continue;
+        const bool self_x = (lane == x_l && i == sx_s);
+        const bool self_y = (lane == y_l && i == sy_s);
+        const F te = t.col(i, e_c), tf = t.col(i, f_c);
+        if (!self_x && !is_zero(te)) {
+          if (chk_old_x && zeq(te, old_x) != 0) old_dx = true;
+          if (zeq(te, qx) != 0) new_dx = true;
+          else if (!near_h && zdist<kF3>(te, qx) <= 1) near_h = true;
+        }
+        if (!self_y && !is_zero(tf)) {
+          if (chk_old_y && zeq(tf, old_y) != 0) old_dy = true;
+          if (zeq(tf, qy) != 0) new_dy = true;
+          else if (!near_h && zdist<kF3>(tf, qy) <= 1) near_h = true;
+        }
+      }
+      const int d_dup = int(__ballot_sync(kFull, new_dx) != 0) + int(__ballot_sync(kFull, new_dy) != 0)
+                      - int(__ballot_sync(kFull, old_dx) != 0) - int(__ballot_sync(kFull, old_dy) != 0);
+      if (d_dup < 0) {
+        return (xs(ws) & 15u) != 0u;
+      }
+      if (d_dup == 0 && (__ballot_sync(kFull, near_h) == 0) && probe_k + 2u < eff_probes) {
+        return (xs(ws) & 1u) != 0u;
+      }
+    }
+    return false;
   };
   auto dup_pack = [&](int d0, int d1, int d2, int nnz) -> int {
     const int dsum = d0 + d1 + d2;
@@ -1131,6 +1165,13 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           hit |= !self && !is_zero(td) && (ax >= 2 || ay >= 2);
         }
         const bool would_reduce = is_zero(qx) || is_zero(qy) || (__ballot_sync(kFull, hit) != 0);
+        if constexpr (kZT && !kF3) {
+          if (dup_protect && !would_reduce && k + 1 < eff_probes) {
+            const F old_x_v = shfl_f(kFull, (best_oi == 1) ? mf : me, x);
+            const F old_y_v = shfl_f(kFull, (best_oi == 1) ? me : mf, y);
+            if (dup_protect_reject(old_x_v, old_y_v, qx, qy, e, f, x, y, sx, sy, k)) continue;
+          }
+        }
         if constexpr (kUseTabu) {
           if (!would_reduce && k + 1 < eff_probes) {
             const Tri<F> old_t = (is_x || is_y) ? t.term(s) : Tri<F>{};
@@ -1169,6 +1210,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
                sadd<kF3>(ty.get(f), zmul(tx.get(f), -lam), nyf);
         }
         if (!ok) continue;
+        if constexpr (kZT && !kF3) {
+          if (dup_protect && rank == best && k + 1 < eff_probes) {
+            const F qx_v = shfl_f(kFull, nxe, x), qy_v = shfl_f(kFull, nyf, y);
+            if (dup_protect_reject(tx.get(e), ty.get(f), qx_v, qy_v, e, f, x, y, sx, sy, k)) continue;
+          }
+        }
         if constexpr (kUseTabu) {
           if (!is_zero(nxe) && !is_zero(nyf) && k + 1 < eff_probes) {
             const bool is_x = lane == x, is_y = lane == y;

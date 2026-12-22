@@ -1133,6 +1133,9 @@ fn verify_alt_cob_exact_q(alt: &SmsMatrix, cob: &SmsMatrix, m: &SmsMatrix) -> Re
 fn cob_q_definition(
     experiment_id: &str,
     title: &str,
+    session_title: &str,
+    group_id: &str,
+    group_title: &str,
     d: usize,
     rank: usize,
     rem_dim: usize,
@@ -1231,9 +1234,9 @@ fn cob_q_definition(
         if mv_protocol::valid_id(&sess) {
             def["session"] = json!({
                 "id": sess,
-                "title": title,
-                "group_id": "cob-q",
-                "group_title": "4x4 Z[1/2] CoB"
+                "title": session_title,
+                "group_id": group_id,
+                "group_title": group_title
             });
         }
     }
@@ -1600,7 +1603,7 @@ pub(crate) fn cmd_cob_q(
             .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| format!("cob-q-d{d}-{}", crate::telemetry::id()));
         let title = format!("4x4:{m_rows} Z[1/2] CoB d={d} ({})", matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M"));
-        let def = cob_q_definition(&eid, &title, d, m_rows, rem_dim, &matrix_path.display().to_string(), bp_mode);
+        let def = cob_q_definition(&eid, &title, &title, "cob-q", "4x4 Z[1/2] CoB", d, m_rows, rem_dim, &matrix_path.display().to_string(), bp_mode);
         let p = crate::telemetry::Publisher::open_definition(spool, def)?;
         if let Ok(run_id) = std::env::var("A2_RUN_ID") {
             if !run_id.trim().is_empty() {
@@ -2973,6 +2976,8 @@ pub(crate) fn cmd_cob_ambient_q(
     visualis_spool: Option<&Path>,
     no_telemetry: bool,
     experiment_id: Option<&str>,
+    title_override: Option<&str>,
+    session_title_override: Option<&str>,
     out_prefix: Option<&Path>,
 ) -> Result<()> {
     use serde_json::json;
@@ -3134,8 +3139,17 @@ pub(crate) fn cmd_cob_ambient_q(
             .map(str::to_string)
             .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| format!("cob-ambient-q-d{d}-{}", crate::telemetry::id()));
-        let title = format!("4x4:{m_rows} Z[1/2] Ambient-16D d={d} ({})", matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M"));
-        let def = cob_q_definition(&eid, &title, d, m_rows, rem_dim, &matrix_path.display().to_string(), true);
+        let ring_label = if scale_exp == 0 { "Z" } else { "Z[1/2]" };
+        let fname = matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M");
+        let default_title = format!("{m_rows}x{k} {ring_label} CoB (d={d}, {fname})");
+        let title = title_override.unwrap_or(&default_title);
+        let sess_title = session_title_override.unwrap_or(title);
+        let (gid, gtitle) = if scale_exp == 0 {
+            ("cob-z", "4x4 Z CoB Polish")
+        } else {
+            ("cob-q", "4x4 Z[1/2] CoB")
+        };
+        let def = cob_q_definition(&eid, title, sess_title, gid, gtitle, d, m_rows, rem_dim, &matrix_path.display().to_string(), true);
         let p = crate::telemetry::Publisher::open_definition(spool, def)?;
         if let Ok(run_id) = std::env::var("A2_RUN_ID") {
             if !run_id.trim().is_empty() {

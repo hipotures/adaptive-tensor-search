@@ -436,6 +436,10 @@ enum Cmd{
         #[arg(long)]
         experiment_id:Option<String>,
         #[arg(long)]
+        title:Option<String>,
+        #[arg(long)]
+        session_title:Option<String>,
+        #[arg(long)]
         out_prefix:Option<PathBuf>,
     },
     /// Sweep GL_4(F_2)^3 isotropies on an exact C=5/1 4x4:47 factorization to minimize CoB/ONE_SHOT_N4
@@ -582,7 +586,7 @@ fn main()->Result<()>{
         Cmd::CobF2{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp::cmd_cob_f2(slp::CobF2Config{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}),
         Cmd::SlpOptQ{matrix,transpose,trials,threads,seed,allow_row_sign,out}=>slp_q::cmd_slp_opt_q(&matrix,transpose,trials,threads,seed,allow_row_sign,out.as_deref()),
         Cmd::CobQ{matrix,transpose,cob_init,d,time_budget_s,threads,seed,bp_mode,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp_q::cmd_cob_q(&matrix,transpose,cob_init.as_deref(),d,time_budget_s,threads,seed,bp_mode,visualis_spool.as_deref(),no_telemetry,experiment_id.as_deref(),out_prefix.as_deref()),
-        Cmd::CobAmbientQ{matrix,transpose,cob_init,fixed_cob,d,eval_only,trials,time_budget_s,threads,seed,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp_q::cmd_cob_ambient_q(&matrix,transpose,cob_init.as_deref(),fixed_cob,d,eval_only,trials,time_budget_s,threads,seed,visualis_spool.as_deref(),no_telemetry,experiment_id.as_deref(),out_prefix.as_deref()),
+        Cmd::CobAmbientQ{matrix,transpose,cob_init,fixed_cob,d,eval_only,trials,time_budget_s,threads,seed,visualis_spool,no_telemetry,experiment_id,title,session_title,out_prefix}=>slp_q::cmd_cob_ambient_q(&matrix,transpose,cob_init.as_deref(),fixed_cob,d,eval_only,trials,time_budget_s,threads,seed,visualis_spool.as_deref(),no_telemetry,experiment_id.as_deref(),title.as_deref(),session_title.as_deref(),out_prefix.as_deref()),
         Cmd::CobIsoF2{prefix,time_budget_s,threads,bp_runs,seed,coord_descent,top_k,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp::cmd_cob_iso_f2(&prefix,time_budget_s,threads,bp_runs,seed,coord_descent,top_k,visualis_spool.as_deref(),no_telemetry,experiment_id.as_deref(),out_prefix.as_deref()),
         Cmd::CobExactF2{prefix,trials,bp_runs,threads,seed,out_prefix}=>slp::cmd_cob_exact_f2(&prefix,trials,bp_runs,threads,seed,out_prefix.as_deref()),
         Cmd::CobExactZt{scheme,p_mode,peel_p,trials,bp_trials,threads,seed,out_prefix}=>slp_q::cmd_cob_exact_zt(&scheme,&p_mode,peel_p,trials,bp_trials,threads,seed,out_prefix.as_deref()),
