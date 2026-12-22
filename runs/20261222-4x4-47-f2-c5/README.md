@@ -79,7 +79,8 @@ Using `ats cob-iso-f2` (commit `f6b3410`), we kept `ALT_{L,R,P}`, `d = (23, 23, 
 | :--- | :--- | :--- | :---: | :---: | :---: |
 | `c3cb540b` (stopped) | `gpum` 16T / `707` | `735.7s` / `539,728,559` (`733.7k/s`) | `116` (`20+20+76`) | **`170`** | `276` |
 | **`295ebed2`** (`C5-iso-170/`) | `gpum` 32T / `708` | `1800.1s` / `1,063,859,585` (`591.0k/s`) | **`116` (`20+20+76`)** | **`170`** | `276` |
+| `bc0683aa` (coord-descent) | `tensor` 16T / `910` | `1801.1s` / `120` restarts, `19,131,840` scored (`10.6k/s`) | `116` (`20+20+76`) | `170` | `276` |
 
 - Independently verified in Python (`FACTOR=OK`, `BRENT=OK` RowMajor, all 6 `.slp` match `.sms`, `CORE=54`, `COB=116`, `ONE_SHOT_N4=170`).
 - Matches PLinOpt's `arXiv:2609.12027` standard-basis `170` XORs already at `n = 4` while reducing asymptotic `C` from `201/31 (6.484)` to exact **`5/1 (5.000)`**.
-- Both seeds (`1.6B` total isotropies) hit `COB = 116` within `< 65s` and plateaued at `nnz = 276` under random/elementary-step filtering; breaking into `<= 111` (`ONE_SHOT_N4 <= 165`) motivates a systematic coordinate descent `(X, Z) -> Y` targeting `CoB_P` (`76/116` XORs) directly.
+- Both random/elementary walks (`1.6B` isotropies across seeds `707`/`708`) and `120` random-restart exhaustive per-axis `GL_4(F_2)` coordinate-descent runs (`bc0683aa`, `top_k=192`, `bp_runs=256`, `19.1M` matrices scored) consistently converged to the exact same **`COB = 116 (20+20+76)`, `ONE_SHOT_N4 = 170`, `nnz = 276`** floor for this fixed `(ALT_L, ALT_R, ALT_P)` triangle-DAG factorization. Further progress below `170` requires varying the peeled subset `S` jointly with `GL_4(F_2)^3` (or tightening Boyar–Peralta on `CoB_P` directly).
