@@ -1340,7 +1340,8 @@ fn cob_f2_definition(experiment_id: &str, title: &str, d: usize, rank: usize, fl
             {
                 "title": format!("4x4:{rank} F2 CoB (d={d})"),
                 "panels": [
-                    {"title": "Verified state", "columns": 2, "widgets": ["kpi-summary", "leg-breakdown"]},
+                    {"title": "Current verified best", "columns": 1, "widgets": ["kpi-summary"]},
+                    {"title": "Per-leg breakdown", "columns": 1, "widgets": ["leg-breakdown"]},
                     {"title": "Convergence", "columns": 2, "widgets": ["core-progress", "c-progress"]}
                 ]
             }
