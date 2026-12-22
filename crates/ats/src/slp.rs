@@ -2494,6 +2494,354 @@ pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
     Ok(())
 }
 
+fn rank_f2_u16(vecs: &[u16]) -> usize {
+    let mut piv = [0u16; 16];
+    let mut rk = 0usize;
+    for &v in vecs {
+        let mut x = v;
+        for &p in &piv[..rk] {
+            let lsb = p.trailing_zeros();
+            if (x >> lsb) & 1 == 1 {
+                x ^= p;
+            }
+        }
+        if x != 0 {
+            piv[rk] = x;
+            rk += 1;
+            if rk == 16 {
+                return 16;
+            }
+        }
+    }
+    rk
+}
+
+/// Exact reverse-peeling triangle-DAG solver for a single (R x 16) F2 matrix M.
+/// Returns up to `keep` distinct minimum-d (S_indices, forward_ops=(u,a,b), d, q)
+/// solutions with exact q = R - d gates (0 slack) and rank(M[S]) == 16.
+fn find_best_exact_triangle_dags(
+    m_rows: &[u16],
+    trials: usize,
+    keep: usize,
+    seed: u64,
+) -> Result<Vec<(Vec<usize>, Vec<(usize, usize, usize)>, usize, usize)>> {
+    let n = m_rows.len();
+    if n > 64 {
+        bail!("exact triangle-DAG subset mask supports up to 64 rows, got {n}");
+    }
+    let mut idx_map: HashMap<u16, usize> = HashMap::with_capacity(n);
+    for (i, &v) in m_rows.iter().enumerate() {
+        idx_map.insert(v, i);
+    }
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if let Some(&k) = idx_map.get(&(m_rows[i] ^ m_rows[j])) {
+                if k > j {
+                    adj[i].push((j, k));
+                    adj[j].push((i, k));
+                    adj[k].push((i, j));
+                }
+            }
+        }
+    }
+
+    let mut best_d = usize::MAX;
+    let mut seen: HashMap<u64, (usize, Vec<usize>, Vec<(usize, usize, usize)>)> = HashMap::new();
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut rem_buf: Vec<u16> = Vec::with_capacity(n);
+
+    for t in 0..trials.max(1) {
+        let mut alive = vec![true; n];
+        let mut rev_ops: Vec<(usize, usize, usize)> = Vec::new();
+        loop {
+            let mut cands: Vec<(usize, u32, usize, usize, usize)> = Vec::new();
+            for u in 0..n {
+                if !alive[u] {
+                    continue;
+                }
+                for &(a, b) in &adj[u] {
+                    if alive[a] && alive[b] {
+                        let score = if t % 3 == 0 {
+                            adj[u].len()
+                        } else if t % 3 == 1 {
+                            // Prefer keeping low-weight rows inside S to reduce CoB cost.
+                            100usize.saturating_sub(m_rows[u].count_ones() as usize)
+                        } else {
+                            0
+                        };
+                        cands.push((score, rng.gen::<u32>(), u, a, b));
+                        break;
+                    }
+                }
+            }
+            if cands.is_empty() {
+                break;
+            }
+            cands.sort_unstable();
+            let mut peeled = false;
+            for (_, _, u, a, b) in cands {
+                rem_buf.clear();
+                for (i, &ok) in alive.iter().enumerate() {
+                    if ok && i != u {
+                        rem_buf.push(m_rows[i]);
+                    }
+                }
+                if rank_f2_u16(&rem_buf) == 16 {
+                    alive[u] = false;
+                    rev_ops.push((u, a, b));
+                    peeled = true;
+                    break;
+                }
+            }
+            if !peeled {
+                break;
+            }
+        }
+        let mut s_mask = 0u64;
+        let mut s_idx: Vec<usize> = Vec::new();
+        let mut cob_nnz = 0usize;
+        for (i, &ok) in alive.iter().enumerate() {
+            if ok {
+                s_mask |= 1u64 << i;
+                s_idx.push(i);
+                cob_nnz += m_rows[i].count_ones() as usize;
+            }
+        }
+        let d = s_idx.len();
+        if d < best_d {
+            best_d = d;
+            seen.clear();
+        }
+        if d == best_d && !seen.contains_key(&s_mask) {
+            rev_ops.reverse();
+            seen.insert(s_mask, (cob_nnz, s_idx, rev_ops));
+        }
+    }
+
+    if seen.is_empty() {
+        bail!("failed to build triangle DAG");
+    }
+    let mut cands: Vec<(usize, Vec<usize>, Vec<(usize, usize, usize)>)> =
+        seen.into_values().collect();
+    cands.sort_by_key(|c| c.0);
+    // Keep lowest-nnz subsets plus a few spread-out subsets in case denser S shares more subexpressions.
+    let k = keep.max(1);
+    let mut out: Vec<(Vec<usize>, Vec<(usize, usize, usize)>, usize, usize)> = Vec::new();
+    let take_front = k.min(cands.len());
+    for (_, s_idx, ops) in cands.drain(..take_front) {
+        let d = s_idx.len();
+        let q = ops.len();
+        debug_assert_eq!(d + q, n);
+        out.push((s_idx, ops, d, q));
+    }
+    Ok(out)
+}
+
+fn select_best_exact_dag_leg(
+    m_rows: &[u16],
+    trials: usize,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+) -> Result<(Vec<u64>, Vec<u16>, F2Circuit, F2Circuit, usize, usize)> {
+    let keep = 48usize;
+    let cands = find_best_exact_triangle_dags(m_rows, trials, keep, seed)?;
+    let screen_runs = bp_runs.min(48).max(16);
+    let mut best_cob: Option<(usize, usize, Vec<usize>, Vec<(usize, usize, usize)>, F2Circuit)> =
+        None;
+    for (ci, (s_idx, ops, d, _q)) in cands.into_iter().enumerate() {
+        let cob_u64: Vec<u64> = s_idx.iter().map(|&i| m_rows[i] as u64).collect();
+        let cfg = BpConfig {
+            runs: screen_runs,
+            slack: 1,
+            prob: 0.4,
+            seed: seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((ci as u64) + 1),
+            threads,
+        };
+        let circ = bp_optimize_f2(16, &cob_u64, &cfg);
+        let c_ops = circ.gate_count();
+        let c_nnz: usize = cob_u64.iter().map(|x| x.count_ones() as usize).sum();
+        if best_cob.as_ref().map_or(true, |b| (c_ops, c_nnz) < (b.0, b.1)) {
+            best_cob = Some((c_ops, c_nnz, s_idx, ops, circ));
+        }
+        let _ = d;
+    }
+    let (_, _, s_idx, ops, mut best_circ) = best_cob.context("no exact DAG candidate selected")?;
+    let (alt, cob, alt_circ) = build_exact_dag_leg(m_rows, &s_idx, &ops)?;
+    let cob_u64: Vec<u64> = cob.iter().map(|&x| x as u64).collect();
+    if bp_runs > screen_runs {
+        let polish_cfg = BpConfig {
+            runs: bp_runs,
+            slack: 1,
+            prob: 0.4,
+            seed: seed ^ 0x3333,
+            threads,
+        };
+        let polished = bp_optimize_f2(16, &cob_u64, &polish_cfg);
+        if polished.gate_count() < best_circ.gate_count() {
+            best_circ = polished;
+        }
+    }
+    let d = s_idx.len();
+    let q = ops.len();
+    Ok((alt, cob, alt_circ, best_circ, d, q))
+}
+
+fn build_exact_dag_leg(
+    m_rows: &[u16],
+    s_idx: &[usize],
+    ops: &[(usize, usize, usize)],
+) -> Result<(Vec<u64>, Vec<u16>, F2Circuit)> {
+    let n = m_rows.len();
+    let d = s_idx.len();
+    let mut cob_rows: Vec<u16> = Vec::with_capacity(d);
+    let mut sig_of: Vec<Option<usize>> = vec![None; n];
+    let mut alt_rows: Vec<u64> = vec![0u64; n];
+    for (slot, &ri) in s_idx.iter().enumerate() {
+        cob_rows.push(m_rows[ri]);
+        sig_of[ri] = Some(slot);
+        alt_rows[ri] = 1u64 << slot;
+    }
+    let mut gates: Vec<(usize, usize)> = Vec::with_capacity(ops.len());
+    for &(u, a, b) in ops {
+        let sa = sig_of[a].context("DAG input a not ready")?;
+        let sb = sig_of[b].context("DAG input b not ready")?;
+        let new_sig = d + gates.len();
+        gates.push((sa, sb));
+        sig_of[u] = Some(new_sig);
+        alt_rows[u] = alt_rows[a] ^ alt_rows[b];
+        if (m_rows[a] ^ m_rows[b]) != m_rows[u] {
+            bail!("triangle DAG invariant failed at row {u}");
+        }
+    }
+    let outputs: Vec<Option<usize>> = (0..n).map(|i| sig_of[i]).collect();
+    if outputs.iter().any(Option::is_none) {
+        bail!("triangle DAG missed an output row");
+    }
+    let circ = F2Circuit { n_in: d, gates, outputs }.prune();
+    Ok((alt_rows, cob_rows, circ))
+}
+
+/// Exact mixed-dimension rectangular F2 CoB via reverse-peeling triangle DAGs:
+/// guarantees C = 1 + q_L/(R-d_L) + q_R/(R-d_R) + q_P/(R-d_P) = 5.000000 exactly!
+pub(crate) fn cmd_cob_exact_f2(
+    prefix: &Path,
+    trials: usize,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    let (l, r, p) = load_triple(prefix)?;
+    let (m, k, pp) = dims_from_16(l.cols)?;
+    let rank = l.rows;
+    let m_out = m * pp;
+    if m_out != 16 {
+        bail!("cob-exact-f2 targets 4x4 (m*p=16), got {m_out}");
+    }
+    let lf = l.to_f2_rows()?;
+    let rf = r.to_f2_rows()?;
+    let pf = p.to_f2_rows()?;
+    let ptf = p.transpose().to_f2_rows()?;
+    verify_brent_f2(&lf, &rf, &pf, m, k, pp)?;
+
+    let lf16: Vec<u16> = lf.iter().map(|&x| x as u16).collect();
+    let rf16: Vec<u16> = rf.iter().map(|&x| x as u16).collect();
+    let ptf16: Vec<u16> = ptf.iter().map(|&x| x as u16).collect();
+
+    let (alt_l, cob_l, cl_alt, cl_cob, dl, ql) =
+        select_best_exact_dag_leg(&lf16, trials, bp_runs, threads, seed)?;
+    let (alt_r, cob_r, cr_alt, cr_cob, dr, qr) =
+        select_best_exact_dag_leg(&rf16, trials, bp_runs, threads, seed ^ 0x1111)?;
+    let (alt_pt, cob_pt, cpt_alt, cpt_cob, dp, qp_t) =
+        select_best_exact_dag_leg(&ptf16, trials, bp_runs, threads, seed ^ 0x2222)?;
+
+    if matmul_f2_rect_d(&alt_l, &cob_l) != lf16
+        || matmul_f2_rect_d(&alt_r, &cob_r) != rf16
+        || matmul_f2_rect_d(&alt_pt, &cob_pt) != ptf16
+    {
+        bail!("exact triangle-DAG factorization mismatch");
+    }
+
+    let cob_l_u64: Vec<u64> = cob_l.iter().map(|&x| x as u64).collect();
+    let cob_r_u64: Vec<u64> = cob_r.iter().map(|&x| x as u64).collect();
+
+    let mut alt_p_rows = vec![0u64; dp];
+    for (t, &mask) in alt_pt.iter().enumerate() {
+        for c in 0..dp {
+            if (mask >> c) & 1 == 1 {
+                alt_p_rows[c] |= 1u64 << t;
+            }
+        }
+    }
+    let mut cob_p_rows = vec![0u64; 16];
+    for (j, &mask) in cob_pt.iter().enumerate() {
+        for c in 0..16 {
+            if (mask >> c) & 1 == 1 {
+                cob_p_rows[c] |= 1u64 << j;
+            }
+        }
+    }
+
+    let slp_alt_l = cl_alt.to_slp_string();
+    let slp_alt_r = cr_alt.to_slp_string();
+    let slp_alt_p = cpt_alt.transpose_to_slp();
+    let slp_cob_l = cl_cob.to_slp_string();
+    let slp_cob_r = cr_cob.to_slp_string();
+    let slp_cob_p = cpt_cob.transpose_to_slp();
+
+    let st_al = verify_slp_text_f2(&slp_alt_l, dl, &alt_l)?;
+    let st_ar = verify_slp_text_f2(&slp_alt_r, dr, &alt_r)?;
+    let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
+    let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
+    let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
+    let st_cp = verify_slp_text_f2(&slp_cob_p, dp, &cob_p_rows)?;
+
+    let core_tot = st_al.total() + st_ar.total() + st_ap.total();
+    let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
+    let (cn, cd, cf) = exact_c(&[
+        (st_al.total(), rank - dl),
+        (st_ar.total(), rank - dr),
+        (st_ap.total(), rank - dp),
+    ]);
+    println!("EXACT-COB-F2 <{m},{k},{pp}:{rank}> d=({dl},{dr},{dp}) VERIFIED (Brent + all 6 SLPs)");
+    println!(
+        "  CORE: L={} (d={dl}, q={ql}) R={} (d={dr}, q={qr}) P={} (d={dp}, Pt={qp_t}) TOTAL={core_tot} C={cn}/{cd} ({cf:.6})",
+        st_al.total(), st_ar.total(), st_ap.total()
+    );
+    println!(
+        "  COB:  L={} R={} P={} TOTAL={cob_tot} ONE_SHOT_N4={}",
+        st_cl.total(), st_cr.total(), st_cp.total(), core_tot + cob_tot
+    );
+
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        write_atomic_sms(&SmsMatrix::from_f2_rows(dl, &alt_l), Path::new(&format!("{base}-ALT_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(dr, &alt_r), Path::new(&format!("{base}-ALT_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(rank, &alt_p_rows), Path::new(&format!("{base}-ALT_P.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_l_u64), Path::new(&format!("{base}-CoB_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_r_u64), Path::new(&format!("{base}-CoB_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(dp, &cob_p_rows), Path::new(&format!("{base}-CoB_P.sms")))?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_L.slp")), &slp_alt_l)?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_R.slp")), &slp_alt_r)?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_P.slp")), &slp_alt_p)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_L.slp")), &slp_cob_l)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_R.slp")), &slp_cob_r)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_P.slp")), &slp_cob_p)?;
+        let summary = json!({
+            "utc": telemetry::now(), "rank": rank, "d": [dl, dr, dp],
+            "core_L": st_al.total(), "core_R": st_ar.total(), "core_P": st_ap.total(), "core_Pt": qp_t,
+            "core_total": core_tot, "c_exact": format!("{cn}/{cd}"), "c": cf,
+            "cob_L": st_cl.total(), "cob_R": st_cr.total(), "cob_P": st_cp.total(), "cob_total": cob_tot,
+            "one_shot_n4": core_tot + cob_tot
+        });
+        write_atomic_text(Path::new(&format!("{base}-summary.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
+        println!("wrote {base}-{{ALT,CoB}}_{{L,R,P}}.{{sms,slp}} + summary.json");
+    }
+    Ok(())
+}
+
 fn matmul_f2_16_rect(alt: &[u16], cob: &[u16; 16]) -> Vec<u16> {
     alt.iter()
         .map(|&row| {

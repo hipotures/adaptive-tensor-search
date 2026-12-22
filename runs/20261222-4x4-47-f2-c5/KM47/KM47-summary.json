@@ -1,0 +1,21 @@
+{
+  "c": 5.0,
+  "c_exact": "5/1",
+  "cob_L": 29,
+  "cob_P": 73,
+  "cob_R": 31,
+  "cob_total": 133,
+  "core_L": 23,
+  "core_P": 10,
+  "core_Pt": 5,
+  "core_R": 22,
+  "core_total": 55,
+  "d": [
+    24,
+    25,
+    42
+  ],
+  "one_shot_n4": 188,
+  "rank": 47,
+  "utc": "2026-12-22T11:09:08.816Z"
+}
