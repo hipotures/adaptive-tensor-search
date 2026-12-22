@@ -380,6 +380,21 @@ enum Cmd{
         #[arg(long)]
         out:Option<PathBuf>,
     },
+    /// Sweep GL_4(F_2)^3 isotropies on an exact C=5/1 4x4:47 factorization to minimize CoB/ONE_SHOT_N4
+    CobIsoF2{
+        #[arg(long)]
+        prefix:PathBuf,
+        #[arg(long,default_value_t=1800)]
+        time_budget_s:u64,
+        #[arg(long,default_value_t=16)]
+        threads:usize,
+        #[arg(long,default_value_t=128)]
+        bp_runs:usize,
+        #[arg(long,default_value_t=1)]
+        seed:u64,
+        #[arg(long)]
+        out_prefix:Option<PathBuf>,
+    },
     CobExactF2{
         #[arg(long)]prefix:PathBuf,
         #[arg(long,default_value_t=4000)]trials:usize,
@@ -487,6 +502,7 @@ fn main()->Result<()>{
         Cmd::SlpBpF2{prefix,out_prefix,runs,slack,prob,seed,threads}=>slp::cmd_slp_bp_f2(&prefix,out_prefix.as_deref(),runs,slack,prob,seed,threads),
         Cmd::CobF2{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp::cmd_cob_f2(slp::CobF2Config{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}),
         Cmd::SlpOptQ{matrix,transpose,trials,threads,seed,allow_row_sign,out}=>slp_q::cmd_slp_opt_q(&matrix,transpose,trials,threads,seed,allow_row_sign,out.as_deref()),
+        Cmd::CobIsoF2{prefix,time_budget_s,threads,bp_runs,seed,out_prefix}=>slp::cmd_cob_iso_f2(&prefix,time_budget_s,threads,bp_runs,seed,out_prefix.as_deref()),
         Cmd::CobExactF2{prefix,trials,bp_runs,threads,seed,out_prefix}=>slp::cmd_cob_exact_f2(&prefix,trials,bp_runs,threads,seed,out_prefix.as_deref()),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}

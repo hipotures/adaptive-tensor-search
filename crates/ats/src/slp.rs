@@ -2872,6 +2872,373 @@ fn matmul_f2_rect_d(alt: &[u64], cob: &[u16]) -> Vec<u16> {
         .collect()
 }
 
+fn inv_gl4_f2(m: [u8; 4]) -> Option<[u8; 4]> {
+    let mut a = m;
+    let mut inv = [1u8, 2, 4, 8];
+    for col in 0..4 {
+        let mut piv = None;
+        for r in col..4 {
+            if ((a[r] >> col) & 1) == 1 {
+                piv = Some(r);
+                break;
+            }
+        }
+        let p = piv?;
+        a.swap(col, p);
+        inv.swap(col, p);
+        for r in 0..4 {
+            if r != col && ((a[r] >> col) & 1) == 1 {
+                a[r] ^= a[col];
+                inv[r] ^= inv[col];
+            }
+        }
+    }
+    Some(inv)
+}
+
+fn rand_gl4_f2(rng: &mut StdRng) -> ([u8; 4], [u8; 4]) {
+    loop {
+        let m = [
+            rng.gen::<u8>() & 0xf,
+            rng.gen::<u8>() & 0xf,
+            rng.gen::<u8>() & 0xf,
+            rng.gen::<u8>() & 0xf,
+        ];
+        if let Some(inv) = inv_gl4_f2(m) {
+            return (m, inv);
+        }
+    }
+}
+
+fn transp_gl4_f2(m: [u8; 4]) -> [u8; 4] {
+    let mut t = [0u8; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            if ((m[r] >> c) & 1) == 1 {
+                t[c] |= 1u8 << r;
+            }
+        }
+    }
+    t
+}
+
+/// Build the 16x16 F2 matrix M = A kron B (rows are 16-bit masks) such that
+/// for a row vector v representing a 4x4 matrix V (RowMajor), v * M represents A^T V B.
+/// Specifically, index (i*4+j, i'*4+j') = A[i,i'] & B[j,j'].
+fn kron_4x4_f2(a: [u8; 4], b: [u8; 4]) -> [u16; 16] {
+    let mut out = [0u16; 16];
+    for i in 0..4 {
+        for j in 0..4 {
+            let mut row = 0u16;
+            for ip in 0..4 {
+                if ((a[i] >> ip) & 1) == 1 {
+                    row |= (b[j] as u16) << (ip * 4);
+                }
+            }
+            out[i * 4 + j] = row;
+        }
+    }
+    out
+}
+
+#[inline]
+fn vec_mul_16_f2(v: u16, m: &[u16; 16]) -> u16 {
+    let mut out = 0u16;
+    let mut x = v;
+    while x != 0 {
+        let bit = x.trailing_zeros() as usize;
+        out ^= m[bit];
+        x &= x - 1;
+    }
+    out
+}
+
+/// Sweep GL_4(F_2)^3 isotropies on top of an exact C = 5/1 triangle-DAG factorization
+/// to minimize CoB XOR count (and ONE_SHOT_N4) while keeping exact C = 5/1 invariant!
+pub(crate) fn cmd_cob_iso_f2(
+    prefix: &Path,
+    time_budget_s: u64,
+    threads: usize,
+    bp_runs: usize,
+    seed: u64,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    let (l, r, p) = load_triple(prefix)?;
+    let (m, k, pp) = dims_from_16(l.cols)?;
+    let rank = l.rows;
+    if m * pp != 16 || k != 4 {
+        bail!("cob-iso-f2 targets 4x4 matrix multiplication");
+    }
+    let lf: Vec<u16> = l.to_f2_rows()?.into_iter().map(|x| x as u16).collect();
+    let rf: Vec<u16> = r.to_f2_rows()?.into_iter().map(|x| x as u16).collect();
+    let pf = p.to_f2_rows()?;
+    let ptf: Vec<u16> = p.transpose().to_f2_rows()?.into_iter().map(|x| x as u16).collect();
+    verify_brent_f2(&lf.iter().map(|&x| x as u64).collect::<Vec<_>>(), &rf.iter().map(|&x| x as u64).collect::<Vec<_>>(), &pf, 4, 4, 4)?;
+
+    let (alt_l, cob_l, cl_alt, cl_cob0, dl, ql) =
+        select_best_exact_dag_leg(&lf, 10_000, bp_runs.max(128), threads, seed)?;
+    let (alt_r, cob_r, cr_alt, cr_cob0, dr, qr) =
+        select_best_exact_dag_leg(&rf, 10_000, bp_runs.max(128), threads, seed ^ 0x1111)?;
+    let (alt_pt, cob_pt, cpt_alt, cpt_cob0, dp, qp_t) =
+        select_best_exact_dag_leg(&ptf, 10_000, bp_runs.max(128), threads, seed ^ 0x2222)?;
+
+    let p_tell = dp.saturating_sub(16);
+    let core_tot = cl_alt.gate_count() + cr_alt.gate_count() + cpt_alt.gate_count() + (rank - dp);
+    let init_cob = cl_cob0.gate_count() + cr_cob0.gate_count() + cpt_cob0.gate_count() + p_tell;
+    let init_nnz: usize = cob_l.iter().chain(cob_r.iter()).chain(cob_pt.iter()).map(|x| x.count_ones() as usize).sum();
+    let (cn, cd, cf) = exact_c(&[(ql, rank - dl), (qr, rank - dr), (qp_t + (rank - dp), rank - dp)]);
+    println!(
+        "COB-ISO-F2 init <4,4,4:{rank}> d=({dl},{dr},{dp}) CORE={core_tot} C={cn}/{cd} ({cf:.6}) COB={init_cob} ONE_SHOT={} nnz={init_nnz}",
+        core_tot + init_cob
+    );
+
+    let slp_alt_l = cl_alt.to_slp_string();
+    let slp_alt_r = cr_alt.to_slp_string();
+    let slp_alt_p = cpt_alt.transpose_to_slp();
+
+    let best_cob = AtomicUsize::new(init_cob);
+    let best_nnz = AtomicUsize::new(init_nnz);
+    let total_eval = AtomicUsize::new(0);
+    let stop_flag = std::sync::atomic::AtomicBool::new(false);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(time_budget_s.max(1));
+    let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|d| d.parent()).map(|s| s.join(".a2/stop"));
+
+    let save_winner = |ml: &[u16; 16], mr: &[u16; 16], mp: &[u16; 16], eval_n: usize, cl_c: &F2Circuit, cr_c: &F2Circuit, cp_c: &F2Circuit| -> Result<()> {
+        let lp: Vec<u16> = lf.iter().map(|&x| vec_mul_16_f2(x, ml)).collect();
+        let rp: Vec<u16> = rf.iter().map(|&x| vec_mul_16_f2(x, mr)).collect();
+        let ptp: Vec<u16> = ptf.iter().map(|&x| vec_mul_16_f2(x, mp)).collect();
+        let mut pp_rows = vec![0u64; 16];
+        for (t, &mask) in ptp.iter().enumerate() {
+            for c in 0..16 {
+                if (mask >> c) & 1 == 1 {
+                    pp_rows[c] |= 1u64 << t;
+                }
+            }
+        }
+        verify_brent_f2(
+            &lp.iter().map(|&x| x as u64).collect::<Vec<_>>(),
+            &rp.iter().map(|&x| x as u64).collect::<Vec<_>>(),
+            &pp_rows,
+            4, 4, 4,
+        )?;
+        let cob_lp: Vec<u64> = cob_l.iter().map(|&x| vec_mul_16_f2(x, ml) as u64).collect();
+        let cob_rp: Vec<u64> = cob_r.iter().map(|&x| vec_mul_16_f2(x, mr) as u64).collect();
+        let cob_ptp: Vec<u16> = cob_pt.iter().map(|&x| vec_mul_16_f2(x, mp)).collect();
+        let mut cob_p_rows = vec![0u64; 16];
+        for (j, &mask) in cob_ptp.iter().enumerate() {
+            for c in 0..16 {
+                if (mask >> c) & 1 == 1 {
+                    cob_p_rows[c] |= 1u64 << j;
+                }
+            }
+        }
+        let mut alt_p_rows = vec![0u64; dp];
+        for (t, &mask) in alt_pt.iter().enumerate() {
+            for c in 0..dp {
+                if (mask >> c) & 1 == 1 {
+                    alt_p_rows[c] |= 1u64 << t;
+                }
+            }
+        }
+        let s_cl = cl_c.to_slp_string();
+        let s_cr = cr_c.to_slp_string();
+        let s_cp = cp_c.transpose_to_slp();
+        let st_cl = verify_slp_text_f2(&s_cl, 16, &cob_lp)?;
+        let st_cr = verify_slp_text_f2(&s_cr, 16, &cob_rp)?;
+        let st_cp = verify_slp_text_f2(&s_cp, dp, &cob_p_rows)?;
+        let ct = st_cl.total() + st_cr.total() + st_cp.total();
+        let t_el = start.elapsed().as_secs_f64();
+        println!(
+            "[{}] t={t_el:.1}s iso={eval_n} d=({dl},{dr},{dp}) CORE={core_tot} C={cn}/{cd} COB={ct} (L={} R={} P={}) ONE_SHOT_N4={}",
+            telemetry::now(), st_cl.total(), st_cr.total(), st_cp.total(), core_tot + ct
+        );
+        if let Some(op) = out_prefix {
+            let base = op.to_string_lossy();
+            write_atomic_sms(&SmsMatrix::from_f2_rows(dl, &alt_l), Path::new(&format!("{base}-ALT_L.sms")))?;
+            write_atomic_sms(&SmsMatrix::from_f2_rows(dr, &alt_r), Path::new(&format!("{base}-ALT_R.sms")))?;
+            write_atomic_sms(&SmsMatrix::from_f2_rows(rank, &alt_p_rows), Path::new(&format!("{base}-ALT_P.sms")))?;
+            write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_lp), Path::new(&format!("{base}-CoB_L.sms")))?;
+            write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_rp), Path::new(&format!("{base}-CoB_R.sms")))?;
+            write_atomic_sms(&SmsMatrix::from_f2_rows(dp, &cob_p_rows), Path::new(&format!("{base}-CoB_P.sms")))?;
+            write_atomic_text(Path::new(&format!("{base}-ALT_L.slp")), &slp_alt_l)?;
+            write_atomic_text(Path::new(&format!("{base}-ALT_R.slp")), &slp_alt_r)?;
+            write_atomic_text(Path::new(&format!("{base}-ALT_P.slp")), &slp_alt_p)?;
+            write_atomic_text(Path::new(&format!("{base}-CoB_L.slp")), &s_cl)?;
+            write_atomic_text(Path::new(&format!("{base}-CoB_R.slp")), &s_cr)?;
+            write_atomic_text(Path::new(&format!("{base}-CoB_P.slp")), &s_cp)?;
+            let summary = json!({
+                "utc": telemetry::now(), "rank": rank, "d": [dl, dr, dp],
+                "core_L": ql, "core_R": qr, "core_P": qp_t + (rank - dp), "core_Pt": qp_t,
+                "core_total": core_tot, "c_exact": format!("{cn}/{cd}"), "c": cf,
+                "cob_L": st_cl.total(), "cob_R": st_cr.total(), "cob_P": st_cp.total(), "cob_total": ct,
+                "one_shot_n4": core_tot + ct, "isotropies_evaluated": eval_n, "elapsed_s": t_el
+            });
+            write_atomic_text(Path::new(&format!("{base}-best.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
+        }
+        Ok(())
+    };
+
+    let nt = threads.max(1);
+    let save_lock = std::sync::Mutex::new(());
+    let mut stopped_by_a2 = false;
+    thread::scope(|s| {
+        let mut handles = Vec::new();
+        for tid in 0..nt {
+            let cob_l_ref = &cob_l;
+            let cob_r_ref = &cob_r;
+            let cob_pt_ref = &cob_pt;
+            let best_cob_ref = &best_cob;
+            let best_nnz_ref = &best_nnz;
+            let total_eval_ref = &total_eval;
+            let stop_ref = &stop_flag;
+            let save_lock_ref = &save_lock;
+            let stop_path_ref = &stop_path;
+            handles.push(s.spawn(move || {
+                let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((tid as u64) + 1));
+                let mut local_eval = 0usize;
+                let mut bp_buf_l = vec![0u64; dl];
+                let mut bp_buf_r = vec![0u64; dr];
+                let mut bp_buf_p = vec![0u64; dp];
+                let mut cur_x = [1u8, 2, 4, 8];
+                let mut cur_y = [1u8, 2, 4, 8];
+                let mut cur_z = [1u8, 2, 4, 8];
+                let mut local_best_nnz = init_nnz;
+                while !stop_ref.load(Ordering::Relaxed) {
+                    if (local_eval & 0x3ff) == 0 {
+                        if Instant::now() >= deadline {
+                            stop_ref.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if tid == 0 {
+                            if let Some(sp) = stop_path_ref.as_deref() {
+                                if sp.exists() {
+                                    stop_ref.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Mix full random GL4^3 jumps with local elementary moves around low-nnz points.
+                    let ((x, xi), (y, yi), (z, zi)) = if (local_eval & 3) == 0 {
+                        (rand_gl4_f2(&mut rng), rand_gl4_f2(&mut rng), rand_gl4_f2(&mut rng))
+                    } else {
+                        let step = |m: [u8; 4], rng: &mut StdRng| -> ([u8; 4], [u8; 4]) {
+                            let mut nm = m;
+                            let r1 = rng.gen_range(0..4);
+                            let mut r2 = rng.gen_range(0..4);
+                            if r1 == r2 { r2 = (r2 + 1) & 3; }
+                            nm[r1] ^= nm[r2];
+                            let inv = inv_gl4_f2(nm).unwrap();
+                            (nm, inv)
+                        };
+                        match rng.gen_range(0..3) {
+                            0 => {
+                                let (nx, nxi) = step(cur_x, &mut rng);
+                                ((nx, nxi), (cur_y, inv_gl4_f2(cur_y).unwrap()), (cur_z, inv_gl4_f2(cur_z).unwrap()))
+                            }
+                            1 => {
+                                let (ny, nyi) = step(cur_y, &mut rng);
+                                ((cur_x, inv_gl4_f2(cur_x).unwrap()), (ny, nyi), (cur_z, inv_gl4_f2(cur_z).unwrap()))
+                            }
+                            _ => {
+                                let (nz, nzi) = step(cur_z, &mut rng);
+                                ((cur_x, inv_gl4_f2(cur_x).unwrap()), (cur_y, inv_gl4_f2(cur_y).unwrap()), (nz, nzi))
+                            }
+                        }
+                    };
+                    // Exact Brent invariance:
+                    //   M_L = X kron Y,  M_R = Y^{-T} kron Z,  M_P = X^{-T} kron Z^{-T}.
+                    let ml = kron_4x4_f2(x, y);
+                    let mr = kron_4x4_f2(transp_gl4_f2(yi), z);
+                    let mp = kron_4x4_f2(transp_gl4_f2(xi), transp_gl4_f2(zi));
+
+                    let mut nnz = 0usize;
+                    for (i, &row) in cob_l_ref.iter().enumerate() {
+                        let v = vec_mul_16_f2(row, &ml);
+                        bp_buf_l[i] = v as u64;
+                        nnz += v.count_ones() as usize;
+                    }
+                    for (i, &row) in cob_r_ref.iter().enumerate() {
+                        let v = vec_mul_16_f2(row, &mr);
+                        bp_buf_r[i] = v as u64;
+                        nnz += v.count_ones() as usize;
+                    }
+                    for (i, &row) in cob_pt_ref.iter().enumerate() {
+                        let v = vec_mul_16_f2(row, &mp);
+                        bp_buf_p[i] = v as u64;
+                        nnz += v.count_ones() as usize;
+                    }
+                    local_eval += 1;
+
+                    let cur_min_nnz = best_nnz_ref.load(Ordering::Relaxed);
+                    // Always start from cur when nnz is tight; also escape occasionally.
+                    if (nnz <= local_best_nnz + 8) || (local_eval & 0x7f) == 0 {
+                        cur_x = x; cur_y = y; cur_z = z;
+                        if nnz < local_best_nnz {
+                            local_best_nnz = nnz;
+                        }
+                    }
+                    // Screen BP on any low-nnz candidate (and periodically at moderate nnz so shared subexpressions aren't missed).
+                    if nnz <= cur_min_nnz + 40 || ((local_eval & 0x3f) == 0 && nnz <= cur_min_nnz + 90) {
+                        if nnz < cur_min_nnz {
+                            best_nnz_ref.fetch_min(nnz, Ordering::Relaxed);
+                        }
+                        let screen_cfg = BpConfig { runs: 16, slack: 1, prob: 0.4, seed: rng.gen(), threads: 1 };
+                        let cl_s = bp_optimize_f2(16, &bp_buf_l, &screen_cfg);
+                        let cr_s = bp_optimize_f2(16, &bp_buf_r, &screen_cfg);
+                        let cp_s = bp_optimize_f2(16, &bp_buf_p, &screen_cfg);
+                        let tot = cl_s.gate_count() + cr_s.gate_count() + cp_s.gate_count() + p_tell;
+                        if tot <= best_cob_ref.load(Ordering::Relaxed) + 2 {
+                            let pol_cfg = BpConfig { runs: bp_runs.max(128), slack: 1, prob: 0.4, seed: rng.gen(), threads: 1 };
+                            let cl_p = bp_optimize_f2(16, &bp_buf_l, &pol_cfg);
+                            let cr_p = bp_optimize_f2(16, &bp_buf_r, &pol_cfg);
+                            let cp_p = bp_optimize_f2(16, &bp_buf_p, &pol_cfg);
+                            let ptot = cl_p.gate_count() + cr_p.gate_count() + cp_p.gate_count() + p_tell;
+                            let prev = best_cob_ref.load(Ordering::Relaxed);
+                            if ptot < prev {
+                                let _g = save_lock_ref.lock().unwrap();
+                                if ptot < best_cob_ref.load(Ordering::Relaxed) {
+                                    best_cob_ref.store(ptot, Ordering::Relaxed);
+                                    let n_now = total_eval_ref.load(Ordering::Relaxed) + local_eval;
+                                    if let Err(e) = save_winner(&ml, &mr, &mp, n_now, &cl_p, &cr_p, &cp_p) {
+                                        eprintln!("save_winner error: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (local_eval & 0x3fff) == 0 {
+                        total_eval_ref.fetch_add(0x4000, Ordering::Relaxed);
+                    }
+                }
+                total_eval_ref.fetch_add(local_eval & 0x3fff, Ordering::Relaxed);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
+    if let Some(sp) = stop_path.as_deref() {
+        if sp.exists() {
+            stopped_by_a2 = true;
+        }
+    }
+    let eval_tot = total_eval.load(Ordering::Relaxed);
+    let el = start.elapsed().as_secs_f64();
+    println!(
+        "COB-ISO-F2 done: t={el:.1}s iso={eval_tot} ({:.0}/s) best_COB={} best_ONE_SHOT_N4={} best_nnz={}",
+        eval_tot as f64 / el.max(1e-6),
+        best_cob.load(Ordering::Relaxed),
+        core_tot + best_cob.load(Ordering::Relaxed),
+        best_nnz.load(Ordering::Relaxed)
+    );
+    if stopped_by_a2 {
+        std::process::exit(75);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
