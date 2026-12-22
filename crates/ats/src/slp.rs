@@ -1589,7 +1589,7 @@ fn eval_rect_basis(
         } else {
             let mut rem = target;
             let mut emask = 0u64;
-            // Two-pass greedy reduction: first 1-vector flips, then 2-vector flips if stuck above weight 2.
+            // Two-pass reduction: 1-vector flips, then 2-vector flips if stuck above weight 2.
             loop {
                 let cur = rem.count_ones() as usize + emask.count_ones() as usize;
                 if cur <= 2 {
@@ -1609,6 +1609,26 @@ fn eval_rect_basis(
                 if let Some(j) = best_j {
                     rem ^= extra_vecs[j];
                     emask ^= 1u64 << j;
+                    continue;
+                }
+                // Try 2-vector flips when no single flip improves.
+                let mut best_pair = None;
+                for j1 in 0..extra_k {
+                    let r1 = rem ^ extra_vecs[j1];
+                    let e1 = emask ^ (1u64 << j1);
+                    for j2 in (j1 + 1)..extra_k {
+                        let nrem = r1 ^ extra_vecs[j2];
+                        let nemask = e1 ^ (1u64 << j2);
+                        let nw = nrem.count_ones() as usize + nemask.count_ones() as usize;
+                        if nw < best_nw {
+                            best_nw = nw;
+                            best_pair = Some((j1, j2));
+                        }
+                    }
+                }
+                if let Some((j1, j2)) = best_pair {
+                    rem ^= extra_vecs[j1] ^ extra_vecs[j2];
+                    emask ^= (1u64 << j1) | (1u64 << j2);
                 } else {
                     break;
                 }
@@ -2245,6 +2265,7 @@ pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
     let mut chunk_idx = 0u64;
     let mut stopped = false;
 
+    let floor_leg = rank - 16;
     if d == 16 {
         let mut best_l: Option<SqLegBest> = None;
         let mut best_r: Option<SqLegBest> = None;
@@ -2253,9 +2274,24 @@ pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
 
         loop {
             let chunk_seed = cfg.seed.wrapping_add(chunk_idx.wrapping_mul(0x517C_C1B7_2722_0A95));
-            let (cand_l, ev_l) = search_sq_chunk(&lf16, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates));
-            let (cand_r, ev_r) = search_sq_chunk(&rf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates));
-            let (cand_p, ev_p) = search_sq_chunk(&ptf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates));
+            let l_done = best_l.as_ref().is_some_and(|b| b.gates == floor_leg);
+            let r_done = best_r.as_ref().is_some_and(|b| b.gates == floor_leg);
+            let p_done = best_p.as_ref().is_some_and(|b| b.gates == floor_leg);
+            let (cand_l, ev_l) = if l_done {
+                (None, 0)
+            } else {
+                search_sq_chunk(&lf16, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates))
+            };
+            let (cand_r, ev_r) = if r_done {
+                (None, 0)
+            } else {
+                search_sq_chunk(&rf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates))
+            };
+            let (cand_p, ev_p) = if p_done {
+                (None, 0)
+            } else {
+                search_sq_chunk(&ptf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates))
+            };
             bases_evaluated += ev_l + ev_r + ev_p;
 
             let mut improved = false;
@@ -2338,6 +2374,7 @@ pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
     }
 
     // Rectangular d = 17..=32
+    let floor_leg = rank - d;
     let mut best_l: Option<RectLegBest> = None;
     let mut best_r: Option<RectLegBest> = None;
     let mut best_p: Option<RectLegBest> = None;
@@ -2345,9 +2382,24 @@ pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
 
     loop {
         let chunk_seed = cfg.seed.wrapping_add(chunk_idx.wrapping_mul(0x517C_C1B7_2722_0A95));
-        let (cand_l, ev_l) = search_rect_chunk(&lf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates));
-        let (cand_r, ev_r) = search_rect_chunk(&rf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates));
-        let (cand_p, ev_p) = search_rect_chunk(&ptf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates));
+        let l_done = best_l.as_ref().is_some_and(|b| b.gates == floor_leg);
+        let r_done = best_r.as_ref().is_some_and(|b| b.gates == floor_leg);
+        let p_done = best_p.as_ref().is_some_and(|b| b.gates == floor_leg);
+        let (cand_l, ev_l) = if l_done {
+            (None, 0)
+        } else {
+            search_rect_chunk(&lf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates))
+        };
+        let (cand_r, ev_r) = if r_done {
+            (None, 0)
+        } else {
+            search_rect_chunk(&rf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates))
+        };
+        let (cand_p, ev_p) = if p_done {
+            (None, 0)
+        } else {
+            search_rect_chunk(&ptf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates))
+        };
         bases_evaluated += ev_l + ev_r + ev_p;
 
         let mut improved = false;
