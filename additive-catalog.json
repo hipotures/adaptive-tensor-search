@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-22T17:59:00Z",
+  "updated_utc": "2026-12-22T21:05:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
   "entries": [
@@ -49,15 +49,15 @@
       "add_sub": 97,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 114,
-      "cob_split": [35, 35, 44],
-      "cob_uneg_note": "7+1+4 (absorbed/free over Z)",
-      "one_shot_n4": 211,
+      "cob_ops": 113,
+      "cob_split": [35, 34, 44],
+      "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs)",
+      "one_shot_n4": 210,
       "c_exact": "122/25",
       "c": 4.88,
       "floor_core": 129,
       "beats_ks2_from_n": 4096,
-      "verified": "ats cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+      "verified": "independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, 0 uneg)"
     },
     {
       "id": "ats-48-z12-d16-l44-pt53",
@@ -79,13 +79,16 @@
       "add_sub": 173,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 134,
-      "cob_split": [49, 44, 41],
+      "cob_ops": 101,
+      "cob_split": [32, 34, 35],
+      "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 4 exact /2 shifts in CoB_L/CoB_R)",
+      "one_shot_n4": 274,
       "c_exact": "205/32",
       "c": 6.40625,
       "floor_core": 128,
-      "note": "All 3 legs (L, R, P^T) directly verified over exact Q with 0 residual shifts and 0 unary negations; CoB not jointly optimized (134 strict vs 109 in arXiv:2609.12027)",
-      "verified": "ats cob-q + independent Python exact-Q (ALT*CoB==M, SLP==ALT up to absorbed row signs)"
+      "beats_arxiv_2609_12027_from_n": 4,
+      "note": "All 3 legs (L, R, P^T) verified over exact Q with 0 residual ALT shifts and 0 unary negations across all 6 SLPs; pure-Rust cob-ambient-q CoB=101 (vs 119 native PLinOpt optimizer and 109 in arXiv:2609.12027), ONE_SHOT_N4=274 vs 282 (-8*k*16^(k-1) for all n=4^k>=4)",
+      "verified": "independent Python exact-Q (4096/4096 Brent bad=0 + all 6 SLPs AST-verified, 0 uneg, 0 ALT shifts)"
     },
     {
       "id": "ats-49-zt-dup1-566-c4",
@@ -158,15 +161,15 @@
       "add_sub": 119,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 82,
-      "cob_split": [25, 27, 30],
-      "cob_uneg_note": "0+0+2 (strictly beats KS^2 for all n=4^k>=4 even at 84 strict)",
-      "one_shot_n4": 201,
+      "cob_ops": 77,
+      "cob_split": [24, 26, 27],
+      "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs)",
+      "one_shot_n4": 196,
       "c_exact": "149/30",
       "c": 4.966667,
       "floor_core": 131,
       "beats_ks2_from_n": 4,
-      "verified": "ats cob-exact-zt + independent Python exact-Z (Brent 4096 + all 6 SLPs)"
+      "verified": "independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, 0 uneg)"
     },
     {
       "id": "ats-49-zt-dup2-586-d21-25-20",

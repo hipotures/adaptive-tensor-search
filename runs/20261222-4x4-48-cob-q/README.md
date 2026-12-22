@@ -32,8 +32,12 @@ After adding `solve_once_signed_bp` (`--bp-mode`) and Visualis 30s telemetry (`9
 | **`d16-tensor-r/`** | `2c0083c6` | `tensor` / `16T` | `48_201.R` | **`44`** (`44 + 0`) | `0` | `14` | `44/32` (`1.375000`) | `507,449,645` (`563.8k/s`, hit at `1.1s`) | `pending=0 rejected=0 stale=0` |
 | **`d16-tensor-pt/`** | `8370858d` | `tensor` / `16T` | `48_201.P^T` | **`53`** (`53 + 0`, `q_P=85`) | `0` | `15` | `53/32` (`1.656250`) | `1,466,928,651` (`814.9k/s`, hit at `445.7s`) | `pending=0 rejected=0 stale=0` |
 
-All three legs of `48_201` at square `d = 16` (`44 + 44 + 85 = 173`, `C = 205/32 = 6.406250`) are now **directly and independently verified over exact `Q`** (`ALT * CoB == M` exact; `.slp` evaluates to `ALT` up to absorbed row signs, **`0` residual shifts, `0` unary negations**).
-- Unoptimized-for-CoB `CoB` SLP check (`slp-opt-q`, `4000` trials): `49 (L: 39+9+1) + 44 (R: 38+6+0) + 41 (P: 37+0+4) = 134` strict (vs. `109` in `arXiv:2609.12027`, which uses `171 + 2` residual shifts).
+All three legs of `48_201` at square `d = 16` (`44 + 44 + 85 = 173`, `C = 205/32 = 6.406250`) are now **directly and independently verified over exact `Q`** (`4,096/4,096` Brent `bad = 0`, **`0` residual shifts in `ALT`, `0` unary negations across all 6 `.slp` files**):
+- **Promoted `CoB` SLPs (`cob-ambient-q --fixed-cob` + zero-uneg WalkSAT sign propagation):** **`32 (28+4) + 34 (30+4) + 35 (35+0) = 101`** (**`-8` vs. `arXiv:2609.12027`'s `109`**, **`-18` vs. native PLinOpt `optimizer`'s `119`**, **`-33` vs. initial `slp-opt-q`'s `134`**!).
+  - `CoB_L`: `d16-gpum-l/48L-d16CoB.slp` (`30` adds + `2` exact `/2` shifts + `0` uneg = `32`).
+  - `CoB_R`: `d16-tensor-r/48R-d16CoB.slp` (`32` adds + `2` exact `/2` shifts + `0` uneg = `34`).
+  - `CoB_P`: `d16-tensor-pt/48P-d16CoB.slp` (`35` adds + `0` shifts + `0` uneg = `35`, Tellegen transpose of `48PT-d16CoB`).
+  - `ONE_SHOT_N4 = 274` linear ops vs. `282` in `arXiv:2609.12027` (**strictly dominates `arXiv:2609.12027` by `-8 * k * 16^(k-1)` linear ops for every `n = 4^k >= 4`**: `-8` at `n = 4`, `-256` at `n = 16`, `-6,144` at `n = 64`, `-131,072` at `n = 256`, `-2,621,440` at `n = 1,024`, `-50,331,648` at `n = 4,096`).
 
 ## Follow-Up `d = 24` Signed-BP Run (`9c98798f`) & Critical Seed-Mismatch Finding
 

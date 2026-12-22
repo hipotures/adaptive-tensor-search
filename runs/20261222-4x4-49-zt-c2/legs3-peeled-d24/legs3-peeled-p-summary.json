@@ -1,14 +1,14 @@
 {
   "c": 4.88,
   "c_exact": "122/25",
-  "cob_ops": 114,
+  "cob_ops": 113,
   "cob_p_direct": 44,
-  "cob_p_method": "direct",
+  "cob_p_method": "tellegen-transpose (cob-ambient-q)",
   "cob_p_tellegen": 44,
   "cob_p_transpose_ops": 36,
   "cob_split": [
     35,
-    35,
+    34,
     44
   ],
   "core_ops": 97,
@@ -22,7 +22,7 @@
     24,
     24
   ],
-  "one_shot_n4": 211,
+  "one_shot_n4": 210,
   "p_mode": 1,
   "peel_p": true,
   "rank": 49,
@@ -35,10 +35,11 @@
     24
   ],
   "unary_neg_alt": 0,
+  "unary_neg_cob": 0,
   "uniq": [
     48,
     48,
     48
   ],
-  "verified": "cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+  "verified": "independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, 0 uneg)"
 }
