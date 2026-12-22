@@ -1,0 +1,19 @@
+{
+  "bases_evaluated": 2102784,
+  "c": 6.032258064516129,
+  "c_exact": "187/31",
+  "cob_L": 17,
+  "cob_P": 18,
+  "cob_R": 17,
+  "cob_total": 52,
+  "core_L": 40,
+  "core_P": 76,
+  "core_Pt": 45,
+  "core_R": 40,
+  "core_total": 156,
+  "d": 16,
+  "elapsed_s": 306.057026968,
+  "one_shot_n4": 208,
+  "rank": 47,
+  "utc": "2026-12-22T12:58:40.202Z"
+}

@@ -70,3 +70,16 @@ Inputs are sourced from:
 - `https://github.com/jgdumas/plinopt` (`data/4x4x4_47_mod_2{,_166,_167}_{L,R,P}.sms`).
 
 Note that `C5` (`PL_C5`) reaches `ONE_SHOT_N4 = 171` (`CoB_P = 77` even after `4096` BP runs at `--trials 20000`), just `1` XOR above PLinOpt's standard-basis `170` while cutting asymptotic `C` from `201/31 (6.484)` to exact `5/1 (5.000)`.
+
+## `GL_4(F_2)^3` Isotropy Sweep (`C5-iso-170/`)
+
+Using `ats cob-iso-f2` (commit `f6b3410`), we kept `ALT_{L,R,P}`, `d = (23, 23, 44)`, `CORE = 54 (24+24+6)`, and exact `C = 5/1` invariant while sweeping `GL_4(F_2)^3` isotropies on `CoB_{L,R,P^T}`:
+
+| Run | Host / Seed | Elapsed / Isotropies | `COB (L+R+P)` | `ONE_SHOT_N4` | `best_nnz` |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| `c3cb540b` (stopped) | `gpum` 16T / `707` | `735.7s` / `539,728,559` (`733.7k/s`) | `116` (`20+20+76`) | **`170`** | `276` |
+| **`295ebed2`** (`C5-iso-170/`) | `gpum` 32T / `708` | `1800.1s` / `1,063,859,585` (`591.0k/s`) | **`116` (`20+20+76`)** | **`170`** | `276` |
+
+- Independently verified in Python (`FACTOR=OK`, `BRENT=OK` RowMajor, all 6 `.slp` match `.sms`, `CORE=54`, `COB=116`, `ONE_SHOT_N4=170`).
+- Matches PLinOpt's `arXiv:2609.12027` standard-basis `170` XORs already at `n = 4` while reducing asymptotic `C` from `201/31 (6.484)` to exact **`5/1 (5.000)`**.
+- Both seeds (`1.6B` total isotropies) hit `COB = 116` within `< 65s` and plateaued at `nnz = 276` under random/elementary-step filtering; breaking into `<= 111` (`ONE_SHOT_N4 <= 165`) motivates a systematic coordinate descent `(X, Z) -> Y` targeting `CoB_P` (`76/116` XORs) directly.

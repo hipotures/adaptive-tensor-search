@@ -1,0 +1,23 @@
+{
+  "c": 5.0,
+  "c_exact": "5/1",
+  "cob_L": 20,
+  "cob_P": 76,
+  "cob_R": 20,
+  "cob_total": 116,
+  "core_L": 24,
+  "core_P": 6,
+  "core_Pt": 3,
+  "core_R": 24,
+  "core_total": 54,
+  "d": [
+    23,
+    23,
+    44
+  ],
+  "elapsed_s": 39.012506316,
+  "isotropies_evaluated": 458946,
+  "one_shot_n4": 170,
+  "rank": 47,
+  "utc": "2026-12-22T13:06:48.793Z"
+}
