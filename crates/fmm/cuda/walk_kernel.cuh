@@ -1326,11 +1326,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           const F a0 = t.at(s, 0), a1 = t.at(s, 1), a2 = t.at(s, 2);
           bool d0 = false, d1 = false, d2 = false;
           for (int src_s = 0; src_s <= s; ++src_s) {
-            const uint32_t src_live = ((live >> src_s) & 1u) ? __ballot_sync(kFull, true) : 0u;
-            const bool active_src_s = src_live != 0u;
-            if (!active_src_s) continue;
+            const bool src_live_s = ((live >> src_s) & 1u) != 0;
             const F b0 = t.at(src_s, 0), b1 = t.at(src_s, 1), b2 = t.at(src_s, 2);
-            const uint32_t b_nz = __ballot_sync(kFull, (znnz(b0) | znnz(b1) | znnz(b2)) != 0);
+            const uint32_t b_nz = __ballot_sync(kFull, src_live_s);
             uint32_t m = b_nz;
             while (m) {
               const int l = __ffs(m) - 1;
@@ -1345,7 +1343,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
               }
             }
           }
-          if (live_s && (znnz(a0) | znnz(a1) | znnz(a2)) != 0) {
+          if (live_s) {
             my_dups += uint32_t(d0) + uint32_t(d1) + uint32_t(d2);
           }
         }
