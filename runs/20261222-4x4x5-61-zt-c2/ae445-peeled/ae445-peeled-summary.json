@@ -44,19 +44,19 @@
   "c_cube": 4.897701,
   "cob_ops": [
     51,
-    38,
-    46
+    37,
+    42
   ],
-  "cob_sum": 135,
+  "cob_sum": 130,
   "cob_t_ops": [
     80,
-    51,
-    62
+    50,
+    58
   ],
-  "cob_cube_a": 97036,
-  "cob_cube_b": 97036,
-  "cob_cube_c": 144096,
-  "cob_cube_total": 338168,
+  "cob_cube_a": 94604,
+  "cob_cube_b": 94604,
+  "cob_cube_c": 141664,
+  "cob_cube_total": 330872,
   "shifts": 0,
   "unary_neg_alt_fwd": [
     33,
@@ -65,8 +65,8 @@
   ],
   "unary_neg_cob": [
     0,
-    6,
-    4
+    0,
+    0
   ],
   "verified": "independent Python exact-Z (6400/6400 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
 }
