@@ -1,0 +1,44 @@
+{
+  "c": 4.966666666666667,
+  "c_exact": "149/30",
+  "cob_ops": 80,
+  "cob_p_direct": 29,
+  "cob_p_method": "direct",
+  "cob_p_tellegen": 29,
+  "cob_p_transpose_ops": 26,
+  "cob_split": [
+    24,
+    27,
+    29
+  ],
+  "core_ops": 119,
+  "core_split": [
+    30,
+    30,
+    59
+  ],
+  "d": [
+    19,
+    19,
+    19
+  ],
+  "one_shot_n4": 199,
+  "p_mode": 2,
+  "peel_p": true,
+  "rank": 49,
+  "ring": "Z",
+  "scheme": "4x4x4_r49_dup1_d49-49-48_nnz566.scheme.txt",
+  "shifts": 0,
+  "tri": [
+    32,
+    33,
+    32
+  ],
+  "unary_neg_alt": 0,
+  "uniq": [
+    49,
+    49,
+    48
+  ],
+  "verified": "cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+}

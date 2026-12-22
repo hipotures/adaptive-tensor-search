@@ -3,7 +3,7 @@
 //! and exact BigRat verification.
 
 use crate::algebra::BigRat;
-use crate::slp::SmsMatrix;
+use crate::slp::{write_atomic_sms, write_atomic_text, SmsMatrix};
 use anyhow::{bail, Context, Result};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -1208,7 +1208,7 @@ pub(crate) fn cmd_cob_q(
                         }
                     }
                     // Mutate 1..3 rows of cur_cob (or full random restart periodically).
-                    let mut cand = if (local_eval & 0x1ff) == 0 {
+                    let cand = if (local_eval & 0x1ff) == 0 {
                         let mut idxs: Vec<usize> = (0..m_rows).collect();
                         for i in (1..idxs.len()).rev() {
                             let j = rng.gen_range(0..=i);
@@ -1240,6 +1240,9 @@ pub(crate) fn cmd_cob_q(
                         c
                     };
                     local_eval += 1;
+                    if (local_eval & 0xff) == 0 {
+                        te_ref.fetch_add(0x100, Ordering::Relaxed);
+                    }
                     // Quick dedup check on rows of cand.
                     let mut dup = false;
                     for i in 0..d {
@@ -1334,9 +1337,6 @@ pub(crate) fn cmd_cob_q(
                             }
                         }
                     }
-                    if (local_eval & 0xff) == 0 {
-                        te_ref.fetch_add(0x100, Ordering::Relaxed);
-                    }
                 }
                 te_ref.fetch_add(local_eval & 0xff, Ordering::Relaxed);
             }));
@@ -1349,6 +1349,749 @@ pub(crate) fn cmd_cob_q(
     println!("COB-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
     if stop_path.as_deref().is_some_and(|p| p.exists()) {
         std::process::exit(75);
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Exact Z_T reverse-peeling triangle-DAG alternative-basis builder (4x4:R)
+// ============================================================================
+
+fn parse_zt_scheme_4x4(path: &Path) -> Result<(usize, [Vec<Vec<i64>>; 3])> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let mut legs: [Vec<Vec<i64>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut shape_ok = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(sh) = line.strip_prefix("shape=") {
+            if sh.trim() != "4x4x4" {
+                bail!("expected shape=4x4x4, got {sh}");
+            }
+            shape_ok = true;
+            continue;
+        }
+        let (_, rest) = line
+            .split_once(':')
+            .with_context(|| format!("bad scheme line: {line}"))?;
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() != 3 {
+            bail!("expected 3 legs on line: {line}");
+        }
+        for m in 0..3 {
+            if parts[m].len() != 16 {
+                bail!("expected 16 chars in leg {m}: {}", parts[m]);
+            }
+            let row: Vec<i64> = parts[m]
+                .chars()
+                .map(|c| match c {
+                    '0' => Ok(0i64),
+                    '+' => Ok(1i64),
+                    '-' => Ok(-1i64),
+                    _ => bail!("non-ternary char '{c}' in leg {m}"),
+                })
+                .collect::<Result<_>>()?;
+            legs[m].push(row);
+        }
+    }
+    if !shape_ok {
+        bail!("missing shape=4x4x4 header in {}", path.display());
+    }
+    let rank = legs[0].len();
+    if rank == 0 {
+        bail!("empty scheme {}", path.display());
+    }
+    Ok((rank, legs))
+}
+
+fn transpose_4x4_rows(rows: &[Vec<i64>]) -> Vec<Vec<i64>> {
+    rows.iter()
+        .map(|r| {
+            let mut out = vec![0i64; 16];
+            for i in 0..4 {
+                for j in 0..4 {
+                    out[j * 4 + i] = r[i * 4 + j];
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+fn verify_brent_4x4_int(l: &[Vec<i64>], r: &[Vec<i64>], p: &[Vec<i64>]) -> Result<()> {
+    let rank = l.len();
+    if r.len() != rank || p.len() != rank {
+        bail!("mismatched ranks in Brent check");
+    }
+    // Check sum_t L[t, i*4+k] * R[t, kp*4+j] * P[t, ip*4+jp] == delta(i,ip)*delta(k,kp)*delta(j,jp)
+    for i in 0..4 {
+        for k in 0..4 {
+            let a = i * 4 + k;
+            for kp in 0..4 {
+                for j in 0..4 {
+                    let b = kp * 4 + j;
+                    for ip in 0..4 {
+                        for jp in 0..4 {
+                            let c = ip * 4 + jp;
+                            let mut s = 0i64;
+                            for t in 0..rank {
+                                s += l[t][a] * r[t][b] * p[t][c];
+                            }
+                            let want = if i == ip && k == kp && j == jp { 1 } else { 0 };
+                            if s != want {
+                                bail!(
+                                    "Brent mismatch at ({i},{k})x({kp},{j})->({ip},{jp}): got {s}, want {want}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Canonical representation up to sign: returns (keys, row_to_key, row_to_sign).
+fn canonicalize_rows_zt(rows: &[Vec<i64>]) -> (Vec<Vec<i64>>, Vec<usize>, Vec<i8>) {
+    let mut keys: Vec<Vec<i64>> = Vec::new();
+    let mut key_map: HashMap<Vec<i64>, usize> = HashMap::new();
+    let mut row_to_key = Vec::with_capacity(rows.len());
+    let mut row_to_sign = Vec::with_capacity(rows.len());
+    for r in rows {
+        let sgn = r
+            .iter()
+            .find(|&&v| v != 0)
+            .map(|&v| if v > 0 { 1i8 } else { -1i8 })
+            .unwrap_or(1i8);
+        let key: Vec<i64> = r.iter().map(|&v| v * sgn as i64).collect();
+        let idx = if let Some(&i) = key_map.get(&key) {
+            i
+        } else {
+            let i = keys.len();
+            key_map.insert(key.clone(), i);
+            keys.push(key);
+            i
+        };
+        row_to_key.push(idx);
+        row_to_sign.push(sgn);
+    }
+    (keys, row_to_key, row_to_sign)
+}
+
+/// Find all unordered exact Z_T triangles (a, b, c) with a < b < c where
+/// keys[a] + s * keys[b] == s_c * keys[c] (all coordinates in {-1, 0, 1}).
+fn find_zt_triangles(keys: &[Vec<i64>]) -> Vec<(usize, usize, usize)> {
+    let u = keys.len();
+    let dim = keys[0].len();
+    let mut kmap: HashMap<Vec<i64>, usize> = HashMap::with_capacity(u);
+    for (i, k) in keys.iter().enumerate() {
+        kmap.insert(k.clone(), i);
+    }
+    let mut tris: Vec<(usize, usize, usize)> = Vec::new();
+    let mut seen: std::collections::HashSet<(usize, usize, usize)> = std::collections::HashSet::new();
+    let mut sm = vec![0i64; dim];
+    let mut cr = vec![0i64; dim];
+    for i in 0..u {
+        for j in (i + 1)..u {
+            for &s in &[1i64, -1i64] {
+                let mut ok = true;
+                let mut first_nz = 0i64;
+                for t in 0..dim {
+                    let v = keys[i][t] + s * keys[j][t];
+                    if v < -1 || v > 1 {
+                        ok = false;
+                        break;
+                    }
+                    sm[t] = v;
+                    if first_nz == 0 && v != 0 {
+                        first_nz = v;
+                    }
+                }
+                if !ok || first_nz == 0 {
+                    continue;
+                }
+                for t in 0..dim {
+                    cr[t] = sm[t] * first_nz;
+                }
+                if let Some(&k) = kmap.get(&cr) {
+                    if k != i && k != j {
+                        let mut tri = [i, j, k];
+                        tri.sort_unstable();
+                        let tup = (tri[0], tri[1], tri[2]);
+                        if seen.insert(tup) {
+                            tris.push(tup);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tris
+}
+
+/// Relation keys[rem] == s_a * keys[a] + s_b * keys[b].
+#[derive(Clone, Copy, Debug)]
+struct ZtPeelStep {
+    rem: usize,
+    a: usize,
+    b: usize,
+    s_a: i8,
+    s_b: i8,
+}
+
+fn zt_relation_signs(keys: &[Vec<i64>], rem: usize, a: usize, b: usize) -> (i8, i8) {
+    let dim = keys[0].len();
+    for &s_a in &[1i8, -1i8] {
+        for &s_b in &[1i8, -1i8] {
+            let mut ok = true;
+            for t in 0..dim {
+                if keys[rem][t] != (s_a as i64) * keys[a][t] + (s_b as i64) * keys[b][t] {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return (s_a, s_b);
+            }
+        }
+    }
+    unreachable!("triangle vertices must satisfy a +/- b = +/- c");
+}
+
+fn peel_zt_best(keys: &[Vec<i64>], tris: &[(usize, usize, usize)], trials: usize, seed: u64) -> (Vec<usize>, Vec<ZtPeelStep>) {
+    let u = keys.len();
+    let mut inc: Vec<Vec<usize>> = vec![Vec::new(); u];
+    for (ti, &(a, b, c)) in tris.iter().enumerate() {
+        inc[a].push(ti);
+        inc[b].push(ti);
+        inc[c].push(ti);
+    }
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut best_d = u;
+    let mut best_steps: Vec<ZtPeelStep> = Vec::new();
+    let mut best_alive = vec![true; u];
+    for mode in 0..trials.max(1) {
+        let mut alive = vec![true; u];
+        let mut deg = vec![0usize; u];
+        let mut steps: Vec<ZtPeelStep> = Vec::new();
+        let mut rem_cnt = u;
+        loop {
+            deg.fill(0);
+            for &(a, b, c) in tris {
+                if alive[a] && alive[b] && alive[c] {
+                    deg[a] += 1;
+                    deg[b] += 1;
+                    deg[c] += 1;
+                }
+            }
+            let cands: Vec<usize> = (0..u).filter(|&v| deg[v] > 0).collect();
+            if cands.is_empty() {
+                break;
+            }
+            let pick = if mode == 0 {
+                *cands.iter().min_by_key(|&&v| (deg[v], v)).unwrap()
+            } else if mode == 1 {
+                *cands.iter().max_by_key(|&&v| (deg[v], std::cmp::Reverse(v))).unwrap()
+            } else {
+                // Inverse-degree-squared weighted pick favors breaking minimal triangles.
+                let weights: Vec<f64> = cands.iter().map(|&v| 1.0 / ((deg[v] as f64) * (deg[v] as f64))).collect();
+                let sum: f64 = weights.iter().sum();
+                let mut draw = rng.gen::<f64>() * sum;
+                let mut chosen = cands[cands.len() - 1];
+                for (idx, &w) in weights.iter().enumerate() {
+                    if draw <= w {
+                        chosen = cands[idx];
+                        break;
+                    }
+                    draw -= w;
+                }
+                chosen
+            };
+            let mut active_tris = Vec::new();
+            for &ti in &inc[pick] {
+                let (a, b, c) = tris[ti];
+                if alive[a] && alive[b] && alive[c] {
+                    active_tris.push((a, b, c));
+                }
+            }
+            let (a, b, c) = if mode < 2 {
+                active_tris[0]
+            } else {
+                active_tris[rng.gen_range(0..active_tris.len())]
+            };
+            let (x, y) = if a == pick { (b, c) } else if b == pick { (a, c) } else { (a, b) };
+            let (s_x, s_y) = zt_relation_signs(keys, pick, x, y);
+            steps.push(ZtPeelStep { rem: pick, a: x, b: y, s_a: s_x, s_b: s_y });
+            alive[pick] = false;
+            rem_cnt -= 1;
+        }
+        if rem_cnt < best_d {
+            best_d = rem_cnt;
+            best_steps = steps;
+            best_alive = alive;
+        }
+    }
+    let base_keys: Vec<usize> = (0..u).filter(|&v| best_alive[v]).collect();
+    (base_keys, best_steps)
+}
+
+fn mat_i64_to_sms(mat: &[Vec<i64>]) -> SmsMatrix {
+    let rows = mat.len();
+    let cols = mat[0].len();
+    let mut data = vec![BigRat::zero(); rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            if mat[r][c] != 0 {
+                data[r * cols + c] = BigRat::from_i64(mat[r][c]);
+            }
+        }
+    }
+    SmsMatrix { rows, cols, kind: 'Q', data }
+}
+
+fn mat_mul_i64(a: &[Vec<i64>], b: &[Vec<i64>]) -> Vec<Vec<i64>> {
+    let m = a.len();
+    let k = a[0].len();
+    let n = b[0].len();
+    assert_eq!(k, b.len());
+    let mut out = vec![vec![0i64; n]; m];
+    for i in 0..m {
+        for t in 0..k {
+            let av = a[i][t];
+            if av == 0 {
+                continue;
+            }
+            for j in 0..n {
+                out[i][j] += av * b[t][j];
+            }
+        }
+    }
+    out
+}
+
+/// Evaluate a strict PLinOpt `.slp` (only binary +/- and copy, 0 shifts, 0 unary negations)
+/// over exact i64 and return (matrix, adds_subs, shifts, unary_negs).
+fn eval_slp_strict_int(slp: &str, m: usize, n: usize) -> Result<(Vec<Vec<i64>>, usize, usize, usize)> {
+    let mut env: HashMap<String, Vec<i64>> = HashMap::new();
+    for j in 0..n {
+        let mut v = vec![0i64; n];
+        v[j] = 1;
+        env.insert(format!("i{j}"), v);
+    }
+    let mut adds = 0usize;
+    let shifts = 0usize;
+    let mut uneg = 0usize;
+    for raw in slp.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let body = l.strip_suffix(';').with_context(|| format!("missing ';' in {l}"))?;
+        let (lhs, rhs) = body.split_once(":=").with_context(|| format!("missing ':=' in {l}"))?;
+        let lhs = lhs.trim();
+        let rhs = rhs.trim();
+        let val = if let Some((a, b)) = rhs.split_once('+') {
+            adds += 1;
+            let va = env.get(a.trim()).with_context(|| format!("undef {a}"))?;
+            let vb = env.get(b.trim()).with_context(|| format!("undef {b}"))?;
+            (0..n).map(|j| va[j] + vb[j]).collect()
+        } else if let Some(rest) = rhs.strip_prefix('-') {
+            uneg += 1;
+            let va = env.get(rest.trim()).with_context(|| format!("undef {rest}"))?;
+            (0..n).map(|j| -va[j]).collect()
+        } else if let Some((a, b)) = rhs.split_once('-') {
+            adds += 1;
+            let va = env.get(a.trim()).with_context(|| format!("undef {a}"))?;
+            let vb = env.get(b.trim()).with_context(|| format!("undef {b}"))?;
+            (0..n).map(|j| va[j] - vb[j]).collect()
+        } else if rhs.contains('*') || rhs.contains('/') {
+            bail!("unexpected shift/scaling in strict Z SLP: {l}");
+        } else {
+            env.get(rhs).with_context(|| format!("undef {rhs}"))?.clone()
+        };
+        env.insert(lhs.to_string(), val);
+    }
+    let mut out = Vec::with_capacity(m);
+    for i in 0..m {
+        let name = format!("o{i}");
+        out.push(env.get(&name).with_context(|| format!("missing output {name}"))?.clone());
+    }
+    Ok((out, adds, shifts, uneg))
+}
+
+fn build_input_alt_zt(
+    rank: usize,
+    keys: &[Vec<i64>],
+    row_to_key: &[usize],
+    row_to_sign: &mut [i8],
+    p_sign: &mut [i8],
+    base_keys: &[usize],
+    peel_steps: &[ZtPeelStep],
+) -> (Vec<Vec<i64>>, Vec<Vec<i64>>, String) {
+    let u = keys.len();
+    let d = base_keys.len();
+    let k_dim = keys[0].len();
+    let mut cob = vec![vec![0i64; k_dim]; d];
+    let mut wire_name = vec![String::new(); u];
+    let mut wire_sign = vec![1i8; u];
+    let mut key_vec = vec![vec![0i64; d]; u];
+    for (j, &bk) in base_keys.iter().enumerate() {
+        cob[j] = keys[bk].clone();
+        wire_name[bk] = format!("i{j}");
+        wire_sign[bk] = 1;
+        key_vec[bk][j] = 1;
+    }
+    let mut lines = Vec::new();
+    // Build peeled wires in reverse peeling order; avoid unary negations by flipping wire_sign if both terms negative.
+    for (si, st) in peel_steps.iter().rev().enumerate() {
+        let ea = st.s_a * wire_sign[st.a];
+        let eb = st.s_b * wire_sign[st.b];
+        let tname = format!("t{si}");
+        let (ws, expr) = match (ea, eb) {
+            (1, 1) => (1i8, format!("{}+{}", wire_name[st.a], wire_name[st.b])),
+            (1, -1) => (1i8, format!("{}-{}", wire_name[st.a], wire_name[st.b])),
+            (-1, 1) => (1i8, format!("{}-{}", wire_name[st.b], wire_name[st.a])),
+            (-1, -1) => (-1i8, format!("{}+{}", wire_name[st.a], wire_name[st.b])),
+            _ => unreachable!(),
+        };
+        lines.push(format!("{tname}:={expr};"));
+        wire_name[st.rem] = tname;
+        wire_sign[st.rem] = ws;
+        for j in 0..d {
+            key_vec[st.rem][j] =
+                (ws as i64) * ((ea as i64) * key_vec[st.a][j] + (eb as i64) * key_vec[st.b][j]);
+        }
+    }
+    // Emit outputs o0..o{rank-1}; absorb sign mismatch between row_to_sign[t] and wire_sign[key] into P[t].
+    let mut alt = vec![vec![0i64; d]; rank];
+    for t in 0..rank {
+        let key = row_to_key[t];
+        let want = row_to_sign[t];
+        let got = wire_sign[key];
+        if want != got {
+            row_to_sign[t] = got;
+            p_sign[t] = -p_sign[t];
+        }
+        lines.push(format!("o{t}:={};", wire_name[key]));
+        alt[t] = key_vec[key].clone();
+    }
+    (alt, cob, lines.join("\n") + "\n")
+}
+
+fn build_output_alt_zt_tellegen(
+    rank: usize,
+    keys: &[Vec<i64>],
+    row_to_key: &[usize],
+    p_sign: &[i8],
+    base_keys: &[usize],
+    peel_steps: &[ZtPeelStep],
+) -> (Vec<Vec<i64>>, Vec<Vec<i64>>, String) {
+    let u = keys.len();
+    let d = base_keys.len();
+    let k_dim = keys[0].len();
+    let mut groups: Vec<Vec<(usize, i8)>> = vec![Vec::new(); u];
+    for t in 0..rank {
+        groups[row_to_key[t]].push((t, p_sign[t]));
+    }
+    let mut lines = Vec::new();
+    let mut tmp_id = 0usize;
+    let mut acc_name = vec![String::new(); u];
+    let mut acc_sign = vec![1i8; u];
+    let mut acc_vec = vec![vec![0i64; rank]; u];
+    // Step 1: accumulate duplicates sharing the same canonical key (rank - u additions, 0 unary negations).
+    for k in 0..u {
+        let g = &mut groups[k];
+        if g.is_empty() {
+            panic!("unused canonical key {k} in P");
+        }
+        let has_pos = g.iter().any(|&(_, s)| s > 0);
+        if has_pos {
+            let pos_i = g.iter().position(|&(_, s)| s > 0).unwrap();
+            g.swap(0, pos_i);
+            acc_sign[k] = 1;
+        } else {
+            acc_sign[k] = -1;
+        }
+        let (t0, s0) = g[0];
+        let mut cur = format!("i{t0}");
+        acc_vec[k][t0] = s0 as i64 * acc_sign[k] as i64; // always +1
+        for &(tm, sm) in &g[1..] {
+            let eff = sm * acc_sign[k];
+            let nt = format!("t{tmp_id}");
+            tmp_id += 1;
+            let op = if eff > 0 { '+' } else { '-' };
+            lines.push(format!("{nt}:={cur}{op}i{tm};"));
+            acc_vec[k][tm] += eff as i64;
+            cur = nt;
+        }
+        acc_name[k] = cur;
+    }
+    // Step 2: reverse-walk peeling steps (2*(u - d) additions, 0 unary negations).
+    for st in peel_steps {
+        let rname = acc_name[st.rem].clone();
+        let rs = acc_sign[st.rem];
+        for &(dst, s_dst) in &[(st.a, st.s_a), (st.b, st.s_b)] {
+            let eff = acc_sign[dst] * rs * s_dst;
+            let nt = format!("t{tmp_id}");
+            tmp_id += 1;
+            let op = if eff > 0 { '+' } else { '-' };
+            lines.push(format!("{nt}:={}{op}{rname};", acc_name[dst]));
+            for col in 0..rank {
+                acc_vec[dst][col] += (eff as i64) * acc_vec[st.rem][col];
+            }
+            acc_name[dst] = nt;
+        }
+    }
+    // Step 3: emit outputs o0..o{d-1} and CoB_P (16 x d).
+    let mut alt = vec![vec![0i64; rank]; d];
+    let mut cob = vec![vec![0i64; d]; k_dim];
+    for (j, &bk) in base_keys.iter().enumerate() {
+        lines.push(format!("o{j}:={};", acc_name[bk]));
+        alt[j] = acc_vec[bk].clone();
+        for r in 0..k_dim {
+            cob[r][j] = (acc_sign[bk] as i64) * keys[bk][r];
+        }
+    }
+    (alt, cob, lines.join("\n") + "\n")
+}
+
+fn opt_cob_mat_q(mat: &SmsMatrix, transpose: bool, trials: usize, threads: usize, seed: u64) -> Result<(String, usize, usize)> {
+    let work_mat = if transpose { mat.transpose() } else { mat.clone() };
+    let (rows, shifts) = matrix_to_dyadic_int_rows(&work_mat)?;
+    let n_in = work_mat.cols;
+    let adj = find_exact_triangles(&rows);
+    let best_g = std::sync::Arc::new(AtomicUsize::new(usize::MAX));
+    let best_c: std::sync::Arc<std::sync::Mutex<Option<QCircuit>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let nt = threads.max(1);
+    let per = (trials.max(nt) + nt - 1) / nt;
+    thread::scope(|s| {
+        let mut hs = Vec::new();
+        for tid in 0..nt {
+            let r_ref = &rows;
+            let sh_ref = &shifts;
+            let adj_ref = &adj;
+            let bg = std::sync::Arc::clone(&best_g);
+            let bc = std::sync::Arc::clone(&best_c);
+            hs.push(s.spawn(move || {
+                let mut rng = StdRng::seed_from_u64(seed.wrapping_add((tid as u64 + 1) * 0x9E37_79B9_7F4A_7C15));
+                for t in 0..per {
+                    let cur = bg.load(Ordering::Relaxed);
+                    if let Some(c) = solve_once_signed_gi(
+                        n_in, r_ref, sh_ref, adj_ref, (t % 3) != 0, &mut rng,
+                        [1, 2, 3, 5, 8][t % 5], [0, 20, 60, 140][(t / 5) % 4], (t & 1) == 0,
+                        cur,
+                    ) {
+                        let g = c.gate_count();
+                        if g < bg.load(Ordering::Relaxed) {
+                            let mut guard = bc.lock().unwrap();
+                            if g < bg.load(Ordering::Relaxed) {
+                                bg.store(g, Ordering::Relaxed);
+                                *guard = Some(c);
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        for h in hs { h.join().unwrap(); }
+    });
+    let best_circ = best_c.lock().unwrap().take().context("no valid SLP found for CoB")?;
+    let (slp_text, adds, shifts_cnt, uneg, _) = best_circ.prune_and_format(false);
+    verify_circuit_exact_q(&best_circ, &work_mat, false)?;
+    Ok((slp_text, adds + shifts_cnt, uneg))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_cob_exact_zt(
+    scheme: &Path,
+    p_mode: &str,
+    peel_p: bool,
+    trials: usize,
+    bp_trials: usize,
+    threads: usize,
+    seed: u64,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    let (rank, raw_legs) = parse_zt_scheme_4x4(scheme)?;
+    verify_brent_4x4_int(&raw_legs[0], &raw_legs[1], &raw_legs[2])?;
+    let uniq_cnts: [usize; 3] = [
+        canonicalize_rows_zt(&raw_legs[0]).0.len(),
+        canonicalize_rows_zt(&raw_legs[1]).0.len(),
+        canonicalize_rows_zt(&raw_legs[2]).0.len(),
+    ];
+    let tri_cnts: [usize; 3] = [
+        find_zt_triangles(&canonicalize_rows_zt(&raw_legs[0]).0).len(),
+        find_zt_triangles(&canonicalize_rows_zt(&raw_legs[1]).0).len(),
+        find_zt_triangles(&canonicalize_rows_zt(&raw_legs[2]).0).len(),
+    ];
+    let p_idx: usize = match p_mode {
+        "auto" => (0..3).min_by_key(|&i| (uniq_cnts[i], tri_cnts[i])).unwrap(),
+        "0" => 0,
+        "1" => 1,
+        "2" => 2,
+        other => bail!("invalid --p-mode {other}, expected auto|0|1|2"),
+    };
+    // Exact cyclic symmetry preserving non-commutative 4x4 Brent tensor:
+    // p_idx=2: (A, B, C)
+    // p_idx=0: (B, C^T, A^T)
+    // p_idx=1: (C^T, A, B^T)
+    let (l_mat, r_mat, p_mat) = match p_idx {
+        2 => (raw_legs[0].clone(), raw_legs[1].clone(), raw_legs[2].clone()),
+        0 => (raw_legs[1].clone(), transpose_4x4_rows(&raw_legs[2]), transpose_4x4_rows(&raw_legs[0])),
+        1 => (transpose_4x4_rows(&raw_legs[2]), raw_legs[0].clone(), transpose_4x4_rows(&raw_legs[1])),
+        _ => unreachable!(),
+    };
+    verify_brent_4x4_int(&l_mat, &r_mat, &p_mat)?;
+
+    let (l_keys, l_rk, mut l_rs) = canonicalize_rows_zt(&l_mat);
+    let (r_keys, r_rk, mut r_rs) = canonicalize_rows_zt(&r_mat);
+    let (p_keys, p_rk, p_rs_orig) = canonicalize_rows_zt(&p_mat);
+    let l_tris = find_zt_triangles(&l_keys);
+    let r_tris = find_zt_triangles(&r_keys);
+    let p_tris = find_zt_triangles(&p_keys);
+
+    let (l_base, l_steps) = peel_zt_best(&l_keys, &l_tris, trials, seed.wrapping_add(11));
+    let (r_base, r_steps) = peel_zt_best(&r_keys, &r_tris, trials, seed.wrapping_add(23));
+    let (p_base, p_steps) = if peel_p {
+        peel_zt_best(&p_keys, &p_tris, trials, seed.wrapping_add(37))
+    } else {
+        ((0..p_keys.len()).collect(), Vec::new())
+    };
+
+    let mut p_rs = p_rs_orig;
+    let (alt_l, cob_l, slp_alt_l) = build_input_alt_zt(rank, &l_keys, &l_rk, &mut l_rs, &mut p_rs, &l_base, &l_steps);
+    let (alt_r, cob_r, slp_alt_r) = build_input_alt_zt(rank, &r_keys, &r_rk, &mut r_rs, &mut p_rs, &r_base, &r_steps);
+    let (alt_p, cob_p, slp_alt_p) = build_output_alt_zt_tellegen(rank, &p_keys, &p_rk, &p_rs, &p_base, &p_steps);
+
+    let (dl, dr, dp) = (l_base.len(), r_base.len(), p_base.len());
+    // Independent exact integer verification of ALT SLPs + factorizations + Brent equations!
+    let (eval_al, ql, sh_l, un_l) = eval_slp_strict_int(&slp_alt_l, rank, dl)?;
+    let (eval_ar, qr, sh_r, un_r) = eval_slp_strict_int(&slp_alt_r, rank, dr)?;
+    let (eval_ap, qp, sh_p, un_p) = eval_slp_strict_int(&slp_alt_p, dp, rank)?;
+    if eval_al != alt_l || eval_ar != alt_r || eval_ap != alt_p {
+        bail!("ALT SLP exact integer evaluation mismatch");
+    }
+    if sh_l != 0 || sh_r != 0 || sh_p != 0 || un_l != 0 || un_r != 0 || un_p != 0 {
+        bail!("unexpected shift/unary negation in ALT SLPs");
+    }
+    let rec_l = mat_mul_i64(&alt_l, &cob_l);
+    let rec_r = mat_mul_i64(&alt_r, &cob_r);
+    let rec_p_t = mat_mul_i64(&cob_p, &alt_p);
+    let mut rec_p = vec![vec![0i64; 16]; rank];
+    for t in 0..rank {
+        for r in 0..16 {
+            rec_p[t][r] = rec_p_t[r][t];
+        }
+    }
+    verify_brent_4x4_int(&rec_l, &rec_r, &rec_p)?;
+
+    let core = ql + qr + qp;
+    let c_num = (rank - dl) * (rank - dr) * (rank - dp)
+        + ql * (rank - dr) * (rank - dp)
+        + qr * (rank - dl) * (rank - dp)
+        + qp * (rank - dl) * (rank - dr);
+    let c_den = (rank - dl) * (rank - dr) * (rank - dp);
+    let g_c = gcd_i64(c_num as i64, c_den as i64) as usize;
+    let c_exact = format!("{}/{}", c_num / g_c, c_den / g_c);
+    let c_val = c_num as f64 / c_den as f64;
+
+    println!(
+        "COB-EXACT-ZT VERIFIED {}: rank={rank} p_mode={p_idx} peel_p={peel_p} uniq=({},{},{}) d=({dl},{dr},{dp}) CORE={core} ({ql}+{qr}+{qp}) C={c_exact} ({c_val:.6}) shifts=0 uneg=0",
+        scheme.display(), l_keys.len(), r_keys.len(), p_keys.len()
+    );
+
+    let alt_l_sms = mat_i64_to_sms(&alt_l);
+    let alt_r_sms = mat_i64_to_sms(&alt_r);
+    let alt_p_sms = mat_i64_to_sms(&alt_p);
+    let cob_l_sms = mat_i64_to_sms(&cob_l);
+    let cob_r_sms = mat_i64_to_sms(&cob_r);
+    let cob_p_sms = mat_i64_to_sms(&cob_p);
+
+    let (slp_cl, cl_ops, cl_uneg) = opt_cob_mat_q(&cob_l_sms, false, bp_trials, threads, seed.wrapping_add(101))?;
+    let (slp_cr, cr_ops, cr_uneg) = opt_cob_mat_q(&cob_r_sms, false, bp_trials, threads, seed.wrapping_add(202))?;
+    // For CoB_P (16 x d_P), optimize direct and report (also compare transpose + Tellegen overhead d_P - 16).
+    let (slp_cp_dir, cp_dir, cp_uneg) = opt_cob_mat_q(&cob_p_sms, false, bp_trials, threads, seed.wrapping_add(303))?;
+    let (slp_cp_tr, cp_tr_ops, _) = opt_cob_mat_q(&cob_p_sms, true, bp_trials, threads, seed.wrapping_add(404))?;
+    let cp_tellegen = cp_tr_ops + (dp - 16);
+    let (cp_best, cp_method) = if cp_dir <= cp_tellegen { (cp_dir, "direct") } else { (cp_tellegen, "tellegen") };
+    let cob_tot = cl_ops + cr_ops + cp_best;
+    let one_shot = core + cob_tot;
+    println!(
+        "  CoB SLPs: L={cl_ops} (uneg={cl_uneg}), R={cr_ops} (uneg={cr_uneg}), P={cp_best} ({cp_method}: direct={cp_dir} uneg={cp_uneg}, tellegen={cp_tellegen}={cp_tr_ops}+{}); COB={cob_tot} ONE_SHOT_N4={one_shot}",
+        dp - 16
+    );
+    // Print exact F_total(4^k) table vs Karstadt-Schwartz^2 and PLinOpt 49_156.
+    println!("  k    n       F_total      F_KS2      vs_KS2     F_PL156    vs_PL156");
+    let mut r_pow = 1f64;
+    let mut dl_pow = 1f64;
+    let mut dr_pow = 1f64;
+    let mut dp_pow = 1f64;
+    let mut s_pow = 1f64;
+    for k in 1..=10usize {
+        r_pow *= rank as f64;
+        dl_pow *= dl as f64;
+        dr_pow *= dr as f64;
+        dp_pow *= dp as f64;
+        s_pow *= 16.0;
+        let f_core = 1.0 * r_pow
+            + (ql as f64 / (rank - dl) as f64) * (r_pow - dl_pow)
+            + (qr as f64 / (rank - dr) as f64) * (r_pow - dr_pow)
+            + (qp as f64 / (rank - dp) as f64) * (r_pow - dp_pow);
+        let f_cob = (cl_ops as f64 / (dl - 16) as f64) * (dl_pow - s_pow)
+            + (cr_ops as f64 / (dr - 16) as f64) * (dr_pow - s_pow)
+            + (cp_best as f64 / (dp - 16) as f64) * (dp_pow - s_pow);
+        let f_tot = f_core + f_cob;
+        let f_ks2 = 5.0 * r_pow - 4.0 * s_pow + 6.0 * (k as f64) * s_pow;
+        let f_pl = (63.0 / 11.0) * r_pow - (52.0 / 11.0) * s_pow;
+        println!(
+            "  {k:<2} {:>8} {:>10.0} {:>10.0} {:>+8.2}% {:>10.0} {:>+8.2}%",
+            4u64.pow(k as u32), f_tot, f_ks2, 100.0 * (f_tot / f_ks2 - 1.0), f_pl, 100.0 * (f_tot / f_pl - 1.0)
+        );
+    }
+
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        write_atomic_sms(&alt_l_sms, Path::new(&format!("{base}-ALT_L.sms")))?;
+        write_atomic_sms(&alt_r_sms, Path::new(&format!("{base}-ALT_R.sms")))?;
+        write_atomic_sms(&alt_p_sms, Path::new(&format!("{base}-ALT_P.sms")))?;
+        write_atomic_sms(&cob_l_sms, Path::new(&format!("{base}-CoB_L.sms")))?;
+        write_atomic_sms(&cob_r_sms, Path::new(&format!("{base}-CoB_R.sms")))?;
+        write_atomic_sms(&cob_p_sms, Path::new(&format!("{base}-CoB_P.sms")))?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_L.slp")), &slp_alt_l)?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_R.slp")), &slp_alt_r)?;
+        write_atomic_text(Path::new(&format!("{base}-ALT_P.slp")), &slp_alt_p)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_L.slp")), &slp_cl)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_R.slp")), &slp_cr)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_P.slp")), &slp_cp_dir)?;
+        write_atomic_text(Path::new(&format!("{base}-CoB_PT.slp")), &slp_cp_tr)?;
+        let summary = serde_json::json!({
+            "scheme": scheme.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            "rank": rank,
+            "ring": "Z",
+            "p_mode": p_idx,
+            "peel_p": peel_p,
+            "uniq": [l_keys.len(), r_keys.len(), p_keys.len()],
+            "tri": [l_tris.len(), r_tris.len(), p_tris.len()],
+            "d": [dl, dr, dp],
+            "core_ops": core,
+            "core_split": [ql, qr, qp],
+            "shifts": 0,
+            "unary_neg_alt": 0,
+            "c_exact": c_exact,
+            "c": c_val,
+            "cob_ops": cob_tot,
+            "cob_split": [cl_ops, cr_ops, cp_best],
+            "cob_p_method": cp_method,
+            "cob_p_direct": cp_dir,
+            "cob_p_tellegen": cp_tellegen,
+            "cob_p_transpose_ops": cp_tr_ops,
+            "one_shot_n4": one_shot,
+            "verified": "cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+        });
+        write_atomic_text(Path::new(&format!("{base}-summary.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
     }
     Ok(())
 }

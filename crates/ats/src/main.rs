@@ -426,6 +426,17 @@ enum Cmd{
         #[arg(long,default_value_t=1)]seed:u64,
         #[arg(long)]out_prefix:Option<PathBuf>,
     },
+    /// Construct exact mixed-dimension Z CoB via reverse-peeling triangle DAGs + Tellegen transposition
+    CobExactZt{
+        #[arg(long)]scheme:PathBuf,
+        #[arg(long,default_value="auto")]p_mode:String,
+        #[arg(long)]peel_p:bool,
+        #[arg(long,default_value_t=4000)]trials:usize,
+        #[arg(long,default_value_t=1000)]bp_trials:usize,
+        #[arg(long,default_value_t=8)]threads:usize,
+        #[arg(long,default_value_t=42)]seed:u64,
+        #[arg(long)]out_prefix:Option<PathBuf>,
+    },
     Resume{#[arg(long)]run:PathBuf},
     /// Import completed trials and/or retry the durable catalog queue without CUDA.
     PublishCatalog{#[arg(long)]run:Vec<PathBuf>,#[arg(long)]paired_data:Vec<PathBuf>},
@@ -528,6 +539,7 @@ fn main()->Result<()>{
         Cmd::CobQ{matrix,transpose,cob_init,d,time_budget_s,threads,seed,out_prefix}=>slp_q::cmd_cob_q(&matrix,transpose,cob_init.as_deref(),d,time_budget_s,threads,seed,out_prefix.as_deref()),
         Cmd::CobIsoF2{prefix,time_budget_s,threads,bp_runs,seed,coord_descent,top_k,out_prefix}=>slp::cmd_cob_iso_f2(&prefix,time_budget_s,threads,bp_runs,seed,coord_descent,top_k,out_prefix.as_deref()),
         Cmd::CobExactF2{prefix,trials,bp_runs,threads,seed,out_prefix}=>slp::cmd_cob_exact_f2(&prefix,trials,bp_runs,threads,seed,out_prefix.as_deref()),
+        Cmd::CobExactZt{scheme,p_mode,peel_p,trials,bp_trials,threads,seed,out_prefix}=>slp_q::cmd_cob_exact_zt(&scheme,&p_mode,peel_p,trials,bp_trials,threads,seed,out_prefix.as_deref()),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{
