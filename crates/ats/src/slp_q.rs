@@ -2686,3 +2686,720 @@ pub fn cmd_cob_exact_zt(
     }
     Ok(())
 }
+
+// ============================================================================
+// Ambient-16D exact diff-frequency BP (zero kernel freezing for d > k)
+// ============================================================================
+
+type Vec16 = [i64; 16];
+
+#[inline]
+fn sign_norm16(v: Vec16) -> Option<(Vec16, i8)> {
+    let mut sgn = 0i8;
+    for &x in &v {
+        if x != 0 {
+            sgn = if x > 0 { 1 } else { -1 };
+            break;
+        }
+    }
+    if sgn == 0 {
+        return None;
+    }
+    if sgn > 0 {
+        Some((v, 1))
+    } else {
+        let mut out = [0i64; 16];
+        for c in 0..16 {
+            out[c] = -v[c];
+        }
+        Some((out, -1))
+    }
+}
+
+#[inline]
+fn add16(a: &Vec16, b: &Vec16) -> Vec16 {
+    let mut o = [0i64; 16];
+    for c in 0..16 { o[c] = a[c] + b[c]; }
+    o
+}
+
+#[inline]
+fn sub16(a: &Vec16, b: &Vec16) -> Vec16 {
+    let mut o = [0i64; 16];
+    for c in 0..16 { o[c] = a[c] - b[c]; }
+    o
+}
+
+#[inline]
+fn l1_16(a: &Vec16) -> i64 {
+    a.iter().map(|x| x.abs()).sum()
+}
+
+fn to_vec16(row: &[i64]) -> Vec16 {
+    let mut out = [0i64; 16];
+    for (c, &v) in row.iter().take(16).enumerate() {
+        out[c] = v;
+    }
+    out
+}
+
+/// Fast ambient-16D signed Boyar-Peralta solver with exact dist=1 closure and
+/// dist=2 diff-frequency scoring. NEVER freezes ker(CoB^T).
+fn solve_once_ambient_16d(
+    cob_rows: &[Vec16],
+    targets: &[Vec16],
+    rng: &mut StdRng,
+    top_k: usize,
+    allow_subopt: bool,
+    cutoff: usize,
+) -> Option<QCircuit> {
+    let d = cob_rows.len();
+    let m = targets.len();
+    let mut vecs: Vec<Vec16> = Vec::with_capacity(d + cutoff.min(128));
+    let mut vec_sign: Vec<i8> = Vec::with_capacity(d + cutoff.min(128));
+    let mut vset: HashMap<Vec16, usize> = HashMap::with_capacity(d + 64);
+    for (j, &r) in cob_rows.iter().enumerate() {
+        if let Some((nv, sgn)) = sign_norm16(r) {
+            if !vset.contains_key(&nv) {
+                vset.insert(nv, j);
+            }
+            vecs.push(nv);
+            vec_sign.push(sgn);
+        } else {
+            vecs.push([0i64; 16]);
+            vec_sign.push(1);
+        }
+    }
+
+    let mut outputs: Vec<(usize, i8)> = vec![(0, 1); m];
+    let mut unsolved: HashMap<Vec16, Vec<(usize, i8)>> = HashMap::with_capacity(m);
+    for (r, &t) in targets.iter().enumerate() {
+        let Some((nt, tsgn)) = sign_norm16(t) else {
+            return None;
+        };
+        if let Some(&idx) = vset.get(&nt) {
+            outputs[r] = (idx, tsgn * vec_sign[idx]);
+        } else {
+            unsolved.entry(nt).or_default().push((r, tsgn));
+        }
+    }
+
+    let mut pair_map: HashMap<Vec16, (usize, usize, i8)> = HashMap::with_capacity((d + 32) * (d + 32));
+    for i in 0..vecs.len() {
+        if vecs[i] == [0i64; 16] { continue; }
+        for j in 0..i {
+            if vecs[j] == [0i64; 16] { continue; }
+            if let Some((sp, _)) = sign_norm16(add16(&vecs[i], &vecs[j])) {
+                if !vset.contains_key(&sp) {
+                    pair_map.entry(sp).or_insert((i, j, 1));
+                }
+            }
+            if let Some((sm, _)) = sign_norm16(sub16(&vecs[i], &vecs[j])) {
+                if !vset.contains_key(&sm) {
+                    pair_map.entry(sm).or_insert((i, j, -1));
+                }
+            }
+        }
+    }
+
+    let mut gates: Vec<Gate> = Vec::with_capacity(cutoff.min(64));
+    let mut d1_buf: Vec<Vec16> = Vec::with_capacity(32);
+    let mut hits: HashMap<Vec16, usize> = HashMap::with_capacity(256);
+
+    let emit_wire = |nv: Vec16,
+                     a: usize,
+                     b: usize,
+                     sgn: i8,
+                     vecs: &mut Vec<Vec16>,
+                     vec_sign: &mut Vec<i8>,
+                     vset: &mut HashMap<Vec16, usize>,
+                     gates: &mut Vec<Gate>,
+                     pair_map: &mut HashMap<Vec16, (usize, usize, i8)>,
+                     unsolved: &mut HashMap<Vec16, Vec<(usize, i8)>>,
+                     outputs: &mut [(usize, i8)]| {
+        let idx = vecs.len();
+        let raw = if sgn >= 0 { add16(&vecs[a], &vecs[b]) } else { sub16(&vecs[a], &vecs[b]) };
+        let (_, rsgn) = sign_norm16(raw).unwrap();
+        let ca = rsgn * vec_sign[a];
+        let cb = rsgn * sgn * vec_sign[b];
+        let (ga, gb, gsign, wsgn) = match (ca, cb) {
+            (1, 1) => (a, b, 1i8, 1i8),
+            (1, -1) => (a, b, -1i8, 1i8),
+            (-1, 1) => (b, a, -1i8, 1i8),
+            (-1, -1) => (a, b, 1i8, -1i8),
+            _ => unreachable!(),
+        };
+        gates.push(Gate { a: ga, b: gb, sign: gsign });
+        vecs.push(nv);
+        vec_sign.push(wsgn);
+        vset.insert(nv, idx);
+        pair_map.remove(&nv);
+        if let Some(tgts) = unsolved.remove(&nv) {
+            for (r, tsgn) in tgts {
+                outputs[r] = (idx, tsgn * wsgn);
+            }
+        }
+        let vn = vecs[idx];
+        for j in 0..idx {
+            if vecs[j] == [0i64; 16] { continue; }
+            if let Some((sp, _)) = sign_norm16(add16(&vn, &vecs[j])) {
+                if !vset.contains_key(&sp) {
+                    pair_map.entry(sp).or_insert((idx, j, 1));
+                }
+            }
+            if let Some((sm, _)) = sign_norm16(sub16(&vn, &vecs[j])) {
+                if !vset.contains_key(&sm) {
+                    pair_map.entry(sm).or_insert((idx, j, -1));
+                }
+            }
+        }
+    };
+
+    while !unsolved.is_empty() {
+        if gates.len() >= cutoff {
+            return None;
+        }
+        d1_buf.clear();
+        for &tv in unsolved.keys() {
+            if pair_map.contains_key(&tv) {
+                d1_buf.push(tv);
+            }
+        }
+        if !d1_buf.is_empty() {
+            let pick = if d1_buf.len() == 1 { d1_buf[0] } else { d1_buf[rng.gen_range(0..d1_buf.len())] };
+            let (a, b, sgn) = pair_map[&pick];
+            emit_wire(pick, a, b, sgn, &mut vecs, &mut vec_sign, &mut vset, &mut gates, &mut pair_map, &mut unsolved, &mut outputs);
+            continue;
+        }
+
+        hits.clear();
+        for &tv in unsolved.keys() {
+            for vj in &vecs {
+                if *vj == [0i64; 16] { continue; }
+                if let Some((dp, _)) = sign_norm16(add16(&tv, vj)) {
+                    if pair_map.contains_key(&dp) {
+                        *hits.entry(dp).or_insert(0) += 1;
+                    }
+                }
+                if let Some((dm, _)) = sign_norm16(sub16(&tv, vj)) {
+                    if pair_map.contains_key(&dm) {
+                        *hits.entry(dm).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        if !hits.is_empty() {
+            let mut scored: Vec<(usize, Vec16)> = hits.iter().map(|(&k, &sc)| (sc, k)).collect();
+            scored.sort_unstable_by(|x, y| y.0.cmp(&x.0));
+            let best_sc = scored[0].0;
+            let min_sc = if allow_subopt { best_sc.saturating_sub(1).max(1) } else { best_sc };
+            let mut end = 0usize;
+            while end < scored.len() && end < top_k.max(1) && scored[end].0 >= min_sc {
+                end += 1;
+            }
+            let chosen = if end <= 1 { scored[0].1 } else { scored[rng.gen_range(0..end)].1 };
+            let (a, b, sgn) = pair_map[&chosen];
+            emit_wire(chosen, a, b, sgn, &mut vecs, &mut vec_sign, &mut vset, &mut gates, &mut pair_map, &mut unsolved, &mut outputs);
+            continue;
+        }
+
+        let (&best_tv, _) = unsolved.iter().min_by_key(|(v, _)| l1_16(v))?;
+        let best_l1 = l1_16(&best_tv);
+        let mut cands3: Vec<(i64, Vec16)> = Vec::new();
+        for &pk in pair_map.keys() {
+            if l1_16(&pk) > best_l1 + 6 { continue; }
+            let d1v = l1_16(&sub16(&best_tv, &pk)).min(l1_16(&add16(&best_tv, &pk)));
+            if d1v < best_l1 {
+                cands3.push((d1v, pk));
+            }
+        }
+        if cands3.is_empty() {
+            return None;
+        }
+        cands3.sort_unstable_by_key(|x| x.0);
+        let lim = top_k.max(1).min(cands3.len());
+        let chosen = if lim == 1 { cands3[0].1 } else { cands3[rng.gen_range(0..lim)].1 };
+        let (a, b, sgn) = pair_map[&chosen];
+        emit_wire(chosen, a, b, sgn, &mut vecs, &mut vec_sign, &mut vset, &mut gates, &mut pair_map, &mut unsolved, &mut outputs);
+    }
+
+    Some(QCircuit {
+        n_in: d,
+        gates,
+        outputs,
+        out_shifts: vec![0i32; m],
+    })
+}
+
+/// Replay a QCircuit on CoB basis rows e_0..e_{d-1} to recover the exact integer ALT matrix.
+fn circuit_to_alt_sms(circ: &QCircuit, m_rows: usize, d: usize) -> SmsMatrix {
+    let mut basis: Vec<Vec<i64>> = Vec::with_capacity(d + circ.gates.len());
+    for j in 0..d {
+        let mut e = vec![0i64; d];
+        e[j] = 1;
+        basis.push(e);
+    }
+    for g in &circ.gates {
+        let mut v = vec![0i64; d];
+        for c in 0..d {
+            v[c] = if g.sign >= 0 { basis[g.a][c] + basis[g.b][c] } else { basis[g.a][c] - basis[g.b][c] };
+        }
+        basis.push(v);
+    }
+    let mut data = vec![BigRat::zero(); m_rows * d];
+    for (r, &(sig, sgn)) in circ.outputs.iter().enumerate() {
+        for c in 0..d {
+            let val = basis[sig][c] * (sgn as i64);
+            if val != 0 {
+                data[r * d + c] = BigRat::from_i64(val);
+            }
+        }
+    }
+    SmsMatrix { rows: m_rows, cols: d, kind: 'Q', data }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_cob_ambient_q(
+    matrix_path: &Path,
+    transpose: bool,
+    cob_init_path: Option<&Path>,
+    d: usize,
+    eval_only: bool,
+    trials: usize,
+    time_budget_s: u64,
+    threads: usize,
+    seed: u64,
+    visualis_spool: Option<&Path>,
+    no_telemetry: bool,
+    experiment_id: Option<&str>,
+    out_prefix: Option<&Path>,
+) -> Result<()> {
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    let raw = SmsMatrix::from_file(matrix_path)?;
+    let mat = if transpose { raw.transpose() } else { raw };
+    let (m_int, scale_exp) = rat_matrix_to_dyadic_scaled(&mat)?;
+    let m_rows = mat.rows;
+    let k = mat.cols;
+    if k > 16 {
+        bail!("cob-ambient-q supports cols <= 16, got {k}");
+    }
+    if d < k || d >= m_rows {
+        bail!("require {k} <= d < {m_rows}, got d={d}");
+    }
+    let scale_rat = BigRat::from_i64(1i64 << scale_exp);
+    let m_v16: Vec<Vec16> = m_int.iter().map(|r| to_vec16(r)).collect();
+
+    let cob_init: Option<Vec<Vec16>> = if let Some(cp) = cob_init_path {
+        let cm = SmsMatrix::from_file(cp)?;
+        if cm.rows != d || cm.cols != k {
+            bail!("cob_init dims {}x{} != {d}x{k}", cm.rows, cm.cols);
+        }
+        let mut rows = Vec::with_capacity(d);
+        for r in 0..d {
+            let mut v = [0i64; 16];
+            for c in 0..k {
+                let sv = cm.data[r * k + c].mul(&scale_rat);
+                v[c] = sv.to_i64().context("cob_init entry not integer at matrix scale")?;
+            }
+            rows.push(v);
+        }
+        Some(rows)
+    } else {
+        None
+    };
+
+    let rem_dim = m_rows - d;
+    if eval_only {
+        let ci = cob_init.as_ref().context("--eval-only requires --cob-init")?;
+        let t0 = Instant::now();
+        let best_q = AtomicUsize::new(usize::MAX);
+        let best_circ: std::sync::Mutex<Option<QCircuit>> = std::sync::Mutex::new(None);
+        let nt = threads.max(1).min(trials.max(1));
+        let per = (trials.max(1) + nt - 1) / nt;
+        thread::scope(|s| {
+            let mut hs = Vec::new();
+            for tid in 0..nt {
+                let bq = &best_q;
+                let bc = &best_circ;
+                let ci_ref = ci;
+                let m_ref = &m_v16;
+                hs.push(s.spawn(move || {
+                    let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul(tid as u64 + 1));
+                    for t in 0..per {
+                        let cur = bq.load(Ordering::Relaxed);
+                        let topk = [1, 2, 3, 5, 8, 12][t % 6];
+                        if let Some(c) = solve_once_ambient_16d(ci_ref, m_ref, &mut rng, topk, (t & 1) == 0, cur) {
+                            let q = c.gates.len();
+                            if q < bq.load(Ordering::Relaxed) {
+                                let mut g = bc.lock().unwrap();
+                                if q < bq.load(Ordering::Relaxed) {
+                                    bq.store(q, Ordering::Relaxed);
+                                    *g = Some(c);
+                                }
+                            }
+                        }
+                    }
+                }));
+            }
+            for h in hs { h.join().unwrap(); }
+        });
+        let circ = best_circ.into_inner().unwrap().context("ambient-16D failed to synthesize a circuit")?;
+        let alt_sms = circuit_to_alt_sms(&circ, m_rows, d);
+        let mut cob_data = vec![BigRat::zero(); d * k];
+        for i in 0..d {
+            for j in 0..k {
+                if ci[i][j] != 0 {
+                    cob_data[i * k + j] = BigRat::from_i64(ci[i][j]).div(&scale_rat);
+                }
+            }
+        }
+        let cob_sms = SmsMatrix { rows: d, cols: k, kind: 'Q', data: cob_data };
+        verify_alt_cob_exact_q(&alt_sms, &cob_sms, &mat)?;
+        verify_circuit_exact_q(&circ, &alt_sms, true)?;
+        let (slp_text, adds, shifts, _, _) = circ.prune_and_format(true);
+        let q_tot = adds + shifts;
+        let canon = (0..m_rows).filter(|&r| (0..d).filter(|&c| !alt_sms.data[r * d + c].is_zero()).count() == 1).count();
+        println!(
+            "COB-AMBIENT-Q EVAL VERIFIED {}: d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim}) trials={trials} t={:.2}s",
+            matrix_path.display(), q_tot as f64 / rem_dim as f64, t0.elapsed().as_secs_f64()
+        );
+        if let Some(op) = out_prefix {
+            let base = op.to_string_lossy();
+            write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")))?;
+            write_atomic_sms(&cob_sms, Path::new(&format!("{base}-d{d}CoB.sms")))?;
+            write_atomic_text(Path::new(&format!("{base}-d{d}ALT.slp")), &slp_text)?;
+            let summary = json!({
+                "rank": m_rows, "d": d, "rem_dim": rem_dim,
+                "q_total": q_tot, "adds": adds, "shifts": shifts, "canon": canon,
+                "c_leg_exact": format!("{q_tot}/{rem_dim}"),
+                "c_leg": q_tot as f64 / rem_dim as f64,
+                "trials": trials, "elapsed_s": t0.elapsed().as_secs_f64(),
+                "mode": "ambient-16d-eval"
+            });
+            write_atomic_text(Path::new(&format!("{base}-d{d}-best.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
+        }
+        return Ok(());
+    }
+
+    let mut h_map: HashMap<Vec16, usize> = HashMap::new();
+    for i in 0..m_rows {
+        for j in (i + 1)..m_rows {
+            if let Some((sp, _)) = sign_norm16(add16(&m_v16[i], &m_v16[j])) {
+                *h_map.entry(sp).or_insert(0) += 1;
+            }
+            if let Some((sm, _)) = sign_norm16(sub16(&m_v16[i], &m_v16[j])) {
+                *h_map.entry(sm).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut h_sorted: Vec<(Vec16, usize)> = h_map.into_iter().filter(|(_, c)| *c >= 2).collect();
+    h_sorted.sort_unstable_by_key(|(v, c)| (std::cmp::Reverse(*c), l1_16(v)));
+    let h4_count = h_sorted.iter().filter(|(_, c)| *c >= 4).count();
+    let mut pool: Vec<Vec16> = Vec::with_capacity(m_rows + h_sorted.len());
+    for &r in &m_v16 {
+        if let Some((nv, _)) = sign_norm16(r) {
+            if !pool.contains(&nv) {
+                pool.push(nv);
+            }
+        }
+    }
+    let m_pool = pool.len();
+    for (hv, _) in &h_sorted {
+        if !pool.contains(hv) {
+            pool.push(*hv);
+        }
+    }
+
+    println!(
+        "COB-AMBIENT-Q start {} ({m_rows}x{k}) d={d} (R-d={rem_dim}) pool={} (M={m_pool}, H={}, H4={h4_count}) threads={threads} budget={time_budget_s}s",
+        matrix_path.display(), pool.len(), h_sorted.len()
+    );
+
+    let spool_opt = if no_telemetry {
+        None
+    } else if let Some(sp) = visualis_spool {
+        Some(sp.to_path_buf())
+    } else {
+        crate::telemetry::configured_spool()?
+    };
+    let publisher: Option<crate::telemetry::Publisher> = if let Some(ref spool) = spool_opt {
+        let eid = experiment_id
+            .map(str::to_string)
+            .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| format!("cob-ambient-q-d{d}-{}", crate::telemetry::id()));
+        let title = format!("4x4:{m_rows} Z[1/2] Ambient-16D d={d} ({})", matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M"));
+        let def = cob_q_definition(&eid, &title, d, m_rows, rem_dim, &matrix_path.display().to_string(), true);
+        let p = crate::telemetry::Publisher::open_definition(spool, def)?;
+        if let Ok(run_id) = std::env::var("A2_RUN_ID") {
+            if !run_id.trim().is_empty() {
+                let _ = write_atomic_text(Path::new(".a2/mv-experiment"), &format!("{} {eid}\n", run_id.trim()));
+            }
+        }
+        Some(p)
+    } else {
+        None
+    };
+
+    let best_q = AtomicUsize::new(usize::MAX);
+    let best_canon = AtomicUsize::new(0);
+    let total_eval = AtomicUsize::new(0);
+    let stop_flag = AtomicBool::new(false);
+    let save_lock = std::sync::Mutex::new(());
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(time_budget_s.max(1));
+    let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|dir| dir.parent()).map(|s| s.join(".a2/stop"));
+    let last_mv_ns = std::sync::atomic::AtomicU64::new(0);
+
+    if let Some(ref ci) = cob_init {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut init_best: Option<QCircuit> = None;
+        for t in 0..64 {
+            let cur = best_q.load(Ordering::Relaxed);
+            if let Some(c) = solve_once_ambient_16d(ci, &m_v16, &mut rng, [1, 2, 3, 5, 8][t % 5], (t & 1) == 0, cur) {
+                let q = c.gates.len();
+                if q < cur {
+                    best_q.store(q, Ordering::Relaxed);
+                    init_best = Some(c);
+                }
+            }
+        }
+        if let Some(c) = init_best {
+            let alt_sms = circuit_to_alt_sms(&c, m_rows, d);
+            let mut cob_data = vec![BigRat::zero(); d * k];
+            for i in 0..d {
+                for j in 0..k {
+                    if ci[i][j] != 0 {
+                        cob_data[i * k + j] = BigRat::from_i64(ci[i][j]).div(&scale_rat);
+                    }
+                }
+            }
+            let cob_sms = SmsMatrix { rows: d, cols: k, kind: 'Q', data: cob_data };
+            verify_alt_cob_exact_q(&alt_sms, &cob_sms, &mat).context("ambient cob_init ALT*CoB==M failed")?;
+            verify_circuit_exact_q(&c, &alt_sms, true).context("ambient cob_init SLP failed")?;
+            let (slp_text, adds, shifts, _, _) = c.prune_and_format(true);
+            let q_tot = adds + shifts;
+            best_q.store(q_tot, Ordering::Relaxed);
+            let canon = (0..m_rows).filter(|&r| (0..d).filter(|&cc| !alt_sms.data[r * d + cc].is_zero()).count() == 1).count();
+            best_canon.store(canon, Ordering::Relaxed);
+            println!(
+                "COB-AMBIENT-Q init VERIFIED: d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
+                q_tot as f64 / rem_dim as f64
+            );
+            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, q_tot, canon, 0);
+            if let Some(op) = out_prefix {
+                let base = op.to_string_lossy();
+                let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
+                let _ = write_atomic_sms(&cob_sms, Path::new(&format!("{base}-d{d}CoB.sms")));
+                let _ = write_atomic_text(Path::new(&format!("{base}-d{d}ALT.slp")), &slp_text);
+            }
+        }
+    }
+
+    let nt = threads.max(1);
+    thread::scope(|s| {
+        let mut hs = Vec::new();
+        for tid in 0..nt {
+            let m_ref = &m_v16;
+            let mat_ref = &mat;
+            let pool_ref = &pool;
+            let ci_ref = &cob_init;
+            let bq_ref = &best_q;
+            let bc_ref = &best_canon;
+            let te_ref = &total_eval;
+            let stop_ref = &stop_flag;
+            let lock_ref = &save_lock;
+            let sp_ref = &stop_path;
+            let sr_ref = &scale_rat;
+            let pub_ref = &publisher;
+            let lmv_ref = &last_mv_ns;
+            hs.push(s.spawn(move || {
+                let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul(tid as u64 + 1));
+                let mut cur_cob: Vec<Vec16> = if let Some(ci) = ci_ref {
+                    ci.clone()
+                } else {
+                    let mut idxs: Vec<usize> = (0..m_pool).collect();
+                    for i in (1..idxs.len()).rev() {
+                        let j = rng.gen_range(0..=i);
+                        idxs.swap(i, j);
+                    }
+                    idxs.into_iter().take(d).map(|i| pool_ref[i]).collect()
+                };
+                let mut local_eval = 0usize;
+                let mut local_best_q = bq_ref.load(Ordering::Relaxed);
+                while !stop_ref.load(Ordering::Relaxed) {
+                    if (local_eval & 0xf) == 0 {
+                        if Instant::now() >= deadline {
+                            stop_ref.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if tid == 0 {
+                            if let Some(sp) = sp_ref.as_deref() {
+                                if sp.exists() {
+                                    stop_ref.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                            let now_ms = start.elapsed().as_millis() as u64;
+                            let prev_ms = lmv_ref.load(Ordering::Relaxed);
+                            if now_ms.saturating_sub(prev_ms) >= 30_000 {
+                                lmv_ref.store(now_ms, Ordering::Relaxed);
+                                emit_cob_q_telemetry(
+                                    pub_ref, "running", start.elapsed().as_secs_f64(), rem_dim,
+                                    bq_ref.load(Ordering::Relaxed), bc_ref.load(Ordering::Relaxed), te_ref.load(Ordering::Relaxed),
+                                );
+                            }
+                        }
+                    }
+                    let cand = if (local_eval & 0x1ff) == 0 {
+                        if let Some(ci) = ci_ref {
+                            if rng.gen_bool(0.5) {
+                                let mut c = ci.clone();
+                                let pos = rng.gen_range(0..d);
+                                let ni = rng.gen_range(0..pool_ref.len());
+                                c[pos] = pool_ref[ni];
+                                c
+                            } else {
+                                let mut idxs: Vec<usize> = (0..m_pool).collect();
+                                for i in (1..idxs.len()).rev() {
+                                    let j = rng.gen_range(0..=i);
+                                    idxs.swap(i, j);
+                                }
+                                idxs.into_iter().take(d).map(|i| pool_ref[i]).collect()
+                            }
+                        } else {
+                            let mut idxs: Vec<usize> = (0..m_pool).collect();
+                            for i in (1..idxs.len()).rev() {
+                                let j = rng.gen_range(0..=i);
+                                idxs.swap(i, j);
+                            }
+                            idxs.into_iter().take(d).map(|i| pool_ref[i]).collect()
+                        }
+                    } else {
+                        let mut c = cur_cob.clone();
+                        let swaps = rng.gen_range(1..=2);
+                        for _ in 0..swaps {
+                            let pos = rng.gen_range(0..d);
+                            let pick_h = rng.gen_bool(0.35) && pool_ref.len() > m_pool;
+                            let ni = if pick_h {
+                                let h_len = pool_ref.len() - m_pool;
+                                let lim = if rng.gen_bool(0.7) && h4_count > 0 { h4_count.min(h_len) } else { h_len };
+                                m_pool + rng.gen_range(0..lim)
+                            } else {
+                                rng.gen_range(0..m_pool)
+                            };
+                            c[pos] = pool_ref[ni];
+                        }
+                        c
+                    };
+                    local_eval += 1;
+                    if (local_eval & 0x3f) == 0 {
+                        te_ref.fetch_add(0x40, Ordering::Relaxed);
+                    }
+                    let mut dup = false;
+                    for i in 0..d {
+                        for j in (i + 1)..d {
+                            if cand[i] == cand[j] { dup = true; break; }
+                        }
+                        if dup { break; }
+                    }
+                    if dup { continue; }
+                    let cur_bq = bq_ref.load(Ordering::Relaxed);
+                    let cutoff = cur_bq.saturating_add(4);
+                    let mut best_c: Option<QCircuit> = None;
+                    let mut best_g = usize::MAX;
+                    for t in 0..4 {
+                        if let Some(c) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5][t], (t & 1) == 0, best_g.min(cutoff)) {
+                            let g = c.gates.len();
+                            if g < best_g {
+                                best_g = g;
+                                best_c = Some(c);
+                            }
+                        }
+                    }
+                    if let Some(c) = best_c {
+                        let g = c.gates.len();
+                        if g <= local_best_q + 2 {
+                            cur_cob = cand.clone();
+                            if g < local_best_q {
+                                local_best_q = g;
+                            }
+                        }
+                        if g < bq_ref.load(Ordering::Relaxed) {
+                            let mut win_c = c;
+                            let mut win_g = g;
+                            for t in 0..16 {
+                                if let Some(c2) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5, 8][t % 5], (t & 1) == 0, win_g) {
+                                    if c2.gates.len() < win_g {
+                                        win_g = c2.gates.len();
+                                        win_c = c2;
+                                    }
+                                }
+                            }
+                            let _guard = lock_ref.lock().unwrap();
+                            if win_g < bq_ref.load(Ordering::Relaxed) {
+                                let alt_sms = circuit_to_alt_sms(&win_c, m_rows, d);
+                                let mut cob_data = vec![BigRat::zero(); d * k];
+                                for i in 0..d {
+                                    for j in 0..k {
+                                        if cand[i][j] != 0 {
+                                            cob_data[i * k + j] = BigRat::from_i64(cand[i][j]).div(sr_ref);
+                                        }
+                                    }
+                                }
+                                let cob_sms = SmsMatrix { rows: d, cols: k, kind: 'Q', data: cob_data };
+                                if verify_alt_cob_exact_q(&alt_sms, &cob_sms, mat_ref).is_ok()
+                                    && verify_circuit_exact_q(&win_c, &alt_sms, true).is_ok()
+                                {
+                                    let (slp_text, adds, shifts, _, _) = win_c.prune_and_format(true);
+                                    let q_tot = adds + shifts;
+                                    bq_ref.store(q_tot, Ordering::Relaxed);
+                                    let el = start.elapsed().as_secs_f64();
+                                    let ev = te_ref.load(Ordering::Relaxed) + (local_eval & 0x3f);
+                                    let canon = (0..m_rows).filter(|&r| (0..d).filter(|&cc| !alt_sms.data[r * d + cc].is_zero()).count() == 1).count();
+                                    bc_ref.store(canon, Ordering::Relaxed);
+                                    println!(
+                                        "[t={el:.1}s eval={ev}] COB-AMBIENT-Q BEST d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
+                                        q_tot as f64 / rem_dim as f64
+                                    );
+                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, q_tot, canon, ev);
+                                    if let Some(op) = out_prefix {
+                                        let base = op.to_string_lossy();
+                                        let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
+                                        let _ = write_atomic_sms(&cob_sms, Path::new(&format!("{base}-d{d}CoB.sms")));
+                                        let _ = write_atomic_text(Path::new(&format!("{base}-d{d}ALT.slp")), &slp_text);
+                                        let summary = json!({
+                                            "rank": m_rows, "d": d, "rem_dim": rem_dim,
+                                            "q_total": q_tot, "adds": adds, "shifts": shifts, "canon": canon,
+                                            "c_leg_exact": format!("{q_tot}/{rem_dim}"),
+                                            "c_leg": q_tot as f64 / rem_dim as f64,
+                                            "evals": ev, "elapsed_s": el,
+                                            "mode": "ambient-16d"
+                                        });
+                                        let _ = write_atomic_text(Path::new(&format!("{base}-d{d}-best.json")), &(serde_json::to_string_pretty(&summary).unwrap() + "\n"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                te_ref.fetch_add(local_eval & 0x3f, Ordering::Relaxed);
+            }));
+        }
+        for h in hs { h.join().unwrap(); }
+    });
+    let ev = total_eval.load(Ordering::Relaxed);
+    let el = start.elapsed().as_secs_f64();
+    let bq = best_q.load(Ordering::Relaxed);
+    let bc = best_canon.load(Ordering::Relaxed);
+    let stopped = stop_path.as_deref().is_some_and(|p| p.exists());
+    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, bq, bc, ev);
+    drop(publisher);
+    println!("COB-AMBIENT-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
+    if stopped {
+        std::process::exit(75);
+    }
+    Ok(())
+}
