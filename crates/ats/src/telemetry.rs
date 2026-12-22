@@ -7,6 +7,7 @@ use crate::policy::Method;
 pub fn now()->String{Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)}
 pub fn id()->String{use rand::RngCore;let mut b=[0u8;16];rand::rngs::OsRng.fill_bytes(&mut b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;b.iter().map(|b|format!("{b:02x}")).collect()}
 pub fn configured_spool()->Result<Option<PathBuf>>{
+    if let Some(p)=std::env::var_os("VISUALIS_SPOOL"){return Ok((!p.is_empty()).then(||PathBuf::from(p)));}
     if let Some(p)=std::env::var_os("MV_SPOOL"){return Ok((!p.is_empty()).then(||PathBuf::from(p)));}
     let Some(home)=std::env::var_os("HOME") else{return Ok(None)};
     let p=PathBuf::from(home).join(".config/machina-visualis/source.env");

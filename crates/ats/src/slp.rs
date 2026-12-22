@@ -3,14 +3,18 @@
 //! alternative-basis (CoB) optimization.
 
 use crate::algebra::{BigRat, BigUint};
+use crate::telemetry::{self, Publisher};
 use anyhow::{bail, Context, Result};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SmsMatrix {
@@ -1185,75 +1189,265 @@ fn apply_basis_swap(m_alt: &mut [u16], basis_rows: &mut [usize; 16], slot: usize
     basis_rows[slot] = r_idx;
 }
 
-/// Optimize a single square d=16 alternative basis B for an (R x 16) F2 matrix M so that
-/// M = M_alt * B, minimizing core XOR gates of M_alt (and breaking ties by CoB gates of B).
-fn find_best_sq_cob_f2(
+fn write_atomic_text(path: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", telemetry::id()));
+    let mut f = fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+    let res = (|| -> Result<()> {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn write_atomic_sms(mat: &SmsMatrix, path: &Path) -> Result<()> {
+    let mut out = format!("{} {} {}\n", mat.rows, mat.cols, mat.kind);
+    for r in 0..mat.rows {
+        for c in 0..mat.cols {
+            let v = mat.at(r, c);
+            if !v.is_zero() {
+                out.push_str(&format!("{} {} {}\n", r + 1, c + 1, fmt_rat(v)));
+            }
+        }
+    }
+    out.push_str("0 0 0\n");
+    write_atomic_text(path, &out)
+}
+
+fn stop_requested() -> bool {
+    Path::new(".a2/stop").exists()
+}
+
+fn register_a2_mv_experiment(experiment_id: &str) -> Result<()> {
+    if let Ok(run_id) = std::env::var("A2_RUN_ID") {
+        if !run_id.trim().is_empty() {
+            let p = Path::new(".a2/mv-experiment");
+            write_atomic_text(p, &format!("{} {experiment_id}\n", run_id.trim()))?;
+        }
+    }
+    Ok(())
+}
+
+fn cob_f2_definition(experiment_id: &str, title: &str, d: usize, rank: usize, floor_core: usize, source: &str) -> Value {
+    let num = |id: &str, label: &str, unit: &str, nullable: bool, precision: u64| {
+        json!({"id": id, "type": "number", "label": label, "unit": unit, "nullable": nullable, "precision": precision})
+    };
+    let int_dim = |id: &str, label: &str, min: u64| {
+        json!({"id": id, "type": "integer", "domain": "discrete", "min": min, "quantization": 1, "label": label})
+    };
+    let mut def = json!({
+        "protocol_version": 1,
+        "experiment_id": experiment_id,
+        "version": 1,
+        "title": title,
+        "description": format!("Alternative-basis F2 CoB search (d={d}, rank={rank}, distinct-row floor={floor_core}) on {source}. Verified exact Brent + all 6 SLPs at every checkpoint."),
+        "datasets": [
+            {
+                "id": "cob-progress-v1",
+                "mode": "append",
+                "dimensions": [
+                    {"id": "time", "type": "time", "domain": "temporal"},
+                    num("elapsed_s", "Elapsed", "s", false, 1),
+                    int_dim("best_core", "Best core XORs", 0),
+                    num("best_c", "Leading constant C", "", false, 6),
+                    int_dim("best_l", "L core XORs", 0),
+                    int_dim("best_r", "R core XORs", 0),
+                    int_dim("best_p", "P core XORs", 0),
+                    int_dim("best_cob", "CoB XORs", 0),
+                    int_dim("best_one_shot", "One-shot n=4 XORs", 0),
+                    int_dim("bases_evaluated", "Bases evaluated", 0),
+                    num("bases_per_s", "Bases/s", "bases/s", true, 1)
+                ]
+            },
+            {
+                "id": "cob-kpis-v1",
+                "mode": "snapshot",
+                "dimensions": [
+                    int_dim("best_core", "Best core XORs", 0),
+                    int_dim("floor_core", "Exact distinct-row floor", 0),
+                    int_dim("gap_to_floor", "Gap to floor", 0),
+                    num("best_c", "Leading constant C", "", false, 6),
+                    {"id": "best_c_exact", "type": "string", "label": "Exact C"},
+                    int_dim("best_l", "L core XORs", 0),
+                    int_dim("best_r", "R core XORs", 0),
+                    int_dim("best_p", "P core XORs", 0),
+                    int_dim("best_cob", "CoB XORs", 0),
+                    int_dim("best_one_shot", "One-shot n=4 XORs", 0),
+                    int_dim("bases_evaluated", "Bases evaluated", 0),
+                    num("bases_per_s", "Bases/s", "bases/s", true, 1),
+                    {"id": "a2_run_id", "type": "string", "label": "A2 run"}
+                ]
+            },
+            {
+                "id": "cob-legs-v1",
+                "mode": "snapshot",
+                "dimensions": [
+                    {"id": "leg", "type": "string", "domain": "categorical", "label": "Leg"},
+                    int_dim("core_ops", "Core XORs", 0),
+                    int_dim("floor_ops", "Floor XORs", 0),
+                    int_dim("gap_ops", "Slack vs floor", 0),
+                    int_dim("cob_ops", "CoB XORs", 0)
+                ]
+            }
+        ],
+        "widgets": [
+            {"id": "kpi-summary", "title": "Current verified best", "kind": "table", "datasets": ["cob-kpis-v1"]},
+            {"id": "leg-breakdown", "title": "Per-leg core vs floor & CoB", "kind": "table", "datasets": ["cob-legs-v1"]},
+            {
+                "id": "core-progress",
+                "title": "Best verified core XORs",
+                "kind": "chart",
+                "datasets": ["cob-progress-v1"],
+                "option": {
+                    "xAxis": {"type": "value", "name": "Elapsed (s)"},
+                    "yAxis": {"type": "value", "scale": true, "minInterval": 1, "name": "XORs"},
+                    "series": [{
+                        "name": "Best core XORs",
+                        "type": "line",
+                        "step": "end",
+                        "showSymbol": true,
+                        "encode": {"x": "elapsed_s", "y": "best_core"},
+                        "markLine": {"silent": true, "symbol": "none", "data": [{"yAxis": floor_core, "name": "Floor"}]}
+                    }]
+                }
+            },
+            {
+                "id": "c-progress",
+                "title": "Leading constant C (and rate)",
+                "kind": "chart",
+                "datasets": ["cob-progress-v1"],
+                "option": {
+                    "xAxis": {"type": "value", "name": "Elapsed (s)"},
+                    "yAxis": [
+                        {"type": "value", "scale": true, "name": "C"},
+                        {"type": "value", "position": "right", "min": 0, "name": "bases/s"}
+                    ],
+                    "series": [
+                        {"name": "Leading constant C", "type": "line", "step": "end", "showSymbol": true, "yAxisIndex": 0, "encode": {"x": "elapsed_s", "y": "best_c"}},
+                        {"name": "Bases/s", "type": "line", "showSymbol": false, "yAxisIndex": 1, "encode": {"x": "elapsed_s", "y": "bases_per_s"}}
+                    ]
+                }
+            }
+        ],
+        "layout": [
+            {
+                "title": format!("4x4:{rank} F2 CoB (d={d})"),
+                "panels": [
+                    {"title": "Verified state", "columns": 2, "widgets": ["kpi-summary", "leg-breakdown"]},
+                    {"title": "Convergence", "columns": 2, "widgets": ["core-progress", "c-progress"]}
+                ]
+            }
+        ]
+    });
+    if let Ok(sess) = std::env::var("A2_SESSION") {
+        if mv_protocol::valid_id(&sess) {
+            def["session"] = json!({"id": sess, "title": title});
+        }
+    }
+    def
+}
+
+fn naive_excess_u16(m_alt: &[u16]) -> usize {
+    let mut s = 0usize;
+    for &v in m_alt {
+        let p = v.count_ones() as usize;
+        if p > 1 {
+            s += p - 1;
+        }
+    }
+    s
+}
+
+#[derive(Clone)]
+struct SqLegBest {
+    gates: usize,
+    cob_w: usize,
+    m_alt: Vec<u16>,
+    b_mat: [u16; 16],
+    alt_circ: F2Circuit,
+}
+
+#[derive(Clone)]
+struct RectLegBest {
+    gates: usize,
+    resid_excess: usize,
+    cob_w: usize,
+    m_alt: Vec<u64>,
+    cob_rows: Vec<u16>,
+    alt_circ: F2Circuit,
+}
+
+fn random_invertible_basis(m_rows: &[u16], rng: &mut StdRng) -> ([usize; 16], [u16; 16], [u16; 16]) {
+    let r = m_rows.len();
+    let mut perm: Vec<usize> = (0..r).collect();
+    for i in (1..r).rev() {
+        let j = rng.gen_range(0..=i);
+        perm.swap(i, j);
+    }
+    let mut basis_rows = [0usize; 16];
+    let mut basis_mat = [0u16; 16];
+    let mut rank = 0usize;
+    let mut piv_rows = [0u16; 16];
+    for &idx in &perm {
+        let mut v = m_rows[idx];
+        for p in 0..rank {
+            let lsb = piv_rows[p].trailing_zeros();
+            if (v >> lsb) & 1 == 1 {
+                v ^= piv_rows[p];
+            }
+        }
+        if v != 0 {
+            piv_rows[rank] = v;
+            basis_mat[rank] = m_rows[idx];
+            basis_rows[rank] = idx;
+            rank += 1;
+            if rank == 16 {
+                break;
+            }
+        }
+    }
+    assert_eq!(rank, 16, "matrix must have full rank 16");
+    let b_inv = invert_f2_16(&basis_mat).expect("basis must be invertible");
+    (basis_rows, basis_mat, b_inv)
+}
+
+/// Run one parallel chunk of square d=16 basis exploration for a single leg.
+fn search_sq_chunk(
     m_rows: &[u16],
-    restarts: usize,
+    batch_restarts: usize,
     swaps: usize,
-    bp_runs: usize,
     threads: usize,
     seed: u64,
-) -> (Vec<u16>, [u16; 16], F2Circuit, F2Circuit) {
+    current_best_gates: usize,
+) -> (Option<SqLegBest>, usize) {
     let r = m_rows.len();
-    let threads = threads.max(1).min(restarts.max(1));
+    let threads = threads.max(1).min(batch_restarts.max(1));
     let next = AtomicUsize::new(0);
-
-    // Parallel restarts of O(R)-per-swap hill climbing by weight, keeping best unique bases by BP.
-    let top_bases: Vec<(usize, [usize; 16], Vec<u16>)> = thread::scope(|scope| {
+    let results: Vec<(Option<SqLegBest>, usize)> = thread::scope(|scope| {
         let mut handles = Vec::with_capacity(threads);
         for tid in 0..threads {
             let next = &next;
             handles.push(scope.spawn(move || {
-                let mut local: Vec<(usize, [usize; 16], Vec<u16>)> = Vec::new();
+                let mut evaluated = 0usize;
+                let mut local_top: Vec<(usize, [usize; 16], Vec<u16>)> = Vec::new();
                 loop {
                     let id = next.fetch_add(1, Ordering::Relaxed);
-                    if id >= restarts {
+                    if id >= batch_restarts {
                         break;
                     }
                     let mut rng = StdRng::seed_from_u64(
                         seed.wrapping_add((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_add(tid as u64),
                     );
-                    // Build random invertible 16-row subset
-                    let mut perm: Vec<usize> = (0..r).collect();
-                    for i in (1..r).rev() {
-                        let j = rng.gen_range(0..=i);
-                        perm.swap(i, j);
-                    }
-                    let mut basis_rows = [0usize; 16];
-                    let mut basis_mat = [0u16; 16];
-                    let mut rank = 0usize;
-                    let mut piv_rows = [0u16; 16];
-                    for &idx in &perm {
-                        let mut v = m_rows[idx];
-                        for p in 0..rank {
-                            let lsb = piv_rows[p].trailing_zeros();
-                            if (v >> lsb) & 1 == 1 {
-                                v ^= piv_rows[p];
-                            }
-                        }
-                        if v != 0 {
-                            piv_rows[rank] = v;
-                            basis_mat[rank] = m_rows[idx];
-                            basis_rows[rank] = idx;
-                            rank += 1;
-                            if rank == 16 {
-                                break;
-                            }
-                        }
-                    }
-                    assert_eq!(rank, 16, "matrix must have full rank 16");
-                    let b_inv = invert_f2_16(&basis_mat).expect("basis must be invertible");
+                    let (mut basis_rows, _, b_inv) = random_invertible_basis(m_rows, &mut rng);
                     let mut m_alt = matmul_f2_m16(m_rows, &b_inv);
-                    let mut cur_w: usize = m_alt
-                        .iter()
-                        .map(|&v| {
-                            let p = v.count_ones() as usize;
-                            if p > 1 { p } else { 0 }
-                        })
-                        .sum();
-
-                    // Steepest-descent / randomized 1-row-swap local search
+                    let mut cur_w = naive_excess_u16(&m_alt);
                     let mut stagnant = 0usize;
                     for _ in 0..swaps {
                         let slot = rng.gen_range(0..16);
@@ -1281,219 +1475,516 @@ fn find_best_sq_cob_f2(
                         } else {
                             stagnant += 1;
                         }
-                        if stagnant > 96 {
+                        if stagnant > 80 {
                             break;
                         }
                     }
-                    // Also count distinct non-canonical targets (should always be R-16 if pairwise distinct)
-                    local.push((cur_w, basis_rows, m_alt));
-                }
-                local.sort_by_key(|x| x.0);
-                local.truncate(6);
-                local
-            }));
-        }
-        let mut all: Vec<(usize, [usize; 16], Vec<u16>)> = handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect();
-        all.sort_by_key(|x| x.0);
-        // Deduplicate by sorted basis_rows
-        let mut seen = HashSet::new();
-        let mut uniq = Vec::new();
-        for item in all {
-            let mut key = item.1;
-            key.sort_unstable();
-            if seen.insert(key) {
-                uniq.push(item);
-                if uniq.len() >= 16 {
-                    break;
-                }
-            }
-        }
-        uniq
-    });
-
-    // Screen top candidate bases with fast BP, then polish winner with full bp_runs.
-    let screen_cfg = BpConfig { runs: 8, slack: 1, prob: 0.4, seed, threads };
-    let mut best_entry: Option<(usize, usize, Vec<u16>, [u16; 16], F2Circuit)> = None;
-    for (_, basis_rows, m_alt) in top_bases {
-        let mut b_mat = [0u16; 16];
-        for (i, &ri) in basis_rows.iter().enumerate() {
-            b_mat[i] = m_rows[ri];
-        }
-        let targets_u64: Vec<u64> = m_alt.iter().map(|&x| x as u64).collect();
-        let circ = bp_optimize_f2(16, &targets_u64, &screen_cfg);
-        let cob_w: usize = b_mat.iter().map(|&x| x.count_ones() as usize).sum();
-        let key = (circ.gate_count(), cob_w);
-        if best_entry.as_ref().map_or(true, |b| key < (b.0, b.1)) {
-            best_entry = Some((circ.gate_count(), cob_w, m_alt, b_mat, circ));
-        }
-    }
-
-    let (_, _, m_alt, b_mat, screen_circ) = best_entry.expect("must find at least one basis");
-    let polish_cfg = BpConfig { runs: bp_runs, slack: 1, prob: 0.5, seed: seed ^ 0xA5A5_5A5A_1234_5678, threads };
-    let targets_u64: Vec<u64> = m_alt.iter().map(|&x| x as u64).collect();
-    let alt_circ = {
-        let c = bp_optimize_f2(16, &targets_u64, &polish_cfg);
-        if c.gate_count() <= screen_circ.gate_count() { c } else { screen_circ }
-    };
-    let b_u64: Vec<u64> = b_mat.iter().map(|&x| x as u64).collect();
-    let cob_circ = bp_optimize_f2(16, &b_u64, &polish_cfg);
-
-    (m_alt, b_mat, alt_circ, cob_circ)
-}
-
-/// Optimize a rectangular d-dimensional (16 < d <= 32) basis B_rect (d x 16) for M (R x 16),
-/// expressing every non-chosen row as a minimum-weight XOR combination of the d chosen rows.
-fn find_best_rect_cob_f2(
-    m_rows: &[u16],
-    d: usize,
-    restarts: usize,
-    seed: u64,
-) -> (Vec<u64>, Vec<u16>, F2Circuit, F2Circuit) {
-    let r = m_rows.len();
-    let extra_k = d - 16;
-    assert!(d > 16 && d <= 32 && d < r, "d must be in (16, min(32, R))");
-
-    let mut best: Option<(usize, usize, Vec<u64>, Vec<u16>)> = None;
-    let mut rng = StdRng::seed_from_u64(seed);
-
-    for _ in 0..restarts.max(1) {
-        // 1. Pick a random 16-row invertible basis B, plus `extra_k` extra rows.
-        let mut perm: Vec<usize> = (0..r).collect();
-        for i in (1..r).rev() {
-            let j = rng.gen_range(0..=i);
-            perm.swap(i, j);
-        }
-        let mut b_rows = [0usize; 16];
-        let mut b_mat = [0u16; 16];
-        let mut rank = 0usize;
-        let mut piv_rows = [0u16; 16];
-        let mut chosen = vec![false; r];
-        for &idx in &perm {
-            let mut v = m_rows[idx];
-            for p in 0..rank {
-                let lsb = piv_rows[p].trailing_zeros();
-                if (v >> lsb) & 1 == 1 {
-                    v ^= piv_rows[p];
-                }
-            }
-            if v != 0 {
-                piv_rows[rank] = v;
-                b_mat[rank] = m_rows[idx];
-                b_rows[rank] = idx;
-                chosen[idx] = true;
-                rank += 1;
-                if rank == 16 {
-                    break;
-                }
-            }
-        }
-        let b_inv = invert_f2_16(&b_mat).expect("invertible basis");
-        let base_alt = matmul_f2_m16(m_rows, &b_inv);
-
-        // Pick extra_k rows greedily with high weight (or random mix) to maximize cancellations.
-        let mut remaining: Vec<usize> = (0..r).filter(|&i| !chosen[i]).collect();
-        remaining.sort_by_key(|&i| std::cmp::Reverse(base_alt[i].count_ones()));
-        let mut extras: Vec<usize> = Vec::with_capacity(extra_k);
-        for _ in 0..extra_k {
-            let pool = remaining.len().min(extra_k + 8);
-            let pick = rng.gen_range(0..pool);
-            let ri = remaining.remove(pick);
-            chosen[ri] = true;
-            extras.push(ri);
-        }
-        let extra_vecs: Vec<u16> = extras.iter().map(|&i| base_alt[i]).collect();
-
-        // Build full cob_rows (d x 16)
-        let mut cob_rows = Vec::with_capacity(d);
-        let mut row_to_slot = vec![usize::MAX; r];
-        for (slot, &ri) in b_rows.iter().enumerate() {
-            cob_rows.push(m_rows[ri]);
-            row_to_slot[ri] = slot;
-        }
-        for (j, &ri) in extras.iter().enumerate() {
-            cob_rows.push(m_rows[ri]);
-            row_to_slot[ri] = 16 + j;
-        }
-
-        // Express each non-chosen row as min-weight combination over the d basis vectors.
-        // For extra_k <= 10, exact enumeration over all 2^extra_k subsets is instant (<= 1024).
-        let exact_span = extra_k <= 10;
-        let mut span: Vec<(u16, u16)> = Vec::new();
-        if exact_span {
-            let n_sub = 1usize << extra_k;
-            span.reserve(n_sub);
-            span.push((0, 0));
-            for mask in 1..n_sub {
-                let lsb = mask.trailing_zeros() as usize;
-                let prev = span[mask ^ (1 << lsb)];
-                span.push((prev.0 ^ extra_vecs[lsb], mask as u16));
-            }
-        }
-
-        let mut m_alt = vec![0u64; r];
-        let mut resid_weight = 0usize;
-        for i in 0..r {
-            if row_to_slot[i] != usize::MAX {
-                m_alt[i] = 1u64 << row_to_slot[i];
-                continue;
-            }
-            let target = base_alt[i];
-            if exact_span {
-                let mut best_w = usize::MAX;
-                let mut best_mask = 0u64;
-                for &(sv, emask) in &span {
-                    let rem = target ^ sv;
-                    let w = rem.count_ones() as usize + emask.count_ones() as usize;
-                    if w < best_w {
-                        best_w = w;
-                        best_mask = (rem as u64) | ((emask as u64) << 16);
+                    evaluated += 1;
+                    // Track up to 3 best distinct-weight candidates per worker
+                    if local_top.len() < 3 || cur_w < local_top.last().unwrap().0 {
+                        local_top.push((cur_w, basis_rows, m_alt));
+                        local_top.sort_by_key(|x| x.0);
+                        local_top.truncate(3);
                     }
                 }
-                m_alt[i] = best_mask;
-                resid_weight += best_w;
-            } else {
-                // Greedy reduction against extra_vecs
-                let mut rem = target;
-                let mut emask = 0u64;
-                loop {
-                    let cur = rem.count_ones() as usize + emask.count_ones() as usize;
-                    let mut best_j = None;
-                    let mut best_nw = cur;
-                    for j in 0..extra_k {
-                        let nrem = rem ^ extra_vecs[j];
-                        let nemask = emask ^ (1u64 << j);
-                        let nw = nrem.count_ones() as usize + nemask.count_ones() as usize;
-                        if nw < best_nw {
-                            best_nw = nw;
-                            best_j = Some(j);
+                // Score each local winner with actual randomized Boyar-Peralta!
+                let mut best: Option<SqLegBest> = None;
+                let mut rng = StdRng::seed_from_u64(seed ^ 0xBEEF_CAFE ^ (tid as u64));
+                let bp_cfg = BpConfig { runs: 1, slack: 1, prob: 0.4, seed: 0, threads: 1 };
+                for (_, basis_rows, m_alt) in local_top {
+                    let targets_u64: Vec<u64> = m_alt.iter().map(|&x| x as u64).collect();
+                    // 1 deterministic + 2 randomized BP trials per candidate basis
+                    let mut best_c = bp_once_f2(16, &targets_u64, &BpConfig { runs: 1, slack: 0, prob: 0.0, seed: 0, threads: 1 }, &mut rng);
+                    for _ in 0..2 {
+                        let c = bp_once_f2(16, &targets_u64, &bp_cfg, &mut rng);
+                        if c.gate_count() < best_c.gate_count() {
+                            best_c = c;
                         }
                     }
-                    if let Some(j) = best_j {
-                        rem ^= extra_vecs[j];
-                        emask ^= 1u64 << j;
-                    } else {
-                        break;
+                    let mut b_mat = [0u16; 16];
+                    for (i, &ri) in basis_rows.iter().enumerate() {
+                        b_mat[i] = m_rows[ri];
+                    }
+                    let cob_w: usize = b_mat.iter().map(|&x| x.count_ones() as usize).sum();
+                    let g = best_c.gate_count();
+                    if g <= current_best_gates.saturating_add(2)
+                        && best.as_ref().map_or(true, |b| (g, cob_w) < (b.gates, b.cob_w))
+                    {
+                        best = Some(SqLegBest { gates: g, cob_w, m_alt, b_mat, alt_circ: best_c });
                     }
                 }
-                let mask = (rem as u64) | (emask << 16);
-                resid_weight += mask.count_ones() as usize;
-                m_alt[i] = mask;
+                (best, evaluated)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut total_eval = 0usize;
+    let mut best: Option<SqLegBest> = None;
+    for (b, e) in results {
+        total_eval += e;
+        if let Some(cand) = b {
+            if best.as_ref().map_or(true, |cur| (cand.gates, cand.cob_w) < (cur.gates, cur.cob_w)) {
+                best = Some(cand);
             }
         }
-        let cob_w: usize = cob_rows.iter().map(|&x| x.count_ones() as usize).sum();
-        if best.as_ref().map_or(true, |b| (resid_weight, cob_w) < (b.0, b.1)) {
-            best = Some((resid_weight, cob_w, m_alt, cob_rows));
+    }
+    (best, total_eval)
+}
+
+fn eval_rect_basis(
+    m_rows: &[u16],
+    base_alt: &[u16],
+    b_rows: &[usize; 16],
+    extras: &[usize],
+) -> (usize, Vec<u64>, Vec<u16>) {
+    let r = m_rows.len();
+    let extra_k = extras.len();
+    let d = 16 + extra_k;
+    let extra_vecs: Vec<u16> = extras.iter().map(|&i| base_alt[i]).collect();
+
+    let mut cob_rows = Vec::with_capacity(d);
+    let mut row_to_slot = vec![usize::MAX; r];
+    for (slot, &ri) in b_rows.iter().enumerate() {
+        cob_rows.push(m_rows[ri]);
+        row_to_slot[ri] = slot;
+    }
+    for (j, &ri) in extras.iter().enumerate() {
+        cob_rows.push(m_rows[ri]);
+        row_to_slot[ri] = 16 + j;
+    }
+
+    let exact_span = extra_k <= 10;
+    let mut span: Vec<(u16, u16)> = Vec::new();
+    if exact_span {
+        let n_sub = 1usize << extra_k;
+        span.reserve(n_sub);
+        span.push((0, 0));
+        for mask in 1..n_sub {
+            let lsb = mask.trailing_zeros() as usize;
+            let prev = span[mask ^ (1 << lsb)];
+            span.push((prev.0 ^ extra_vecs[lsb], mask as u16));
         }
     }
 
-    let (_, _, m_alt, cob_rows) = best.expect("must find rectangular basis");
-    let alt_circ = greedy_xor_f2(d, &m_alt, 16, seed);
-    let cob_u64: Vec<u64> = cob_rows.iter().map(|&x| x as u64).collect();
-    let cob_circ = bp_optimize_f2(16, &cob_u64, &BpConfig { runs: 32, slack: 1, prob: 0.4, seed, threads: 1 });
-    (m_alt, cob_rows, alt_circ, cob_circ)
+    let mut m_alt = vec![0u64; r];
+    let mut resid_excess = 0usize;
+    for i in 0..r {
+        if row_to_slot[i] != usize::MAX {
+            m_alt[i] = 1u64 << row_to_slot[i];
+            continue;
+        }
+        let target = base_alt[i];
+        let (mask, w) = if exact_span {
+            let mut best_w = usize::MAX;
+            let mut best_mask = 0u64;
+            for &(sv, emask) in &span {
+                let rem = target ^ sv;
+                let w = rem.count_ones() as usize + emask.count_ones() as usize;
+                if w < best_w {
+                    best_w = w;
+                    best_mask = (rem as u64) | ((emask as u64) << 16);
+                }
+            }
+            (best_mask, best_w)
+        } else {
+            let mut rem = target;
+            let mut emask = 0u64;
+            // Two-pass greedy reduction: first 1-vector flips, then 2-vector flips if stuck above weight 2.
+            loop {
+                let cur = rem.count_ones() as usize + emask.count_ones() as usize;
+                if cur <= 2 {
+                    break;
+                }
+                let mut best_j = None;
+                let mut best_nw = cur;
+                for j in 0..extra_k {
+                    let nrem = rem ^ extra_vecs[j];
+                    let nemask = emask ^ (1u64 << j);
+                    let nw = nrem.count_ones() as usize + nemask.count_ones() as usize;
+                    if nw < best_nw {
+                        best_nw = nw;
+                        best_j = Some(j);
+                    }
+                }
+                if let Some(j) = best_j {
+                    rem ^= extra_vecs[j];
+                    emask ^= 1u64 << j;
+                } else {
+                    break;
+                }
+            }
+            let mask = (rem as u64) | (emask << 16);
+            (mask, mask.count_ones() as usize)
+        };
+        m_alt[i] = mask;
+        if w > 1 {
+            resid_excess += w - 1;
+        }
+    }
+    (resid_excess, m_alt, cob_rows)
+}
+
+/// Run one parallel chunk of rectangular d-dimensional (17..=32) basis search with local extra-row swaps.
+fn search_rect_chunk(
+    m_rows: &[u16],
+    d: usize,
+    batch_restarts: usize,
+    swaps: usize,
+    threads: usize,
+    seed: u64,
+    current_best_gates: usize,
+) -> (Option<RectLegBest>, usize) {
+    let r = m_rows.len();
+    let extra_k = d - 16;
+    let threads = threads.max(1).min(batch_restarts.max(1));
+    let next = AtomicUsize::new(0);
+
+    let results: Vec<(Option<RectLegBest>, usize)> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for tid in 0..threads {
+            let next = &next;
+            handles.push(scope.spawn(move || {
+                let mut evaluated = 0usize;
+                let mut best: Option<RectLegBest> = None;
+                let mut best_excess = usize::MAX;
+                let mut best_state: Option<(Vec<u64>, Vec<u16>, usize)> = None;
+                loop {
+                    let id = next.fetch_add(1, Ordering::Relaxed);
+                    if id >= batch_restarts {
+                        break;
+                    }
+                    let mut rng = StdRng::seed_from_u64(
+                        seed.wrapping_add((id as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)).wrapping_add(tid as u64),
+                    );
+                    let (b_rows, _, b_inv) = random_invertible_basis(m_rows, &mut rng);
+                    let base_alt = matmul_f2_m16(m_rows, &b_inv);
+                    let mut chosen = vec![false; r];
+                    for &ri in &b_rows {
+                        chosen[ri] = true;
+                    }
+                    let mut remaining: Vec<usize> = (0..r).filter(|&i| !chosen[i]).collect();
+                    remaining.sort_by_key(|&i| std::cmp::Reverse(base_alt[i].count_ones()));
+                    let mut extras: Vec<usize> = Vec::with_capacity(extra_k);
+                    for _ in 0..extra_k {
+                        let pool = remaining.len().min(extra_k + 10);
+                        let pick = rng.gen_range(0..pool);
+                        let ri = remaining.remove(pick);
+                        chosen[ri] = true;
+                        extras.push(ri);
+                    }
+                    let (mut cur_ex, mut cur_alt, mut cur_cob) = eval_rect_basis(m_rows, &base_alt, &b_rows, &extras);
+                    // Local 1-row swap improvement on the extra_k rows.
+                    let max_swaps = swaps.min(64);
+                    for _ in 0..max_swaps {
+                        if cur_ex == r - d || remaining.is_empty() {
+                            break;
+                        }
+                        let ei = rng.gen_range(0..extra_k);
+                        let rj = rng.gen_range(0..remaining.len());
+                        let old_e = extras[ei];
+                        let new_e = remaining[rj];
+                        extras[ei] = new_e;
+                        let (nex, nalt, ncob) = eval_rect_basis(m_rows, &base_alt, &b_rows, &extras);
+                        if nex < cur_ex || (nex == cur_ex && rng.gen_bool(0.05)) {
+                            remaining[rj] = old_e;
+                            cur_ex = nex;
+                            cur_alt = nalt;
+                            cur_cob = ncob;
+                        } else {
+                            extras[ei] = old_e;
+                        }
+                    }
+                    evaluated += 1;
+                    if cur_ex < best_excess {
+                        best_excess = cur_ex;
+                        best_state = Some((cur_alt, cur_cob, cur_ex));
+                    }
+                }
+                if let Some((m_alt, cob_rows, resid_excess)) = best_state {
+                    let circ = greedy_xor_f2(d, &m_alt, 16, seed ^ (tid as u64));
+                    let cob_w: usize = cob_rows.iter().map(|&x| x.count_ones() as usize).sum();
+                    let g = circ.gate_count();
+                    if g <= current_best_gates.saturating_add(4) {
+                        best = Some(RectLegBest { gates: g, resid_excess, cob_w, m_alt, cob_rows, alt_circ: circ });
+                    }
+                }
+                (best, evaluated)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut total_eval = 0usize;
+    let mut best: Option<RectLegBest> = None;
+    for (b, e) in results {
+        total_eval += e;
+        if let Some(cand) = b {
+            if best.as_ref().map_or(true, |cur| (cand.gates, cand.cob_w) < (cur.gates, cur.cob_w)) {
+                best = Some(cand);
+            }
+        }
+    }
+    (best, total_eval)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CobF2Config {
+    pub(crate) prefix: PathBuf,
+    pub(crate) d: usize,
+    pub(crate) restarts: usize,
+    pub(crate) swaps: usize,
+    pub(crate) bp_runs: usize,
+    pub(crate) threads: usize,
+    pub(crate) seed: u64,
+    pub(crate) time_budget_s: f64,
+    pub(crate) telemetry_interval_s: f64,
+    pub(crate) visualis_spool: Option<PathBuf>,
+    pub(crate) no_telemetry: bool,
+    pub(crate) experiment_id: Option<String>,
+    pub(crate) out_prefix: Option<PathBuf>,
+}
+
+fn emit_cob_telemetry(
+    pub_opt: &Option<Publisher>,
+    status: &str,
+    elapsed_s: f64,
+    d: usize,
+    rank: usize,
+    l_core: usize,
+    r_core: usize,
+    p_core: usize,
+    l_cob: usize,
+    r_cob: usize,
+    p_cob: usize,
+    bases_evaluated: usize,
+    c_num: u64,
+    c_den: u64,
+    c_val: f64,
+) {
+    let Some(publisher) = pub_opt.as_ref() else { return };
+    let core_tot = l_core + r_core + p_core;
+    let cob_tot = l_cob + r_cob + p_cob;
+    let one_shot = core_tot + cob_tot;
+    let floor_leg = rank - d;
+    let floor_p = 2 * (rank - d);
+    let floor_core = 4 * (rank - d);
+    let bps = if elapsed_s > 0.0 { Some(bases_evaluated as f64 / elapsed_s) } else { None };
+    let a2_run_id = std::env::var("A2_RUN_ID").unwrap_or_default();
+    let mut ds = Map::new();
+    ds.insert("cob-progress-v1".into(), json!([{
+        "time": telemetry::now(),
+        "elapsed_s": elapsed_s,
+        "best_core": core_tot,
+        "best_c": c_val,
+        "best_l": l_core,
+        "best_r": r_core,
+        "best_p": p_core,
+        "best_cob": cob_tot,
+        "best_one_shot": one_shot,
+        "bases_evaluated": bases_evaluated,
+        "bases_per_s": bps
+    }]));
+    ds.insert("cob-kpis-v1".into(), json!([{
+        "best_core": core_tot,
+        "floor_core": floor_core,
+        "gap_to_floor": core_tot.saturating_sub(floor_core),
+        "best_c": c_val,
+        "best_c_exact": format!("{c_num}/{c_den}"),
+        "best_l": l_core,
+        "best_r": r_core,
+        "best_p": p_core,
+        "best_cob": cob_tot,
+        "best_one_shot": one_shot,
+        "bases_evaluated": bases_evaluated,
+        "bases_per_s": bps,
+        "a2_run_id": a2_run_id
+    }]));
+    ds.insert("cob-legs-v1".into(), json!([
+        {"leg": "L", "core_ops": l_core, "floor_ops": floor_leg, "gap_ops": l_core.saturating_sub(floor_leg), "cob_ops": l_cob},
+        {"leg": "R", "core_ops": r_core, "floor_ops": floor_leg, "gap_ops": r_core.saturating_sub(floor_leg), "cob_ops": r_cob},
+        {"leg": "P", "core_ops": p_core, "floor_ops": floor_p, "gap_ops": p_core.saturating_sub(floor_p), "cob_ops": p_cob}
+    ]));
+    publisher.emit(ds, status);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn checkpoint_sq(
+    out_prefix: Option<&Path>,
+    rank: usize,
+    lf16: &[u16],
+    rf16: &[u16],
+    ptf16: &[u16],
+    bl: &SqLegBest,
+    br: &SqLegBest,
+    bp: &SqLegBest,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+    elapsed_s: f64,
+    bases_evaluated: usize,
+) -> Result<(usize, usize, usize, usize, usize, usize, u64, u64, f64)> {
+    let recom_l = matmul_f2_16_rect(&bl.m_alt, &bl.b_mat);
+    let recom_r = matmul_f2_16_rect(&br.m_alt, &br.b_mat);
+    let recom_pt = matmul_f2_16_rect(&bp.m_alt, &bp.b_mat);
+    if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
+        bail!("CoB factorization mismatch");
+    }
+    let bp_cfg = BpConfig { runs: bp_runs.max(16), slack: 1, prob: 0.5, seed, threads };
+    let cob_l_u64: Vec<u64> = bl.b_mat.iter().map(|&x| x as u64).collect();
+    let cob_r_u64: Vec<u64> = br.b_mat.iter().map(|&x| x as u64).collect();
+    let cob_p = transpose_f2_16(&bp.b_mat);
+    let cob_p_u64: Vec<u64> = cob_p.iter().map(|&x| x as u64).collect();
+    let cl_cob = bp_optimize_f2(16, &cob_l_u64, &bp_cfg);
+    let cr_cob = bp_optimize_f2(16, &cob_r_u64, &bp_cfg);
+    let cp_cob = bp_optimize_f2(16, &cob_p_u64, &bp_cfg);
+
+    let mut alt_p_rows = vec![0u64; 16];
+    for (t, &mask) in bp.m_alt.iter().enumerate() {
+        for c in 0..16 {
+            if (mask >> c) & 1 == 1 {
+                alt_p_rows[c] |= 1u64 << t;
+            }
+        }
+    }
+    let slp_alt_l = bl.alt_circ.to_slp_string();
+    let slp_alt_r = br.alt_circ.to_slp_string();
+    let slp_alt_p = bp.alt_circ.transpose_to_slp();
+    let slp_cob_l = cl_cob.to_slp_string();
+    let slp_cob_r = cr_cob.to_slp_string();
+    let slp_cob_p = cp_cob.to_slp_string();
+    let alt_l_u64: Vec<u64> = bl.m_alt.iter().map(|&x| x as u64).collect();
+    let alt_r_u64: Vec<u64> = br.m_alt.iter().map(|&x| x as u64).collect();
+
+    let st_al = verify_slp_text_f2(&slp_alt_l, 16, &alt_l_u64)?;
+    let st_ar = verify_slp_text_f2(&slp_alt_r, 16, &alt_r_u64)?;
+    let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
+    let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
+    let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
+    let st_cp = verify_slp_text_f2(&slp_cob_p, 16, &cob_p_u64)?;
+
+    let core_tot = st_al.total() + st_ar.total() + st_ap.total();
+    let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
+    let (cn, cd, cf) = exact_c(&[(core_tot, rank - 16)]);
+
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &alt_l_u64), Path::new(&format!("{base}-16ALT_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &alt_r_u64), Path::new(&format!("{base}-16ALT_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(rank, &alt_p_rows), Path::new(&format!("{base}-16ALT_P.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_l_u64), Path::new(&format!("{base}-16CoB_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_r_u64), Path::new(&format!("{base}-16CoB_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_p_u64), Path::new(&format!("{base}-16CoB_P.sms")))?;
+        write_atomic_text(Path::new(&format!("{base}-16ALT_L.slp")), &slp_alt_l)?;
+        write_atomic_text(Path::new(&format!("{base}-16ALT_R.slp")), &slp_alt_r)?;
+        write_atomic_text(Path::new(&format!("{base}-16ALT_P.slp")), &slp_alt_p)?;
+        write_atomic_text(Path::new(&format!("{base}-16CoB_L.slp")), &slp_cob_l)?;
+        write_atomic_text(Path::new(&format!("{base}-16CoB_R.slp")), &slp_cob_r)?;
+        write_atomic_text(Path::new(&format!("{base}-16CoB_P.slp")), &slp_cob_p)?;
+        let summary = json!({
+            "utc": telemetry::now(), "rank": rank, "d": 16,
+            "core_L": st_al.total(), "core_R": st_ar.total(), "core_P": st_ap.total(), "core_Pt": bp.alt_circ.gate_count(),
+            "core_total": core_tot, "c_exact": format!("{cn}/{cd}"), "c": cf,
+            "cob_L": st_cl.total(), "cob_R": st_cr.total(), "cob_P": st_cp.total(), "cob_total": cob_tot,
+            "one_shot_n4": core_tot + cob_tot, "elapsed_s": elapsed_s, "bases_evaluated": bases_evaluated
+        });
+        write_atomic_text(Path::new(&format!("{base}-16-best.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
+    }
+    Ok((st_al.total(), st_ar.total(), st_ap.total(), st_cl.total(), st_cr.total(), st_cp.total(), cn, cd, cf))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn checkpoint_rect(
+    out_prefix: Option<&Path>,
+    d: usize,
+    rank: usize,
+    lf16: &[u16],
+    rf16: &[u16],
+    ptf16: &[u16],
+    bl: &RectLegBest,
+    br: &RectLegBest,
+    bp: &RectLegBest,
+    bp_runs: usize,
+    threads: usize,
+    seed: u64,
+    elapsed_s: f64,
+    bases_evaluated: usize,
+) -> Result<(usize, usize, usize, usize, usize, usize, u64, u64, f64)> {
+    let recom_l = matmul_f2_rect_d(&bl.m_alt, &bl.cob_rows);
+    let recom_r = matmul_f2_rect_d(&br.m_alt, &br.cob_rows);
+    let recom_pt = matmul_f2_rect_d(&bp.m_alt, &bp.cob_rows);
+    if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
+        bail!("rectangular CoB factorization mismatch");
+    }
+    let bp_cfg = BpConfig { runs: bp_runs.max(16), slack: 1, prob: 0.4, seed, threads };
+    let cob_l_u64: Vec<u64> = bl.cob_rows.iter().map(|&x| x as u64).collect();
+    let cob_r_u64: Vec<u64> = br.cob_rows.iter().map(|&x| x as u64).collect();
+    let cob_pt_u64: Vec<u64> = bp.cob_rows.iter().map(|&x| x as u64).collect();
+    let cl_cob = bp_optimize_f2(16, &cob_l_u64, &bp_cfg);
+    let cr_cob = bp_optimize_f2(16, &cob_r_u64, &bp_cfg);
+    let cpt_cob = bp_optimize_f2(16, &cob_pt_u64, &bp_cfg);
+
+    let mut alt_p_rows = vec![0u64; d];
+    for (t, &mask) in bp.m_alt.iter().enumerate() {
+        for c in 0..d {
+            if (mask >> c) & 1 == 1 {
+                alt_p_rows[c] |= 1u64 << t;
+            }
+        }
+    }
+    let mut cob_p_rows = vec![0u64; 16];
+    for (j, &mask) in bp.cob_rows.iter().enumerate() {
+        for c in 0..16 {
+            if (mask >> c) & 1 == 1 {
+                cob_p_rows[c] |= 1u64 << j;
+            }
+        }
+    }
+
+    let slp_alt_l = bl.alt_circ.to_slp_string();
+    let slp_alt_r = br.alt_circ.to_slp_string();
+    let slp_alt_p = bp.alt_circ.transpose_to_slp();
+    let slp_cob_l = cl_cob.to_slp_string();
+    let slp_cob_r = cr_cob.to_slp_string();
+    let slp_cob_p = cpt_cob.transpose_to_slp();
+
+    let st_al = verify_slp_text_f2(&slp_alt_l, d, &bl.m_alt)?;
+    let st_ar = verify_slp_text_f2(&slp_alt_r, d, &br.m_alt)?;
+    let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
+    let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
+    let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
+    let st_cp = verify_slp_text_f2(&slp_cob_p, d, &cob_p_rows)?;
+
+    let core_tot = st_al.total() + st_ar.total() + st_ap.total();
+    let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
+    let (cn, cd, cf) = exact_c(&[
+        (st_al.total(), rank - d),
+        (st_ar.total(), rank - d),
+        (st_ap.total(), rank - d),
+    ]);
+
+    if let Some(op) = out_prefix {
+        let base = op.to_string_lossy();
+        write_atomic_sms(&SmsMatrix::from_f2_rows(d, &bl.m_alt), Path::new(&format!("{base}-{d}ALT_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(d, &br.m_alt), Path::new(&format!("{base}-{d}ALT_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(rank, &alt_p_rows), Path::new(&format!("{base}-{d}ALT_P.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_l_u64), Path::new(&format!("{base}-{d}CoB_L.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(16, &cob_r_u64), Path::new(&format!("{base}-{d}CoB_R.sms")))?;
+        write_atomic_sms(&SmsMatrix::from_f2_rows(d, &cob_p_rows), Path::new(&format!("{base}-{d}CoB_P.sms")))?;
+        write_atomic_text(Path::new(&format!("{base}-{d}ALT_L.slp")), &slp_alt_l)?;
+        write_atomic_text(Path::new(&format!("{base}-{d}ALT_R.slp")), &slp_alt_r)?;
+        write_atomic_text(Path::new(&format!("{base}-{d}ALT_P.slp")), &slp_alt_p)?;
+        write_atomic_text(Path::new(&format!("{base}-{d}CoB_L.slp")), &slp_cob_l)?;
+        write_atomic_text(Path::new(&format!("{base}-{d}CoB_R.slp")), &slp_cob_r)?;
+        write_atomic_text(Path::new(&format!("{base}-{d}CoB_P.slp")), &slp_cob_p)?;
+        let summary = json!({
+            "utc": telemetry::now(), "rank": rank, "d": d,
+            "core_L": st_al.total(), "core_R": st_ar.total(), "core_P": st_ap.total(), "core_Pt": bp.alt_circ.gate_count(),
+            "core_total": core_tot, "c_exact": format!("{cn}/{cd}"), "c": cf,
+            "cob_L": st_cl.total(), "cob_R": st_cr.total(), "cob_P": st_cp.total(), "cob_total": cob_tot,
+            "one_shot_n4": core_tot + cob_tot, "elapsed_s": elapsed_s, "bases_evaluated": bases_evaluated
+        });
+        write_atomic_text(Path::new(&format!("{base}-{d}-best.json")), &(serde_json::to_string_pretty(&summary)? + "\n"))?;
+    }
+    Ok((st_al.total(), st_ar.total(), st_ap.total(), st_cl.total(), st_cr.total(), st_cp.total(), cn, cd, cf))
 }
 
 fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
@@ -1684,23 +2175,17 @@ pub(crate) fn cmd_slp_bp_f2(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_cob_f2(
-    prefix: &Path,
-    d: usize,
-    restarts: usize,
-    swaps: usize,
-    bp_runs: usize,
-    threads: usize,
-    seed: u64,
-    out_prefix: Option<&Path>,
-) -> Result<()> {
-    let (l, r, p) = load_triple(prefix)?;
+pub(crate) fn cmd_cob_f2(cfg: CobF2Config) -> Result<()> {
+    let (l, r, p) = load_triple(&cfg.prefix)?;
     let (m, k, pp) = dims_from_16(l.cols)?;
     let rank = l.rows;
     let m_out = m * pp;
     if m_out != 16 {
         bail!("cob-f2 currently targets 4x4 (m*p=16), got {m_out}");
+    }
+    let d = cfg.d;
+    if d < 16 || d > 32 || d >= rank {
+        bail!("--d must be in 16..min(32,{rank}), got {d}");
     }
     let lf = l.to_f2_rows()?;
     let rf = r.to_f2_rows()?;
@@ -1712,179 +2197,241 @@ pub(crate) fn cmd_cob_f2(
     let rf16: Vec<u16> = rf.iter().map(|&x| x as u16).collect();
     let ptf16: Vec<u16> = ptf.iter().map(|&x| x as u16).collect();
 
-    if d == 16 {
-        let (alt_l, cob_l, cl_alt, cl_cob) = find_best_sq_cob_f2(&lf16, restarts, swaps, bp_runs, threads, seed);
-        let (alt_r, cob_r, cr_alt, cr_cob) = find_best_sq_cob_f2(&rf16, restarts, swaps, bp_runs, threads, seed ^ 0x1111);
-        let (alt_pt, cob_pt, cpt_alt, _cpt_cob) = find_best_sq_cob_f2(&ptf16, restarts, swaps, bp_runs, threads, seed ^ 0x2222);
+    let floor_core = 4 * (rank - d);
+    let start = Instant::now();
+    let telemetry_interval = Duration::from_secs_f64(cfg.telemetry_interval_s.max(5.0));
+    let mut last_telemetry = Instant::now() - telemetry_interval;
+    let use_budget = cfg.time_budget_s > 0.0;
+    let deadline = if use_budget {
+        Some(start + Duration::from_secs_f64(cfg.time_budget_s))
+    } else {
+        None
+    };
+    let batch_size = if use_budget { (cfg.threads.max(1) * 16).min(512) } else { cfg.restarts.max(1) };
 
-        // Verify factorizations: ALT_L * CoB_L == L, ALT_R * CoB_R == R, CoB_P * ALT_P == P
-        let recom_l = matmul_f2_16_rect(&alt_l, &cob_l);
-        let recom_r = matmul_f2_16_rect(&alt_r, &cob_r);
-        let recom_pt = matmul_f2_16_rect(&alt_pt, &cob_pt);
-        if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
-            bail!("CoB factorization mismatch");
+    // Optional Visualis v1 publisher (explicit spool, or VISUALIS_SPOOL / MV_SPOOL).
+    let spool_opt = if cfg.no_telemetry {
+        None
+    } else if cfg.visualis_spool.is_some() {
+        cfg.visualis_spool.clone()
+    } else if use_budget {
+        telemetry::configured_spool()?
+    } else {
+        None
+    };
+    let publisher: Option<Publisher> = if let Some(ref spool) = spool_opt {
+        let eid = cfg
+            .experiment_id
+            .clone()
+            .unwrap_or_else(|| format!("cob-f2-r{rank}-d{d}-{}", &telemetry::id()[..12]));
+        if !mv_protocol::valid_id(&eid) {
+            bail!("invalid --experiment-id {eid:?}");
         }
+        register_a2_mv_experiment(&eid)?;
+        let src_name = cfg
+            .prefix
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "scheme".into());
+        let title = format!("4x4:{rank} F2 CoB d={d} · {src_name}");
+        let def = cob_f2_definition(&eid, &title, d, rank, floor_core, &src_name);
+        println!("[VISUALIS] spool={} experiment_id={eid}", spool.display());
+        Some(Publisher::open_with_initial(spool, def, Map::new())?)
+    } else {
+        None
+    };
 
-        // Convert P matrices (P = CoB_P * ALT_P where CoB_P = cob_pt^T, ALT_P = alt_pt^T)
-        let cob_p = transpose_f2_16(&cob_pt);
-        let cob_p_u64: Vec<u64> = cob_p.iter().map(|&x| x as u64).collect();
-        let bp_cfg = BpConfig { runs: bp_runs, slack: 1, prob: 0.5, seed: seed ^ 0x3333, threads };
-        let cp_cob = bp_optimize_f2(16, &cob_p_u64, &bp_cfg);
+    let mut bases_evaluated = 0usize;
+    let mut chunk_idx = 0u64;
+    let mut stopped = false;
 
-        // Note: ALT_P is 16 x R; verify its transposed SLP against ALT_P directly.
-        let mut alt_p_rows = vec![0u64; 16];
-        for (t, &mask) in alt_pt.iter().enumerate() {
-            for c in 0..16 {
-                if (mask >> c) & 1 == 1 {
-                    alt_p_rows[c] |= 1u64 << t;
+    if d == 16 {
+        let mut best_l: Option<SqLegBest> = None;
+        let mut best_r: Option<SqLegBest> = None;
+        let mut best_p: Option<SqLegBest> = None;
+        let mut last_summary: Option<(usize, usize, usize, usize, usize, usize, u64, u64, f64)> = None;
+
+        loop {
+            let chunk_seed = cfg.seed.wrapping_add(chunk_idx.wrapping_mul(0x517C_C1B7_2722_0A95));
+            let (cand_l, ev_l) = search_sq_chunk(&lf16, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates));
+            let (cand_r, ev_r) = search_sq_chunk(&rf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates));
+            let (cand_p, ev_p) = search_sq_chunk(&ptf16, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates));
+            bases_evaluated += ev_l + ev_r + ev_p;
+
+            let mut improved = false;
+            if let Some(c) = cand_l {
+                if best_l.as_ref().map_or(true, |b| (c.gates, c.cob_w) < (b.gates, b.cob_w)) {
+                    best_l = Some(c);
+                    improved = true;
                 }
             }
-        }
-        let slp_alt_l = cl_alt.to_slp_string();
-        let slp_alt_r = cr_alt.to_slp_string();
-        let slp_alt_p = cpt_alt.transpose_to_slp();
-        let slp_cob_l = cl_cob.to_slp_string();
-        let slp_cob_r = cr_cob.to_slp_string();
-        let slp_cob_p = cp_cob.to_slp_string();
-
-        let alt_l_u64: Vec<u64> = alt_l.iter().map(|&x| x as u64).collect();
-        let alt_r_u64: Vec<u64> = alt_r.iter().map(|&x| x as u64).collect();
-        let cob_l_u64: Vec<u64> = cob_l.iter().map(|&x| x as u64).collect();
-        let cob_r_u64: Vec<u64> = cob_r.iter().map(|&x| x as u64).collect();
-
-        let st_al = verify_slp_text_f2(&slp_alt_l, 16, &alt_l_u64)?;
-        let st_ar = verify_slp_text_f2(&slp_alt_r, 16, &alt_r_u64)?;
-        let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
-        let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
-        let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
-        let st_cp = verify_slp_text_f2(&slp_cob_p, 16, &cob_p_u64)?;
-
-        let core_tot = st_al.total() + st_ar.total() + st_ap.total();
-        let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
-        let (cn, cd, cf) = exact_c(&[(core_tot, rank - 16)]);
-        println!("COB-F2 SQ d=16 <{m},{k},{pp}:{rank}> VERIFIED (Brent + all 6 SLPs)");
-        println!(
-            "  CORE: L={} R={} P={} (Pt={}) TOTAL={core_tot} C={cn}/{cd} ({cf:.6})",
-            st_al.total(),
-            st_ar.total(),
-            st_ap.total(),
-            cpt_alt.gate_count()
-        );
-        println!(
-            "  COB:  L={} R={} P={} TOTAL={cob_tot} ONE_SHOT_N4={}",
-            st_cl.total(),
-            st_cr.total(),
-            st_cp.total(),
-            core_tot + cob_tot
-        );
-        if let Some(op) = out_prefix {
-            let base = op.to_string_lossy();
-            if let Some(parent) = op.parent() {
-                fs::create_dir_all(parent)?;
+            if let Some(c) = cand_r {
+                if best_r.as_ref().map_or(true, |b| (c.gates, c.cob_w) < (b.gates, b.cob_w)) {
+                    best_r = Some(c);
+                    improved = true;
+                }
             }
-            SmsMatrix::from_f2_rows(16, &alt_l_u64).write_sms(Path::new(&format!("{base}-16ALT_L.sms")))?;
-            SmsMatrix::from_f2_rows(16, &alt_r_u64).write_sms(Path::new(&format!("{base}-16ALT_R.sms")))?;
-            SmsMatrix::from_f2_rows(rank, &alt_p_rows).write_sms(Path::new(&format!("{base}-16ALT_P.sms")))?;
-            SmsMatrix::from_f2_rows(16, &cob_l_u64).write_sms(Path::new(&format!("{base}-16CoB_L.sms")))?;
-            SmsMatrix::from_f2_rows(16, &cob_r_u64).write_sms(Path::new(&format!("{base}-16CoB_R.sms")))?;
-            SmsMatrix::from_f2_rows(16, &cob_p_u64).write_sms(Path::new(&format!("{base}-16CoB_P.sms")))?;
-            fs::write(format!("{base}-16ALT_L.slp"), slp_alt_l)?;
-            fs::write(format!("{base}-16ALT_R.slp"), slp_alt_r)?;
-            fs::write(format!("{base}-16ALT_P.slp"), slp_alt_p)?;
-            fs::write(format!("{base}-16CoB_L.slp"), slp_cob_l)?;
-            fs::write(format!("{base}-16CoB_R.slp"), slp_cob_r)?;
-            fs::write(format!("{base}-16CoB_P.slp"), slp_cob_p)?;
-            println!("wrote {base}-16{{ALT,CoB}}_{{L,R,P}}.{{sms,slp}}");
+            if let Some(c) = cand_p {
+                if best_p.as_ref().map_or(true, |b| (c.gates, c.cob_w) < (b.gates, b.cob_w)) {
+                    best_p = Some(c);
+                    improved = true;
+                }
+            }
+
+            let elapsed_s = start.elapsed().as_secs_f64();
+            if improved && best_l.is_some() && best_r.is_some() && best_p.is_some() {
+                let s = checkpoint_sq(
+                    cfg.out_prefix.as_deref(),
+                    rank,
+                    &lf16,
+                    &rf16,
+                    &ptf16,
+                    best_l.as_ref().unwrap(),
+                    best_r.as_ref().unwrap(),
+                    best_p.as_ref().unwrap(),
+                    cfg.bp_runs,
+                    cfg.threads,
+                    chunk_seed ^ 0x3333,
+                    elapsed_s,
+                    bases_evaluated,
+                )?;
+                println!(
+                    "[{}] t={elapsed_s:.1}s eval={bases_evaluated} SQ d=16 CORE={} (L={} R={} P={}) C={}/{} ({:.6}) COB={} ONE_SHOT={}",
+                    telemetry::now(), s.0 + s.1 + s.2, s.0, s.1, s.2, s.6, s.7, s.8, s.3 + s.4 + s.5, s.0 + s.1 + s.2 + s.3 + s.4 + s.5
+                );
+                last_summary = Some(s);
+            }
+
+            if let Some(s) = last_summary {
+                if last_telemetry.elapsed() >= telemetry_interval {
+                    emit_cob_telemetry(&publisher, "running", elapsed_s, d, rank, s.0, s.1, s.2, s.3, s.4, s.5, bases_evaluated, s.6, s.7, s.8);
+                    last_telemetry = Instant::now();
+                }
+            }
+
+            chunk_idx += 1;
+            if stop_requested() {
+                stopped = true;
+                break;
+            }
+            if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        if let Some(s) = last_summary {
+            let status = if stopped { "stopped" } else { "completed" };
+            emit_cob_telemetry(&publisher, status, start.elapsed().as_secs_f64(), d, rank, s.0, s.1, s.2, s.3, s.4, s.5, bases_evaluated, s.6, s.7, s.8);
+            println!("COB-F2 SQ d=16 <{m},{k},{pp}:{rank}> {status} VERIFIED (Brent + all 6 SLPs)");
+            println!("  CORE: L={} R={} P={} TOTAL={} C={}/{} ({:.6})", s.0, s.1, s.2, s.0 + s.1 + s.2, s.6, s.7, s.8);
+            println!("  COB:  L={} R={} P={} TOTAL={} ONE_SHOT_N4={}", s.3, s.4, s.5, s.3 + s.4 + s.5, s.0 + s.1 + s.2 + s.3 + s.4 + s.5);
+        }
+        drop(publisher);
+        if stopped {
+            std::process::exit(75);
         }
         return Ok(());
     }
 
-    // Rectangular d > 16
-    let (alt_l, cob_l, cl_alt, cl_cob) = find_best_rect_cob_f2(&lf16, d, restarts, seed);
-    let (alt_r, cob_r, cr_alt, cr_cob) = find_best_rect_cob_f2(&rf16, d, restarts, seed ^ 0x1111);
-    let (alt_pt, cob_pt, cpt_alt, cpt_cob) = find_best_rect_cob_f2(&ptf16, d, restarts, seed ^ 0x2222);
+    // Rectangular d = 17..=32
+    let mut best_l: Option<RectLegBest> = None;
+    let mut best_r: Option<RectLegBest> = None;
+    let mut best_p: Option<RectLegBest> = None;
+    let mut last_summary: Option<(usize, usize, usize, usize, usize, usize, u64, u64, f64)> = None;
 
-    // Verify factorizations: ALT * CoB == M
-    let recom_l = matmul_f2_rect_d(&alt_l, &cob_l);
-    let recom_r = matmul_f2_rect_d(&alt_r, &cob_r);
-    let recom_pt = matmul_f2_rect_d(&alt_pt, &cob_pt);
-    if recom_l != lf16 || recom_r != rf16 || recom_pt != ptf16 {
-        bail!("rectangular CoB factorization mismatch");
-    }
+    loop {
+        let chunk_seed = cfg.seed.wrapping_add(chunk_idx.wrapping_mul(0x517C_C1B7_2722_0A95));
+        let (cand_l, ev_l) = search_rect_chunk(&lf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed, best_l.as_ref().map_or(usize::MAX, |b| b.gates));
+        let (cand_r, ev_r) = search_rect_chunk(&rf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x1111, best_r.as_ref().map_or(usize::MAX, |b| b.gates));
+        let (cand_p, ev_p) = search_rect_chunk(&ptf16, d, batch_size, cfg.swaps, cfg.threads, chunk_seed ^ 0x2222, best_p.as_ref().map_or(usize::MAX, |b| b.gates));
+        bases_evaluated += ev_l + ev_r + ev_p;
 
-    let mut alt_p_rows = vec![0u64; d];
-    for (t, &mask) in alt_pt.iter().enumerate() {
-        for c in 0..d {
-            if (mask >> c) & 1 == 1 {
-                alt_p_rows[c] |= 1u64 << t;
+        let mut improved = false;
+        if let Some(c) = cand_l {
+            if best_l.as_ref().map_or(true, |b| (c.gates, c.resid_excess, c.cob_w) < (b.gates, b.resid_excess, b.cob_w)) {
+                best_l = Some(c);
+                improved = true;
             }
         }
-    }
-    let mut cob_p_rows = vec![0u64; 16];
-    for (j, &mask) in cob_pt.iter().enumerate() {
-        for c in 0..16 {
-            if (mask >> c) & 1 == 1 {
-                cob_p_rows[c] |= 1u64 << j;
+        if let Some(c) = cand_r {
+            if best_r.as_ref().map_or(true, |b| (c.gates, c.resid_excess, c.cob_w) < (b.gates, b.resid_excess, b.cob_w)) {
+                best_r = Some(c);
+                improved = true;
             }
         }
-    }
-    let cob_l_u64: Vec<u64> = cob_l.iter().map(|&x| x as u64).collect();
-    let cob_r_u64: Vec<u64> = cob_r.iter().map(|&x| x as u64).collect();
-
-    let slp_alt_l = cl_alt.to_slp_string();
-    let slp_alt_r = cr_alt.to_slp_string();
-    let slp_alt_p = cpt_alt.transpose_to_slp();
-    let slp_cob_l = cl_cob.to_slp_string();
-    let slp_cob_r = cr_cob.to_slp_string();
-    let slp_cob_p = cpt_cob.transpose_to_slp();
-
-    let st_al = verify_slp_text_f2(&slp_alt_l, d, &alt_l)?;
-    let st_ar = verify_slp_text_f2(&slp_alt_r, d, &alt_r)?;
-    let st_ap = verify_slp_text_f2(&slp_alt_p, rank, &alt_p_rows)?;
-    let st_cl = verify_slp_text_f2(&slp_cob_l, 16, &cob_l_u64)?;
-    let st_cr = verify_slp_text_f2(&slp_cob_r, 16, &cob_r_u64)?;
-    let st_cp = verify_slp_text_f2(&slp_cob_p, d, &cob_p_rows)?;
-
-    let core_tot = st_al.total() + st_ar.total() + st_ap.total();
-    let cob_tot = st_cl.total() + st_cr.total() + st_cp.total();
-    let (cn, cd, cf) = exact_c(&[
-        (st_al.total(), rank - d),
-        (st_ar.total(), rank - d),
-        (st_ap.total(), rank - d),
-    ]);
-    println!("COB-F2 RECT d={d} <{m},{k},{pp}:{rank}> VERIFIED (Brent + all 6 SLPs)");
-    println!(
-        "  CORE: L={} R={} P={} (Pt={}) TOTAL={core_tot} C={cn}/{cd} ({cf:.6})",
-        st_al.total(),
-        st_ar.total(),
-        st_ap.total(),
-        cpt_alt.gate_count()
-    );
-    println!(
-        "  COB:  L={} R={} P={} TOTAL={cob_tot} ONE_SHOT_N4={}",
-        st_cl.total(),
-        st_cr.total(),
-        st_cp.total(),
-        core_tot + cob_tot
-    );
-    if let Some(op) = out_prefix {
-        let base = op.to_string_lossy();
-        if let Some(parent) = op.parent() {
-            fs::create_dir_all(parent)?;
+        if let Some(c) = cand_p {
+            if best_p.as_ref().map_or(true, |b| (c.gates, c.resid_excess, c.cob_w) < (b.gates, b.resid_excess, b.cob_w)) {
+                best_p = Some(c);
+                improved = true;
+            }
         }
-        SmsMatrix::from_f2_rows(d, &alt_l).write_sms(Path::new(&format!("{base}-{d}ALT_L.sms")))?;
-        SmsMatrix::from_f2_rows(d, &alt_r).write_sms(Path::new(&format!("{base}-{d}ALT_R.sms")))?;
-        SmsMatrix::from_f2_rows(rank, &alt_p_rows).write_sms(Path::new(&format!("{base}-{d}ALT_P.sms")))?;
-        SmsMatrix::from_f2_rows(16, &cob_l_u64).write_sms(Path::new(&format!("{base}-{d}CoB_L.sms")))?;
-        SmsMatrix::from_f2_rows(16, &cob_r_u64).write_sms(Path::new(&format!("{base}-{d}CoB_R.sms")))?;
-        SmsMatrix::from_f2_rows(d, &cob_p_rows).write_sms(Path::new(&format!("{base}-{d}CoB_P.sms")))?;
-        fs::write(format!("{base}-{d}ALT_L.slp"), slp_alt_l)?;
-        fs::write(format!("{base}-{d}ALT_R.slp"), slp_alt_r)?;
-        fs::write(format!("{base}-{d}ALT_P.slp"), slp_alt_p)?;
-        fs::write(format!("{base}-{d}CoB_L.slp"), slp_cob_l)?;
-        fs::write(format!("{base}-{d}CoB_R.slp"), slp_cob_r)?;
-        fs::write(format!("{base}-{d}CoB_P.slp"), slp_cob_p)?;
-        println!("wrote {base}-{d}{{ALT,CoB}}_{{L,R,P}}.{{sms,slp}}");
+
+        let elapsed_s = start.elapsed().as_secs_f64();
+        if improved && best_l.is_some() && best_r.is_some() && best_p.is_some() {
+            let s = checkpoint_rect(
+                cfg.out_prefix.as_deref(),
+                d,
+                rank,
+                &lf16,
+                &rf16,
+                &ptf16,
+                best_l.as_ref().unwrap(),
+                best_r.as_ref().unwrap(),
+                best_p.as_ref().unwrap(),
+                cfg.bp_runs,
+                cfg.threads,
+                chunk_seed ^ 0x3333,
+                elapsed_s,
+                bases_evaluated,
+            )?;
+            println!(
+                "[{}] t={elapsed_s:.1}s eval={bases_evaluated} RECT d={d} CORE={} (L={} R={} P={}) C={}/{} ({:.6}) COB={} ONE_SHOT={}",
+                telemetry::now(), s.0 + s.1 + s.2, s.0, s.1, s.2, s.6, s.7, s.8, s.3 + s.4 + s.5, s.0 + s.1 + s.2 + s.3 + s.4 + s.5
+            );
+            last_summary = Some(s);
+        }
+
+        if let Some(s) = last_summary {
+            if last_telemetry.elapsed() >= telemetry_interval {
+                emit_cob_telemetry(&publisher, "running", elapsed_s, d, rank, s.0, s.1, s.2, s.3, s.4, s.5, bases_evaluated, s.6, s.7, s.8);
+                last_telemetry = Instant::now();
+            }
+        }
+
+        chunk_idx += 1;
+        if stop_requested() {
+            stopped = true;
+            break;
+        }
+        if let Some(s) = last_summary {
+            if s.0 + s.1 + s.2 == floor_core {
+                println!("[{}] HIT EXACT FLOOR {floor_core} (C=5.000000)!", telemetry::now());
+                break;
+            }
+        }
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    if let Some(s) = last_summary {
+        let status = if stopped { "stopped" } else { "completed" };
+        emit_cob_telemetry(&publisher, status, start.elapsed().as_secs_f64(), d, rank, s.0, s.1, s.2, s.3, s.4, s.5, bases_evaluated, s.6, s.7, s.8);
+        println!("COB-F2 RECT d={d} <{m},{k},{pp}:{rank}> {status} VERIFIED (Brent + all 6 SLPs)");
+        println!("  CORE: L={} R={} P={} TOTAL={} C={}/{} ({:.6})", s.0, s.1, s.2, s.0 + s.1 + s.2, s.6, s.7, s.8);
+        println!("  COB:  L={} R={} P={} TOTAL={} ONE_SHOT_N4={}", s.3, s.4, s.5, s.3 + s.4 + s.5, s.0 + s.1 + s.2 + s.3 + s.4 + s.5);
+    }
+    drop(publisher);
+    if stopped {
+        std::process::exit(75);
     }
     Ok(())
 }
@@ -1976,5 +2523,41 @@ mod tests {
         let st = verify_slp_file_q(&tmp, &mat).unwrap();
         let _ = fs::remove_file(&tmp);
         assert_eq!(st, SlpStats { add_sub: 2, scalings: 1, unary_neg: 0 });
+    }
+
+    #[test]
+    fn cob_f2_visualis_definition_and_measurement_validate() {
+        let def = cob_f2_definition("cob-f2-test", "4x4:47 F2 CoB d=16", 16, 47, 124, "test");
+        mv_protocol::validate_definition(&def).unwrap();
+        let m = json!({
+            "protocol_version": 1,
+            "experiment_id": "cob-f2-test",
+            "measurement_id": telemetry::id(),
+            "definition_version": 1,
+            "observed_at": telemetry::now(),
+            "status": "completed",
+            "datasets": {
+                "cob-progress-v1": [{
+                    "time": telemetry::now(), "elapsed_s": 10.5,
+                    "best_core": 148, "best_c": 179.0/31.0,
+                    "best_l": 36, "best_r": 42, "best_p": 70,
+                    "best_cob": 60, "best_one_shot": 208,
+                    "bases_evaluated": 1200, "bases_per_s": 114.2
+                }],
+                "cob-kpis-v1": [{
+                    "best_core": 148, "floor_core": 124, "gap_to_floor": 24,
+                    "best_c": 179.0/31.0, "best_c_exact": "179/31",
+                    "best_l": 36, "best_r": 42, "best_p": 70,
+                    "best_cob": 60, "best_one_shot": 208,
+                    "bases_evaluated": 1200, "bases_per_s": 114.2, "a2_run_id": ""
+                }],
+                "cob-legs-v1": [
+                    {"leg": "L", "core_ops": 36, "floor_ops": 31, "gap_ops": 5, "cob_ops": 20},
+                    {"leg": "R", "core_ops": 42, "floor_ops": 31, "gap_ops": 11, "cob_ops": 20},
+                    {"leg": "P", "core_ops": 70, "floor_ops": 62, "gap_ops": 8, "cob_ops": 20}
+                ]
+            }
+        });
+        mv_protocol::validate_measurement(&m, &def).unwrap();
     }
 }

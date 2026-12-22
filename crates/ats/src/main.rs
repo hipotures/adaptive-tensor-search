@@ -344,7 +344,8 @@ enum Cmd{
         #[arg(long,default_value_t=1)]seed:u64,
         #[arg(long,default_value_t=4)]threads:usize,
     },
-    /// Search square (d=16) or rectangular (d=17..32) alternative bases over F2 with exact verification.
+    /// Search square (d=16) or rectangular (d=17..32) alternative bases over F2 with exact verification,
+    /// atomic checkpoints, .a2/stop handling, and optional Visualis v1 telemetry.
     CobF2{
         #[arg(long)]prefix:PathBuf,
         #[arg(long,default_value_t=16)]d:usize,
@@ -353,6 +354,11 @@ enum Cmd{
         #[arg(long,default_value_t=64)]bp_runs:usize,
         #[arg(long,default_value_t=4)]threads:usize,
         #[arg(long,default_value_t=1)]seed:u64,
+        #[arg(long,default_value_t=0.0)]time_budget_s:f64,
+        #[arg(long,default_value_t=30.0)]telemetry_interval_s:f64,
+        #[arg(long)]visualis_spool:Option<PathBuf>,
+        #[arg(long,default_value_t=false)]no_telemetry:bool,
+        #[arg(long)]experiment_id:Option<String>,
         #[arg(long)]out_prefix:Option<PathBuf>,
     },
     Resume{#[arg(long)]run:PathBuf},
@@ -452,7 +458,7 @@ fn main()->Result<()>{
         Cmd::Recomb{mode,outer,op,m_parts,k_parts,p_parts,inner_dir,out}=>recomb::cmd_recomb(&mode,&outer,op.as_deref(),&m_parts,&k_parts,&p_parts,inner_dir.as_deref(),&out),
         Cmd::SlpAudit{prefix,ring}=>slp::cmd_slp_audit(&prefix,&ring),
         Cmd::SlpBpF2{prefix,out_prefix,runs,slack,prob,seed,threads}=>slp::cmd_slp_bp_f2(&prefix,out_prefix.as_deref(),runs,slack,prob,seed,threads),
-        Cmd::CobF2{prefix,d,restarts,swaps,bp_runs,threads,seed,out_prefix}=>slp::cmd_cob_f2(&prefix,d,restarts,swaps,bp_runs,threads,seed,out_prefix.as_deref()),
+        Cmd::CobF2{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}=>slp::cmd_cob_f2(slp::CobF2Config{prefix,d,restarts,swaps,bp_runs,threads,seed,time_budget_s,telemetry_interval_s,visualis_spool,no_telemetry,experiment_id,out_prefix}),
         Cmd::Export{run,out,include_observations}=>export::export(&run,&out,include_observations),
         Cmd::PublishCatalog{run,paired_data}=>{let root=std::fs::canonicalize(&cli.root)?;for path in run{catalog::import_run(&root,&path)?;}for path in paired_data{catalog::import_paired(&root,&path)?;}catalog::flush_verbose(&root)?;Ok(())}
         Cmd::Resume{run}=>{
