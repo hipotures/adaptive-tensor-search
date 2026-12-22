@@ -3004,6 +3004,9 @@ pub(crate) fn cmd_cob_iso_f2(
     seed: u64,
     coord_descent: bool,
     top_k: usize,
+    visualis_spool: Option<&Path>,
+    no_telemetry: bool,
+    experiment_id: Option<&str>,
     out_prefix: Option<&Path>,
 ) -> Result<()> {
     let (l, r, p) = load_triple(prefix)?;
@@ -3046,6 +3049,49 @@ pub(crate) fn cmd_cob_iso_f2(
     let start = Instant::now();
     let deadline = start + Duration::from_secs(time_budget_s.max(1));
     let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|d| d.parent()).map(|s| s.join(".a2/stop"));
+
+    // Optional Visualis v1 publisher (explicit spool, or VISUALIS_SPOOL / MV_SPOOL).
+    let spool_opt = if no_telemetry {
+        None
+    } else if let Some(sp) = visualis_spool {
+        Some(sp.to_path_buf())
+    } else {
+        telemetry::configured_spool()?
+    };
+    let publisher: Option<Publisher> = if let Some(ref spool) = spool_opt {
+        let eid = experiment_id
+            .map(str::to_string)
+            .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| format!("cob-iso-f2-{}", telemetry::id()));
+        let title = format!("4x4:{rank} F2 Isotropy Sweep (CORE={core_tot}, C={cn}/{cd})");
+        let def = cob_f2_definition(&eid, &title, dl, rank, core_tot, &prefix.display().to_string());
+        let p = Publisher::open_definition(spool, def)?;
+        register_a2_mv_experiment(&eid)?;
+        Some(p)
+    } else {
+        None
+    };
+    let emit_iso_mv = |status: &str, el: f64, cob_now: usize, ev_now: usize| {
+        emit_cob_telemetry(
+            &publisher,
+            status,
+            el,
+            dl,
+            rank,
+            ql,
+            qr,
+            qp_t + (rank - dp),
+            0,
+            0,
+            cob_now,
+            ev_now,
+            cn,
+            cd,
+            cf,
+        );
+    };
+    emit_iso_mv("running", 0.0, init_cob, 0);
+    let last_mv_ms = std::sync::atomic::AtomicU64::new(0);
 
     let save_winner = |ml: &[u16; 16], mr: &[u16; 16], mp: &[u16; 16], eval_n: usize, cl_c: &F2Circuit, cr_c: &F2Circuit, cp_c: &F2Circuit| -> Result<()> {
         let lp: Vec<u16> = lf.iter().map(|&x| vec_mul_16_f2(x, ml)).collect();
@@ -3375,6 +3421,11 @@ pub(crate) fn cmd_cob_iso_f2(
                 }
             }
             restarts += 1;
+            let now_ms = start.elapsed().as_millis() as u64;
+            if now_ms.saturating_sub(last_mv_ms.load(Ordering::Relaxed)) >= 30_000 {
+                last_mv_ms.store(now_ms, Ordering::Relaxed);
+                emit_iso_mv("running", start.elapsed().as_secs_f64(), best_cob.load(Ordering::Relaxed), total_eval.load(Ordering::Relaxed));
+            }
             if restarts == 1 || (restarts & 31) == 0 {
                 let el = start.elapsed().as_secs_f64();
                 let ev = total_eval.load(Ordering::Relaxed);
@@ -3392,6 +3443,8 @@ pub(crate) fn cmd_cob_iso_f2(
         }
         let eval_tot = total_eval.load(Ordering::Relaxed);
         let el = start.elapsed().as_secs_f64();
+        emit_iso_mv(if stopped_by_a2 { "stopped" } else { "completed" }, el, best_cob.load(Ordering::Relaxed), eval_tot);
+        drop(publisher);
         println!(
             "COB-ISO-F2 done: mode=coord-descent restarts={restarts} t={el:.1}s scored={eval_tot} ({:.0}/s) best_COB={} best_ONE_SHOT_N4={} best_nnz={}",
             eval_tot as f64 / el.max(1e-6),
@@ -3417,6 +3470,8 @@ pub(crate) fn cmd_cob_iso_f2(
             let stop_ref = &stop_flag;
             let save_lock_ref = &save_lock;
             let stop_path_ref = &stop_path;
+            let pub_ref = &publisher;
+            let last_mv_ms_ref = &last_mv_ms;
             handles.push(s.spawn(move || {
                 let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((tid as u64) + 1));
                 let mut local_eval = 0usize;
@@ -3533,6 +3588,29 @@ pub(crate) fn cmd_cob_iso_f2(
                     }
                     if (local_eval & 0x3fff) == 0 {
                         total_eval_ref.fetch_add(0x4000, Ordering::Relaxed);
+                        if tid == 0 {
+                            let now_ms = start.elapsed().as_millis() as u64;
+                            if now_ms.saturating_sub(last_mv_ms_ref.load(Ordering::Relaxed)) >= 30_000 {
+                                last_mv_ms_ref.store(now_ms, Ordering::Relaxed);
+                                emit_cob_telemetry(
+                                    pub_ref,
+                                    "running",
+                                    start.elapsed().as_secs_f64(),
+                                    dl,
+                                    rank,
+                                    ql,
+                                    qr,
+                                    qp_t + (rank - dp),
+                                    0,
+                                    0,
+                                    best_cob_ref.load(Ordering::Relaxed),
+                                    total_eval_ref.load(Ordering::Relaxed),
+                                    cn,
+                                    cd,
+                                    cf,
+                                );
+                            }
+                        }
                     }
                 }
                 total_eval_ref.fetch_add(local_eval & 0x3fff, Ordering::Relaxed);
@@ -3549,6 +3627,8 @@ pub(crate) fn cmd_cob_iso_f2(
     }
     let eval_tot = total_eval.load(Ordering::Relaxed);
     let el = start.elapsed().as_secs_f64();
+    emit_iso_mv(if stopped_by_a2 { "stopped" } else { "completed" }, el, best_cob.load(Ordering::Relaxed), eval_tot);
+    drop(publisher);
     println!(
         "COB-ISO-F2 done: t={el:.1}s iso={eval_tot} ({:.0}/s) best_COB={} best_ONE_SHOT_N4={} best_nnz={}",
         eval_tot as f64 / el.max(1e-6),

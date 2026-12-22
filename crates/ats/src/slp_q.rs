@@ -83,8 +83,43 @@ impl QCircuit {
             }
         };
 
+        // When allow_row_sign is false, flip subtraction gates whose outputs only ever need sign -1
+        // (replacing a - b with b - a) to eliminate unnecessary unary negations at zero gate cost.
+        let mut eff_outputs = self.outputs.clone();
+        if !allow_row_sign {
+            let mut neg_only = vec![0u8; used_gates.len()]; // bit 0 = used +, bit 1 = used -
+            let mut used_in_gate = vec![false; used_gates.len()];
+            for g in &used_gates {
+                if g.a >= n_in { used_in_gate[g.a - n_in] = true; }
+                if g.b >= n_in { used_in_gate[g.b - n_in] = true; }
+            }
+            for &(orig_sig, sgn) in &eff_outputs {
+                let sig = remap[orig_sig];
+                if sig >= n_in {
+                    let gi = sig - n_in;
+                    neg_only[gi] |= if sgn < 0 { 2 } else { 1 };
+                }
+            }
+            let mut flipped = vec![false; used_gates.len()];
+            for gi in 0..used_gates.len() {
+                if used_gates[gi].sign < 0 && !used_in_gate[gi] && neg_only[gi] == 2 {
+                    let a = used_gates[gi].a;
+                    let b = used_gates[gi].b;
+                    used_gates[gi].a = b;
+                    used_gates[gi].b = a;
+                    flipped[gi] = true;
+                }
+            }
+            for item in &mut eff_outputs {
+                let sig = remap[item.0];
+                if sig >= n_in && flipped[sig - n_in] {
+                    item.1 = 1;
+                }
+            }
+        }
+
         // Only fold gate directly into `o{k}` if exact sign (+1) and zero shift and first output using it.
-        for (oi, &(orig_sig, sgn)) in self.outputs.iter().enumerate() {
+        for (oi, &(orig_sig, sgn)) in eff_outputs.iter().enumerate() {
             let sig = remap[orig_sig];
             let sh = self.out_shifts.get(oi).copied().unwrap_or(0);
             let eff_sgn = if allow_row_sign { 1 } else { sgn };
@@ -104,7 +139,7 @@ impl QCircuit {
             lines.push(format!("{lhs}:={a}{op}{b};"));
         }
 
-        for (oi, &(orig_sig, sgn)) in self.outputs.iter().enumerate() {
+        for (oi, &(orig_sig, sgn)) in eff_outputs.iter().enumerate() {
             let sig = remap[orig_sig];
             let sh = self.out_shifts.get(oi).copied().unwrap_or(0);
             let eff_sgn = if allow_row_sign { 1 } else { sgn };
@@ -730,22 +765,36 @@ pub(crate) fn cmd_slp_opt_q(
                     let use_doubling = (t & 1) == 0;
                     let do_peel = (t % 3) != 0;
                     let limit = best_ref.load(Ordering::Relaxed);
-                    if let Some(c) = solve_once_signed_gi(
-                        n_in,
-                        rows_ref,
-                        shifts_ref,
-                        adj_ref,
-                        do_peel,
-                        &mut rng,
-                        top_k,
-                        finish_bonus,
-                        use_doubling,
-                        limit,
-                    ) {
-                        let g = c.gates.len();
-                        if g < local_len {
-                            local_len = g;
-                            best_ref.fetch_min(g, Ordering::Relaxed);
+                    let cand = if (t & 1) == 1 {
+                        solve_once_signed_bp(
+                            n_in,
+                            rows_ref,
+                            shifts_ref,
+                            allow_row_sign,
+                            &mut rng,
+                            [1, 2, 3, 4][t % 4],
+                            limit.saturating_add(if allow_row_sign { 0 } else { 8 }),
+                        )
+                    } else {
+                        solve_once_signed_gi(
+                            n_in,
+                            rows_ref,
+                            shifts_ref,
+                            adj_ref,
+                            do_peel,
+                            &mut rng,
+                            top_k,
+                            finish_bonus,
+                            use_doubling,
+                            limit.saturating_add(if allow_row_sign { 0 } else { 8 }),
+                        )
+                    };
+                    if let Some(c) = cand {
+                        let (_, a_cnt, sh_cnt, u_cnt, _) = c.prune_and_format(allow_row_sign);
+                        let score = a_cnt + sh_cnt + if allow_row_sign { 0 } else { u_cnt };
+                        if score < local_len {
+                            local_len = score;
+                            best_ref.fetch_min(score, Ordering::Relaxed);
                             local_best = Some(c);
                         }
                     }
@@ -759,7 +808,11 @@ pub(crate) fn cmd_slp_opt_q(
     let best = winners
         .into_iter()
         .flatten()
-        .min_by_key(|c| c.gates.len())
+        .min_by_key(|c| {
+            let (_, a_cnt, sh_cnt, u_cnt, _) = c.prune_and_format(allow_row_sign);
+            let u = if allow_row_sign { 0 } else { u_cnt };
+            (a_cnt + sh_cnt + u, u)
+        })
         .context("slp-opt-q failed to find a valid circuit")?;
 
     verify_circuit_exact_q(&best, &mat, allow_row_sign)?;
@@ -771,7 +824,7 @@ pub(crate) fn cmd_slp_opt_q(
         mat.rows,
         mat.cols,
         if transpose { ", transposed" } else { "" },
-        if allow_row_sign { 0 } else { best.unary_neg_count() }
+        if allow_row_sign { 0 } else { unary }
     );
     if let Some(out) = out_slp {
         if let Some(p) = out.parent() {
@@ -1074,6 +1127,400 @@ fn verify_alt_cob_exact_q(alt: &SmsMatrix, cob: &SmsMatrix, m: &SmsMatrix) -> Re
     Ok(())
 }
 
+fn cob_q_definition(
+    experiment_id: &str,
+    title: &str,
+    d: usize,
+    rank: usize,
+    rem_dim: usize,
+    source: &str,
+    bp_mode: bool,
+) -> serde_json::Value {
+    use serde_json::json;
+    let num = |id: &str, label: &str, unit: &str, nullable: bool, precision: u64| {
+        json!({"id": id, "type": "number", "label": label, "unit": unit, "nullable": nullable, "precision": precision})
+    };
+    let int_dim = |id: &str, label: &str, min: u64| {
+        json!({"id": id, "type": "integer", "domain": "discrete", "min": min, "quantization": 1, "label": label})
+    };
+    let mut def = json!({
+        "protocol_version": 1,
+        "experiment_id": experiment_id,
+        "version": 1,
+        "title": title,
+        "description": format!("Exact Q/Z[1/2] CoB search (d={d}, R={rank}, R-d={rem_dim}, bp={bp_mode}) on {source}. Verified exact BigRat ALT*CoB==M and SLP at every winner."),
+        "datasets": [
+            {
+                "id": "cobq-progress-v1",
+                "mode": "append",
+                "dimensions": [
+                    {"id": "time", "type": "time", "domain": "temporal"},
+                    num("elapsed_s", "Elapsed", "s", false, 1),
+                    int_dim("best_q", "Best leg ops q", 0),
+                    num("best_c_leg", "Best C_leg", "", false, 6),
+                    int_dim("best_canon", "Canonical rows", 0),
+                    int_dim("evals", "Evaluations", 0),
+                    num("evals_per_s", "Eval/s", "eval/s", true, 1)
+                ]
+            },
+            {
+                "id": "cobq-kpis-v1",
+                "mode": "snapshot",
+                "dimensions": [
+                    int_dim("best_q", "Best leg ops q", 0),
+                    int_dim("floor_q", "Distinct-row floor (R-d)", 0),
+                    int_dim("gap_to_floor", "Slack vs floor", 0),
+                    num("best_c_leg", "Best C_leg", "", false, 6),
+                    {"id": "best_c_exact", "type": "string", "label": "Exact C_leg"},
+                    int_dim("best_canon", "Canonical rows", 0),
+                    int_dim("evals", "Evaluations", 0),
+                    num("evals_per_s", "Eval/s", "eval/s", true, 1),
+                    {"id": "status", "type": "string", "label": "Status"},
+                    {"id": "a2_run_id", "type": "string", "label": "A2 run"}
+                ]
+            }
+        ],
+        "widgets": [
+            {"id": "kpi-summary", "title": "Current verified best", "kind": "table", "datasets": ["cobq-kpis-v1"]},
+            {
+                "id": "q-progress",
+                "title": "Best verified leg operations q (vs R-d floor)",
+                "kind": "chart",
+                "datasets": ["cobq-progress-v1"],
+                "option": {
+                    "xAxis": {"type": "value", "name": "Elapsed (s)"},
+                    "yAxis": [
+                        {"type": "value", "scale": true, "minInterval": 1, "name": "Ops q"},
+                        {"type": "value", "position": "right", "min": 0, "name": "eval/s"}
+                    ],
+                    "series": [
+                        {
+                            "name": "Best q",
+                            "type": "line",
+                            "step": "end",
+                            "showSymbol": true,
+                            "yAxisIndex": 0,
+                            "encode": {"x": "elapsed_s", "y": "best_q"},
+                            "markLine": {"silent": true, "symbol": "none", "data": [{"yAxis": rem_dim, "name": "Floor R-d"}]}
+                        },
+                        {
+                            "name": "Eval/s",
+                            "type": "line",
+                            "showSymbol": false,
+                            "yAxisIndex": 1,
+                            "encode": {"x": "elapsed_s", "y": "evals_per_s"}
+                        }
+                    ]
+                }
+            }
+        ],
+        "layout": [
+            {
+                "title": format!("4x4:{rank} Z[1/2] CoB (d={d})"),
+                "panels": [
+                    {"title": "Current verified best", "columns": 1, "widgets": ["kpi-summary"]},
+                    {"title": "Convergence", "columns": 1, "widgets": ["q-progress"]}
+                ]
+            }
+        ]
+    });
+    if let Ok(sess) = std::env::var("A2_SESSION") {
+        if mv_protocol::valid_id(&sess) {
+            def["session"] = json!({
+                "id": sess,
+                "title": title,
+                "group_id": "cob-q",
+                "group_title": "4x4 Z[1/2] CoB"
+            });
+        }
+    }
+    def
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cob_q_telemetry(
+    pub_opt: &Option<crate::telemetry::Publisher>,
+    status: &str,
+    elapsed_s: f64,
+    rem_dim: usize,
+    best_q: usize,
+    best_canon: usize,
+    evals: usize,
+) {
+    let Some(publisher) = pub_opt.as_ref() else { return };
+    if best_q == usize::MAX {
+        return;
+    }
+    let eps = if elapsed_s > 0.0 { Some(evals as f64 / elapsed_s) } else { None };
+    let c_val = best_q as f64 / rem_dim as f64;
+    let a2_run_id = std::env::var("A2_RUN_ID").unwrap_or_default();
+    let mut ds = serde_json::Map::new();
+    ds.insert("cobq-progress-v1".into(), serde_json::json!([{
+        "time": crate::telemetry::now(),
+        "elapsed_s": elapsed_s,
+        "best_q": best_q,
+        "best_c_leg": c_val,
+        "best_canon": best_canon,
+        "evals": evals,
+        "evals_per_s": eps
+    }]));
+    ds.insert("cobq-kpis-v1".into(), serde_json::json!([{
+        "best_q": best_q,
+        "floor_q": rem_dim,
+        "gap_to_floor": best_q.saturating_sub(rem_dim),
+        "best_c_leg": c_val,
+        "best_c_exact": format!("{best_q}/{rem_dim}"),
+        "best_canon": best_canon,
+        "evals": evals,
+        "evals_per_s": eps,
+        "status": status,
+        "a2_run_id": a2_run_id
+    }]));
+    publisher.emit(ds, status);
+}
+
+/// Fast signed Boyar-Peralta linear-SLP heuristic over exact integers for small-to-medium
+/// matrices (e.g. 48x16 4x4:48 ALT). Exact dist=0 / dist=1 zero-waste closure + L1 drop scoring.
+fn solve_once_signed_bp(
+    n_in: usize,
+    targets_in: &[Vec<i64>],
+    out_shifts: &[i32],
+    allow_row_sign: bool,
+    rng: &mut StdRng,
+    top_k: usize,
+    cutoff: usize,
+) -> Option<QCircuit> {
+    let m = targets_in.len();
+    let mut base: Vec<Vec<i64>> = Vec::with_capacity(n_in + 128);
+    let mut base_map: HashMap<Vec<i64>, usize> = HashMap::with_capacity(n_in + 128);
+    for j in 0..n_in {
+        let mut e = vec![0i64; n_in];
+        e[j] = 1;
+        base_map.insert(e.clone(), j);
+        base.push(e);
+    }
+    // Canonicalize targets up to sign if allow_row_sign.
+    let mut t_vecs: Vec<Vec<i64>> = Vec::with_capacity(m);
+    let mut t_sign: Vec<i8> = vec![1; m];
+    for r in 0..m {
+        let row = &targets_in[r];
+        if allow_row_sign {
+            let sgn = row.iter().find(|&&v| v != 0).map(|&v| if v > 0 { 1i8 } else { -1i8 }).unwrap_or(1i8);
+            t_sign[r] = sgn;
+            t_vecs.push(row.iter().map(|&v| v * sgn as i64).collect());
+        } else {
+            t_vecs.push(row.clone());
+        }
+    }
+    let vec_key = |v: &[i64]| -> (Vec<i64>, i8) {
+        let sgn = v.iter().find(|&&x| x != 0).map(|&x| if x > 0 { 1i8 } else { -1i8 }).unwrap_or(1i8);
+        (v.iter().map(|&x| x * sgn as i64).collect(), sgn)
+    };
+    let mut gates: Vec<Gate> = Vec::new();
+    let mut outputs: Vec<(usize, i8)> = vec![(0, 1); m];
+    let mut done = vec![false; m];
+    let mut rem_targets = 0usize;
+    // Fast initial exact match + dist initialization (L1 norm - 1 upper bound, 1 if achievable in 1 op).
+    let mut dist = vec![0usize; m];
+    let mut max_abs = 1i64;
+    for r in 0..m {
+        let (ck, sgn) = vec_key(&t_vecs[r]);
+        if ck.iter().all(|&x| x == 0) {
+            done[r] = true;
+            continue;
+        }
+        for &v in &ck {
+            let av = v.abs();
+            if av > max_abs { max_abs = av; }
+        }
+        if let Some(&idx) = base_map.get(&ck) {
+            done[r] = true;
+            outputs[r] = (idx, if allow_row_sign { t_sign[r] * sgn } else { sgn });
+        } else {
+            let l1: i64 = ck.iter().map(|x| x.abs()).sum();
+            dist[r] = (l1 as usize).saturating_sub(1);
+            rem_targets += 1;
+        }
+    }
+    let cap_abs = (max_abs * 2).max(4);
+    let mut cand_buf = vec![0i64; n_in];
+    let mut tmp_key = vec![0i64; n_in];
+    // Map each unsolved target canonical key -> indices.
+    let mut t_lookup: HashMap<Vec<i64>, Vec<(usize, i8)>> = HashMap::new();
+    for r in 0..m {
+        if !done[r] {
+            let (ck, sgn) = vec_key(&t_vecs[r]);
+            t_lookup.entry(ck).or_default().push((r, sgn));
+        }
+    }
+
+    let add_wire = |v: Vec<i64>, a: usize, b: usize, sign: i8, base: &mut Vec<Vec<i64>>, base_map: &mut HashMap<Vec<i64>, usize>, gates: &mut Vec<Gate>, done: &mut [bool], outputs: &mut [(usize, i8)], t_lookup: &mut HashMap<Vec<i64>, Vec<(usize, i8)>>, rem_targets: &mut usize| {
+        let wid = base.len();
+        let (ck, ksgn) = {
+            let sgn = v.iter().find(|&&x| x != 0).map(|&x| if x > 0 { 1i8 } else { -1i8 }).unwrap_or(1i8);
+            (v.iter().map(|&x| x * sgn as i64).collect::<Vec<i64>>(), sgn)
+        };
+        let (ga, gb, gsign, wsgn) = if ksgn >= 0 {
+            (a, b, sign, 1i8)
+        } else if sign < 0 {
+            (b, a, -1i8, 1i8)
+        } else {
+            (a, b, 1i8, -1i8)
+        };
+        gates.push(Gate { a: ga, b: gb, sign: gsign });
+        base_map.insert(ck.clone(), wid);
+        base.push(ck.clone());
+        if let Some(hits) = t_lookup.remove(&ck) {
+            for (r, tsgn) in hits {
+                if !done[r] {
+                    done[r] = true;
+                    *rem_targets -= 1;
+                    // ck == tsgn * t_vecs[r] and wire == wsgn * ck -> t_vecs[r] == wsgn * tsgn * wire
+                    let os = if allow_row_sign { t_sign[r] * tsgn * wsgn } else { tsgn * wsgn };
+                    outputs[r] = (wid, os);
+                }
+            }
+        }
+    };
+
+    while rem_targets > 0 {
+        if gates.len() >= cutoff {
+            return None;
+        }
+        // Step 1: exact dist=1 check (any unsolved target == b_i +/- b_j).
+        let nb = base.len();
+        let mut d1_cands: Vec<(usize, usize, i8)> = Vec::new();
+        for i in 0..nb {
+            for j in i..nb {
+                // a + b
+                let mut ok_p = true;
+                let mut fnz_p = 0i64;
+                for c in 0..n_in {
+                    let vv = base[i][c] + base[j][c];
+                    if vv.abs() > cap_abs { ok_p = false; break; }
+                    cand_buf[c] = vv;
+                    if fnz_p == 0 && vv != 0 { fnz_p = vv; }
+                }
+                if ok_p && fnz_p != 0 {
+                    for c in 0..n_in { tmp_key[c] = cand_buf[c] * fnz_p.signum(); }
+                    if t_lookup.contains_key(&tmp_key) {
+                        d1_cands.push((i, j, 1));
+                    }
+                }
+                if i == j { continue; }
+                // a - b
+                let mut ok_m = true;
+                let mut fnz_m = 0i64;
+                for c in 0..n_in {
+                    let vv = base[i][c] - base[j][c];
+                    if vv.abs() > cap_abs { ok_m = false; break; }
+                    cand_buf[c] = vv;
+                    if fnz_m == 0 && vv != 0 { fnz_m = vv; }
+                }
+                if ok_m && fnz_m != 0 {
+                    for c in 0..n_in { tmp_key[c] = cand_buf[c] * fnz_m.signum(); }
+                    if t_lookup.contains_key(&tmp_key) {
+                        d1_cands.push((i, j, -1));
+                    }
+                }
+            }
+        }
+        if !d1_cands.is_empty() {
+            let (a, b, sgn) = d1_cands[rng.gen_range(0..d1_cands.len())];
+            let v: Vec<i64> = (0..n_in).map(|c| base[a][c] + (sgn as i64) * base[b][c]).collect();
+            add_wire(v, a, b, sgn, &mut base, &mut base_map, &mut gates, &mut done, &mut outputs, &mut t_lookup, &mut rem_targets);
+            continue;
+        }
+        // Step 2: Boyar-Peralta scoring of candidate new wires b_i +/- b_j.
+        // Score = count of targets reduced to dist=1 + L1 drop proxy (sum of max(0, |t[c]| - |t[c] - s*cand[c]|)).
+        let unsolved: Vec<usize> = (0..m).filter(|&r| !done[r]).collect();
+        let mut best_cands: Vec<(i64, usize, usize, i8)> = Vec::new();
+        // Fast pair sampling if nb is large.
+        let sample_all = nb <= 36;
+        let max_pairs = if sample_all { usize::MAX } else { 420 };
+        let mut tried = 0usize;
+        'outer: for i in 0..nb {
+            for j in (i + 1)..nb {
+                if !sample_all && rng.gen_bool(0.45) { continue; }
+                for &sgn in &[1i8, -1i8] {
+                    let mut ok = true;
+                    let mut fnz = 0i64;
+                    let mut c_l1 = 0i64;
+                    for c in 0..n_in {
+                        let vv = base[i][c] + (sgn as i64) * base[j][c];
+                        let av = vv.abs();
+                        if av > max_abs { ok = false; break; }
+                        cand_buf[c] = vv;
+                        c_l1 += av;
+                        if fnz == 0 && vv != 0 { fnz = vv; }
+                    }
+                    if !ok || fnz == 0 || c_l1 < 2 { continue; }
+                    for c in 0..n_in { tmp_key[c] = cand_buf[c] * fnz.signum(); }
+                    if base_map.contains_key(&tmp_key) { continue; }
+                    // Score how many unsolved targets match (tmp_key +/- b) or shrink in L1 norm when tmp_key is added/subtracted.
+                    let mut score = 0i64;
+                    for &r in &unsolved {
+                        let tr = &t_vecs[r];
+                        let mut dp = 0i64;
+                        let mut dm = 0i64;
+                        for c in 0..n_in {
+                            let tc = tr[c];
+                            let kc = tmp_key[c];
+                            let at = tc.abs();
+                            dp += at - (tc - kc).abs();
+                            dm += at - (tc + kc).abs();
+                        }
+                        let gain = dp.max(dm);
+                        if gain > 0 {
+                            let rem_l1 = tr.iter().map(|x| x.abs()).sum::<i64>() - gain;
+                            score += gain * 4;
+                            if rem_l1 <= 1 {
+                                score += 60; // nearly exact hit!
+                            } else if rem_l1 == 2 {
+                                score += 20;
+                            }
+                        }
+                    }
+                    if score > 0 {
+                        if best_cands.len() < top_k {
+                            best_cands.push((score, i, j, sgn));
+                            best_cands.sort_unstable_by(|x, y| y.0.cmp(&x.0));
+                        } else if score > best_cands[top_k - 1].0 {
+                            best_cands[top_k - 1] = (score, i, j, sgn);
+                            best_cands.sort_unstable_by(|x, y| y.0.cmp(&x.0));
+                        }
+                    }
+                    tried += 1;
+                    if tried >= max_pairs { break 'outer; }
+                }
+            }
+        }
+        if best_cands.is_empty() {
+            // Guaranteed progress fallback: peel one nonzero coordinate from the first unsolved target.
+            let r = unsolved[0];
+            let tr = &t_vecs[r];
+            let nz_cols: Vec<usize> = (0..n_in).filter(|&c| tr[c] != 0).collect();
+            if nz_cols.len() < 2 {
+                // Single scaled entry: build by doubling base[c0].
+                let c0 = nz_cols[0];
+                let v: Vec<i64> = (0..n_in).map(|c| if c == c0 { 2 } else { 0 }).collect();
+                add_wire(v, c0, c0, 1, &mut base, &mut base_map, &mut gates, &mut done, &mut outputs, &mut t_lookup, &mut rem_targets);
+            } else {
+                let (c0, c1) = (nz_cols[0], nz_cols[1]);
+                let sgn = if (tr[c0] > 0) == (tr[c1] > 0) { 1i8 } else { -1i8 };
+                let v: Vec<i64> = (0..n_in).map(|c| base[c0][c] + (sgn as i64) * base[c1][c]).collect();
+                add_wire(v, c0, c1, sgn, &mut base, &mut base_map, &mut gates, &mut done, &mut outputs, &mut t_lookup, &mut rem_targets);
+            }
+        } else {
+            let pick = if best_cands.len() == 1 { 0 } else { rng.gen_range(0..best_cands.len().min(top_k.max(1))) };
+            let (_, a, b, sgn) = best_cands[pick];
+            let v: Vec<i64> = (0..n_in).map(|c| base[a][c] + (sgn as i64) * base[b][c]).collect();
+            add_wire(v, a, b, sgn, &mut base, &mut base_map, &mut gates, &mut done, &mut outputs, &mut t_lookup, &mut rem_targets);
+        }
+    }
+    Some(QCircuit { n_in, gates, outputs, out_shifts: out_shifts.to_vec() })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cmd_cob_q(
     matrix_path: &Path,
@@ -1083,6 +1530,10 @@ pub(crate) fn cmd_cob_q(
     time_budget_s: u64,
     threads: usize,
     seed: u64,
+    bp_mode: bool,
+    visualis_spool: Option<&Path>,
+    no_telemetry: bool,
+    experiment_id: Option<&str>,
     out_prefix: Option<&Path>,
 ) -> Result<()> {
     use crate::slp::{write_atomic_sms, write_atomic_text};
@@ -1132,14 +1583,42 @@ pub(crate) fn cmd_cob_q(
         matrix_path.display(), pool.len(), h_vecs.len()
     );
 
+    // Optional Visualis v1 publisher (explicit spool, or VISUALIS_SPOOL / MV_SPOOL).
+    let spool_opt = if no_telemetry {
+        None
+    } else if let Some(sp) = visualis_spool {
+        Some(sp.to_path_buf())
+    } else {
+        crate::telemetry::configured_spool()?
+    };
+    let publisher: Option<crate::telemetry::Publisher> = if let Some(ref spool) = spool_opt {
+        let eid = experiment_id
+            .map(str::to_string)
+            .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| format!("cob-q-d{d}-{}", crate::telemetry::id()));
+        let title = format!("4x4:{m_rows} Z[1/2] CoB d={d} ({})", matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M"));
+        let def = cob_q_definition(&eid, &title, d, m_rows, rem_dim, &matrix_path.display().to_string(), bp_mode);
+        let p = crate::telemetry::Publisher::open_definition(spool, def)?;
+        if let Ok(run_id) = std::env::var("A2_RUN_ID") {
+            if !run_id.trim().is_empty() {
+                let _ = write_atomic_text(Path::new(".a2/mv-experiment"), &format!("{} {eid}\n", run_id.trim()));
+            }
+        }
+        Some(p)
+    } else {
+        None
+    };
+
     // Best tracked as (best_q, best_canon) minimizing q / (m_rows - d).
     let best_q = AtomicUsize::new(usize::MAX);
+    let best_canon = AtomicUsize::new(0);
     let total_eval = AtomicUsize::new(0);
     let stop_flag = AtomicBool::new(false);
     let save_lock = std::sync::Mutex::new(());
     let start = Instant::now();
     let deadline = start + Duration::from_secs(time_budget_s.max(1));
     let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|dir| dir.parent()).map(|s| s.join(".a2/stop"));
+    let last_mv_ns = std::sync::atomic::AtomicU64::new(0);
 
     // Evaluate cob_init immediately if present.
     if let Some(ref ci) = cob_init {
@@ -1172,11 +1651,14 @@ pub(crate) fn cmd_cob_q(
             let h4_ref = h4_count;
             let ci_ref = &cob_init;
             let bq_ref = &best_q;
+            let bc_ref = &best_canon;
             let te_ref = &total_eval;
             let stop_ref = &stop_flag;
             let lock_ref = &save_lock;
             let sp_ref = &stop_path;
             let sr_ref = &scale_rat;
+            let pub_ref = &publisher;
+            let lmv_ref = &last_mv_ns;
             hs.push(s.spawn(move || {
                 let mut rng = StdRng::seed_from_u64(seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((tid as u64) + 1));
                 let mut cur_cob: Vec<Vec<i64>> = if let Some(ci) = ci_ref {
@@ -1204,6 +1686,20 @@ pub(crate) fn cmd_cob_q(
                                     stop_ref.store(true, Ordering::Relaxed);
                                     break;
                                 }
+                            }
+                            let now_ms = start.elapsed().as_millis() as u64;
+                            let prev_ms = lmv_ref.load(Ordering::Relaxed);
+                            if now_ms.saturating_sub(prev_ms) >= 30_000 {
+                                lmv_ref.store(now_ms, Ordering::Relaxed);
+                                emit_cob_q_telemetry(
+                                    pub_ref,
+                                    "running",
+                                    start.elapsed().as_secs_f64(),
+                                    rem_dim,
+                                    bq_ref.load(Ordering::Relaxed),
+                                    bc_ref.load(Ordering::Relaxed),
+                                    te_ref.load(Ordering::Relaxed),
+                                );
                             }
                         }
                     }
@@ -1262,7 +1758,8 @@ pub(crate) fn cmd_cob_q(
                     let adj = find_exact_triangles(&alt_i);
                     let mut best_local_c: Option<QCircuit> = None;
                     let mut best_local_g = usize::MAX;
-                    for t in 0..8 {
+                    let gi_trials = if bp_mode { 4 } else { 8 };
+                    for t in 0..gi_trials {
                         if let Some(c) = solve_once_signed_gi(
                             d, &alt_i, &zero_shifts, &adj, (t % 3) != 0, &mut rng,
                             [1, 2, 3, 5, 8][t % 5], [0, 25, 80, 150][(t / 5) % 4], (t & 1) == 0,
@@ -1272,6 +1769,21 @@ pub(crate) fn cmd_cob_q(
                             if g < best_local_g {
                                 best_local_g = g;
                                 best_local_c = Some(c);
+                            }
+                        }
+                    }
+                    if bp_mode {
+                        for t in 0..6 {
+                            let topk = [1, 2, 3, 4][t % 4];
+                            if let Some(c) = solve_once_signed_bp(
+                                d, &alt_i, &zero_shifts, true, &mut rng, topk,
+                                best_local_g.min(cur_bq.saturating_add(6)),
+                            ) {
+                                let g = c.gates.len();
+                                if g < best_local_g {
+                                    best_local_g = g;
+                                    best_local_c = Some(c);
+                                }
                             }
                         }
                     }
@@ -1315,10 +1827,12 @@ pub(crate) fn cmd_cob_q(
                                     let el = start.elapsed().as_secs_f64();
                                     let ev = te_ref.load(Ordering::Relaxed) + local_eval;
                                     let canon = alt_i.iter().filter(|r| r.iter().filter(|&&x| x != 0).count() == 1).count();
+                                    bc_ref.store(canon, Ordering::Relaxed);
                                     println!(
                                         "[t={el:.1}s eval={ev}] COB-Q BEST d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
                                         q_tot as f64 / rem_dim as f64
                                     );
+                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, q_tot, canon, ev);
                                     if let Some(op) = out_prefix {
                                         let base = op.to_string_lossy();
                                         let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
@@ -1346,8 +1860,12 @@ pub(crate) fn cmd_cob_q(
     let ev = total_eval.load(Ordering::Relaxed);
     let el = start.elapsed().as_secs_f64();
     let bq = best_q.load(Ordering::Relaxed);
+    let bc = best_canon.load(Ordering::Relaxed);
+    let stopped = stop_path.as_deref().is_some_and(|p| p.exists());
+    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, bq, bc, ev);
+    drop(publisher);
     println!("COB-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
-    if stop_path.as_deref().is_some_and(|p| p.exists()) {
+    if stopped {
         std::process::exit(75);
     }
     Ok(())

@@ -1587,6 +1587,8 @@ fn gpu_main(args: &[String]) {
     let dup_mode = (p.flags & 524288u32) != 0;
     let mut best_dup_sum = 0usize;
     let mut best_dup_sum_nnz = u32::MAX;
+    let mut best_legs = 0usize;
+    let mut best_legs_dup = 0usize;
     let mut best_max_d = start.rank();
     let mut best_max_d_dup = 0usize;
     let mut trace = o.trace.as_ref().map(|path| {
@@ -1701,35 +1703,57 @@ fn gpu_main(args: &[String]) {
         if dup_mode {
             let ranks = g.best_ranks().unwrap_or_else(|e| die(e));
             let scores = g.best_scores().unwrap_or_else(|e| die(e));
-            let mut w_even: Option<(usize, i32)> = None;
-            let mut w_odd: Option<(usize, i32)> = None;
+            let mut w_dup: Option<(usize, i32)> = None;
+            let mut w_legs: Option<(usize, i32)> = None;
             for (wi, (&rk, &sc)) in ranks.iter().zip(scores.iter()).enumerate() {
                 if rk as usize == best {
-                    if (wi & 1) == 0 {
-                        if w_even.map_or(true, |b| sc > b.1) { w_even = Some((wi, sc)); }
-                    } else if w_odd.map_or(true, |b| sc > b.1) {
-                        w_odd = Some((wi, sc));
+                    if (wi & 3) == 0 {
+                        if w_dup.map_or(true, |b| sc > b.1) { w_dup = Some((wi, sc)); }
+                    } else if w_legs.map_or(true, |b| sc > b.1) {
+                        w_legs = Some((wi, sc));
                     }
                 }
             }
-            for wi in [w_even.map(|x| x.0), w_odd.map(|x| x.0)].into_iter().flatten() {
+            for wi in [w_dup.map(|x| x.0), w_legs.map(|x| x.0)].into_iter().flatten() {
                 let s = g.best_scheme(wi as i32).unwrap_or_else(|e| die(e));
                 if s.rank() == best && s.verify().is_ok() {
                     let d = scheme_d_triple(&s);
                     let dsum = d[0] + d[1] + d[2];
                     let dup_sum = (3 * s.rank()).saturating_sub(dsum);
+                    let legs = usize::from(d[0] < s.rank())
+                        + usize::from(d[1] < s.rank())
+                        + usize::from(d[2] < s.rank());
                     let max_d = d[0].max(d[1]).max(d[2]);
                     let nnz = scheme_nnz(&s);
                     let el = t0.elapsed().as_secs_f64();
-                    let c2_tag = if max_d < s.rank() { " [C=2]" } else { "" };
+                    let c_tag = match legs {
+                        3 => " [C=2]",
+                        2 => " [C=3]",
+                        1 => " [C=4]",
+                        _ => "",
+                    };
                     let mut saved = false;
+                    if legs > best_legs || (legs == best_legs && dup_sum > best_legs_dup && legs > 0) {
+                        best_legs = legs;
+                        best_legs_dup = dup_sum;
+                        eprintln!("[{el:9.3}s] LEGS={legs} r={best} d=({},{},{}) max_d={max_d} dup_sum={dup_sum} nnz={nnz} walk={wi}{c_tag}", d[0], d[1], d[2]);
+                        if let Some(dir) = &o.out {
+                            let name = format!("{}_r{best}_legs{legs}_dup{dup_sum}_d{}-{}-{}_nnz{nnz}", s.fmt, d[0], d[1], d[2]);
+                            let src = format!("fmm gpu kDupBest legs={legs} dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
+                            std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
+                                .unwrap_or_else(|e| die(e.to_string()));
+                        }
+                        saved = true;
+                    }
                     if dup_sum > best_dup_sum || (dup_sum == best_dup_sum && nnz < best_dup_sum_nnz && dup_sum > 0) {
                         best_dup_sum = dup_sum;
                         best_dup_sum_nnz = nnz;
-                        eprintln!("[{el:9.3}s] DUP_SUM={dup_sum} r={best} d=({},{},{}) max_d={max_d} nnz={nnz} walk={wi}{c2_tag}", d[0], d[1], d[2]);
+                        if !saved {
+                            eprintln!("[{el:9.3}s] DUP_SUM={dup_sum} r={best} d=({},{},{}) legs={legs} max_d={max_d} nnz={nnz} walk={wi}{c_tag}", d[0], d[1], d[2]);
+                        }
                         if let Some(dir) = &o.out {
                             let name = format!("{}_r{best}_dup{dup_sum}_d{}-{}-{}_nnz{nnz}", s.fmt, d[0], d[1], d[2]);
-                            let src = format!("fmm gpu kDupBest dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
+                            let src = format!("fmm gpu kDupBest dup_sum={dup_sum} legs={legs} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
                             std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
                                 .unwrap_or_else(|e| die(e.to_string()));
                         }
@@ -1739,11 +1763,11 @@ fn gpu_main(args: &[String]) {
                         best_max_d = max_d;
                         best_max_d_dup = dup_sum;
                         if !saved {
-                            eprintln!("[{el:9.3}s] MAX_D={max_d} r={best} d=({},{},{}) dup_sum={dup_sum} nnz={nnz} walk={wi}{c2_tag}", d[0], d[1], d[2]);
+                            eprintln!("[{el:9.3}s] MAX_D={max_d} r={best} d=({},{},{}) legs={legs} dup_sum={dup_sum} nnz={nnz} walk={wi}{c_tag}", d[0], d[1], d[2]);
                         }
                         if let Some(dir) = &o.out {
                             let name = format!("{}_r{best}_maxd{max_d}_d{}-{}-{}_nnz{nnz}", s.fmt, d[0], d[1], d[2]);
-                            let src = format!("fmm gpu kDupBest max_d={max_d} dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
+                            let src = format!("fmm gpu kDupBest max_d={max_d} legs={legs} dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
                             std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
                                 .unwrap_or_else(|e| die(e.to_string()));
                         }

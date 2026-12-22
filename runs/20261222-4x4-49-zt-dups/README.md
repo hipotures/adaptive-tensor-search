@@ -7,7 +7,7 @@ An RTX 4090 ternary flip-graph search (`fmm gpu`, `a2` run `10f2634b`, `flags=52
 Using the pure-Rust exact reverse-peeling triangle-DAG builder with explicit Tellegen transposition (`ats cob-exact-zt`), these duplicate-row `4x4:49` decompositions break the **`C = 5.000` (`Karstadt–Schwartz^2`) barrier over arbitrary non-commutative rings `Z`** with **zero fractions, zero scalings/shifts, and zero unary negations in `ALT`**:
 
 - **Exact `C = 4/1 = 4.000000`** (`-20.00%` asymptotically vs. `Karstadt–Schwartz^2` `C = 5.000`, `-30.16%` vs. `PLinOpt 49_156` `C = 63/11 ≈ 5.727`): achieved by placing the duplicate-bearing leg on `P` (`d_P = 48` with `q_P = 1`, or `d_P = 47` with `q_P = 2`) and peeling `L` and `R` to zero slack (`q_L = 49 - d_L`, `q_R = 49 - d_R`).
-- **Near-square `d = (19, 19, 19)`, `C = 149/30 ≈ 4.966667 < 5.000`** (`dup1-566-peeled-p/`): strictly beats `Karstadt–Schwartz^2` at **every power-of-4 size `n = 4^k >= 4`** (`-10.47%` at `n = 4`, `-5.41%` at `n = 16`, `-2.29%` at `n = 64`, `-0.65%` at `n = 1,048,576`, `-0.67%` as `n → ∞`).
+- **Near-square `d = (19, 19, 19)`, `C = 149/30 ≈ 4.966667 < 5.000`** (`dup1-566-peeled-p/`): strictly beats `Karstadt–Schwartz^2` at **every power-of-4 size `n = 4^k >= 4`** (`-10.47%` at `n = 4`, `-5.41%` at `n = 16`, `-2.29%` at `n = 64`, minimum `-0.54%` at `n = 4,096`, `-0.65%` at `n = 1,048,576`, `-0.67%` as `n → ∞`).
 - **Near-square `d = (21, 25, 20)`, `C = 143/29 ≈ 4.931034 < 5.000`** (`dup2-586-peeled-p/`): beats `Karstadt–Schwartz^2` from `n = 4,096` (`-0.33%`) and asymptotically by `-1.38%`.
 
 ## Why Duplicate Rows Break `C = 5.000` Over `Z`

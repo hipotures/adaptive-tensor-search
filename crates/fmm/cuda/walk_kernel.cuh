@@ -521,12 +521,18 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   };
   auto dup_pack = [&](int d0, int d1, int d2, int nnz) -> int {
     const int dsum = d0 + d1 + d2;
+    const int legs = int(d0 > 0) + int(d1 > 0) + int(d2 > 0);
     int dmin = d0 < d1 ? d0 : d1;
     if (d2 < dmin) dmin = d2;
-    const int prim = ((walk_id & 1) == 0) ? dsum : dmin;
-    const int sec = ((walk_id & 1) == 0) ? dmin : dsum;
+    const int ds = dsum > 255 ? 255 : dsum;
     const int inv_nnz = 4095 - (nnz > 4095 ? 4095 : nnz);
-    return (prim << 20) | ((sec & 0xff) << 12) | inv_nnz;
+    if ((walk_id & 3) != 0) {
+      // 75% of walks target (legs_with_dup, min_dup_leg, dup_sum, -nnz) -> C=3 -> C=2.
+      const int dm = dmin > 63 ? 63 : dmin;
+      return (legs << 26) | (dm << 20) | (ds << 12) | inv_nnz;
+    }
+    // 25% of walks target (dup_sum, -nnz) -> square d=16 floor (<132).
+    return (ds << 12) | inv_nnz;
   };
   auto improve = [&]() {
     if (rank < best) {
