@@ -1032,16 +1032,21 @@ fn factor_alt_fast_int(m_int: &[Vec<i64>], cob_int: &[Vec<i64>], k: usize) -> Op
         }
         true
     };
-    // Map exact +-rows of CoB for immediate canonical hits.
+    // Map exact +-rows of CoB (sign-normalized, NOT gcd-divided!) for immediate canonical hits.
+    let sign_norm = |v: &[i64]| -> Option<Vec<i64>> {
+        let first = v.iter().find(|&&x| x != 0).copied()?;
+        if first > 0 {
+            Some(v.to_vec())
+        } else {
+            Some(v.iter().map(|&x| -x).collect())
+        }
+    };
     let mut cob_map: HashMap<Vec<i64>, (usize, i64)> = HashMap::with_capacity(d);
     let mut extra_expr: Vec<(usize, Vec<i64>)> = Vec::new();
     for j in 0..d {
-        if let Some(cv) = canon_int_vec(&cob_int[j]) {
-            if cob_int[j] == cv {
-                cob_map.entry(cv).or_insert((j, 1));
-            } else if cob_int[j].iter().zip(&cv).all(|(&x, &y)| x == -y) {
-                cob_map.entry(cv).or_insert((j, -1));
-            }
+        if let Some(sv) = sign_norm(&cob_int[j]) {
+            let sgn = if cob_int[j] == sv { 1 } else { -1 };
+            cob_map.entry(sv).or_insert((j, sgn));
         }
         if !basis_idx.contains(&j) {
             if let Some(ej) = express(&cob_int[j]) {
@@ -1055,9 +1060,8 @@ fn factor_alt_fast_int(m_int: &[Vec<i64>], cob_int: &[Vec<i64>], k: usize) -> Op
     let mut alt = vec![vec![0i64; d]; m];
     for i in 0..m {
         // Direct canonical match against any row of CoB?
-        if let Some(cv) = canon_int_vec(&m_int[i]) {
-            if let Some(&(j, sgn)) = cob_map.get(&cv) {
-                // Only if exact scale == +-1
+        if let Some(sv) = sign_norm(&m_int[i]) {
+            if let Some(&(j, _)) = cob_map.get(&sv) {
                 let eq_pos = m_int[i].iter().zip(&cob_int[j]).all(|(&a, &b)| a == b);
                 let eq_neg = m_int[i].iter().zip(&cob_int[j]).all(|(&a, &b)| a == -b);
                 if eq_pos {
@@ -1067,7 +1071,6 @@ fn factor_alt_fast_int(m_int: &[Vec<i64>], cob_int: &[Vec<i64>], k: usize) -> Op
                     alt[i][j] = -1;
                     continue;
                 }
-                let _ = sgn;
             }
         }
         let mut c16 = express(&m_int[i])?;
@@ -1620,24 +1623,94 @@ pub(crate) fn cmd_cob_q(
     let stop_path = out_prefix.and_then(|op| op.parent()).and_then(|dir| dir.parent()).map(|s| s.join(".a2/stop"));
     let last_mv_ns = std::sync::atomic::AtomicU64::new(0);
 
-    // Evaluate cob_init immediately if present.
+    // Evaluate cob_init immediately if present; fail loudly if it does not factor M exactly.
     if let Some(ref ci) = cob_init {
-        if let Some(alt_i) = factor_alt_fast_int(&m_int, ci, k) {
-            let zero_shifts = vec![0i32; m_rows];
-            let adj = find_exact_triangles(&alt_i);
-            let mut rng = StdRng::seed_from_u64(seed);
-            for t in 0..64 {
-                if let Some(c) = solve_once_signed_gi(
-                    d, &alt_i, &zero_shifts, &adj, (t % 3) != 0, &mut rng,
-                    [1, 2, 3, 5, 8][t % 5], [0, 25, 80, 150][(t / 5) % 4], (t & 1) == 0, best_q.load(Ordering::Relaxed),
+        let Some(alt_i) = factor_alt_fast_int(&m_int, ci, k) else {
+            bail!(
+                "cob_init {} failed exact integer factorization ALT*CoB==M (rank < {k} or coefficient |c| > 8 at scale 2^{scale_exp})",
+                cob_init_path.map(|p| p.display().to_string()).unwrap_or_default()
+            );
+        };
+        let mut alt_data = vec![BigRat::zero(); m_rows * d];
+        for i in 0..m_rows {
+            for j in 0..d {
+                if alt_i[i][j] != 0 {
+                    alt_data[i * d + j] = BigRat::from_i64(alt_i[i][j]);
+                }
+            }
+        }
+        let mut cob_data = vec![BigRat::zero(); d * k];
+        for i in 0..d {
+            for j in 0..k {
+                if ci[i][j] != 0 {
+                    cob_data[i * k + j] = BigRat::from_i64(ci[i][j]).div(&scale_rat);
+                }
+            }
+        }
+        let alt_sms = SmsMatrix { rows: m_rows, cols: d, kind: 'Q', data: alt_data };
+        let cob_sms = SmsMatrix { rows: d, cols: k, kind: 'Q', data: cob_data };
+        verify_alt_cob_exact_q(&alt_sms, &cob_sms, &mat)
+            .context("cob_init failed exact BigRat verification ALT*CoB==M")?;
+        let zero_shifts = vec![0i32; m_rows];
+        let adj = find_exact_triangles(&alt_i);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut init_best: Option<QCircuit> = None;
+        for t in 0..64 {
+            if let Some(c) = solve_once_signed_gi(
+                d, &alt_i, &zero_shifts, &adj, (t % 3) != 0, &mut rng,
+                [1, 2, 3, 5, 8][t % 5], [0, 25, 80, 150][(t / 5) % 4], (t & 1) == 0, best_q.load(Ordering::Relaxed),
+            ) {
+                let q = c.gates.len();
+                if q < best_q.load(Ordering::Relaxed) {
+                    best_q.store(q, Ordering::Relaxed);
+                    init_best = Some(c);
+                }
+            }
+        }
+        if bp_mode {
+            for t in 0..32 {
+                let topk = [1, 2, 3, 4][t % 4];
+                if let Some(c) = solve_once_signed_bp(
+                    d, &alt_i, &zero_shifts, true, &mut rng, topk, best_q.load(Ordering::Relaxed),
                 ) {
                     let q = c.gates.len();
                     if q < best_q.load(Ordering::Relaxed) {
                         best_q.store(q, Ordering::Relaxed);
-                        println!("COB-Q init VERIFIED: d={d} q={q} C_leg={:.6} ({q}/{rem_dim})", q as f64 / rem_dim as f64);
+                        init_best = Some(c);
                     }
                 }
             }
+        }
+        let canon = alt_i.iter().filter(|r| r.iter().filter(|&&x| x != 0).count() == 1).count();
+        best_canon.store(canon, Ordering::Relaxed);
+        if let Some(c) = init_best {
+            verify_circuit_exact_q(&c, &alt_sms, true)
+                .context("cob_init initial SLP verification failed")?;
+            let (slp_text, adds, shifts, _, _) = c.prune_and_format(true);
+            let q_tot = adds + shifts;
+            best_q.store(q_tot, Ordering::Relaxed);
+            println!(
+                "COB-Q init VERIFIED: d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
+                q_tot as f64 / rem_dim as f64
+            );
+            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, q_tot, canon, 0);
+            if let Some(op) = out_prefix {
+                let base = op.to_string_lossy();
+                let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
+                let _ = write_atomic_sms(&cob_sms, Path::new(&format!("{base}-d{d}CoB.sms")));
+                let _ = write_atomic_text(Path::new(&format!("{base}-d{d}ALT.slp")), &slp_text);
+                let summary = json!({
+                    "rank": m_rows, "d": d, "rem_dim": rem_dim,
+                    "q_total": q_tot, "adds": adds, "shifts": shifts, "canon": canon,
+                    "c_leg_exact": format!("{q_tot}/{rem_dim}"),
+                    "c_leg": q_tot as f64 / rem_dim as f64,
+                    "evals": 0, "elapsed_s": start.elapsed().as_secs_f64(),
+                    "from_init": true
+                });
+                let _ = write_atomic_text(Path::new(&format!("{base}-d{d}-best.json")), &(serde_json::to_string_pretty(&summary).unwrap() + "\n"));
+            }
+        } else {
+            println!("COB-Q init FACTORED & VERIFIED: d={d} canon={canon} (no initial circuit found within budget)");
         }
     }
 
