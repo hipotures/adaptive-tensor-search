@@ -71,3 +71,19 @@ Using `--fixed-cob` and `0x400`-batched atomic eval counting (`16T` physical cor
   - `flips = 414,257,936,200` (`230.18M/s`, `308.85M steps/s`), `plus = 70.78B`, `reductions = 70.78B`, `red_best = 66.15B` (~`6.26` flips/return), `resets = 10` (because `since` resets on return to rank `48`), `dup_hits = 0`, `dup_max = 0`, `0` rank-47 drops.
   - Final `4x4x4_r48_7b5e15b892955b04_best.scheme.txt` (`nnz = 696`) has the **exact same unordered `F_3` orbit invariant multiset** as `48_201_f3_start`.
 - **Diagnostic takeaway:** `kDupBest` on rigid rank-48 `F_3` does not log non-duplicate new orbits with `nnz > 696`, and `plus_denom = 2` keeps walks in shallow `~6`-flip round-trips (`resets = 10`). Escaping AlphaEvolve requires logging/saving any rank-48 state whose unordered `(d, tri_hits, H_hist)` differs from AlphaEvolve (regardless of `nnz`) plus deeper plateau/reset dynamics.
+
+## Standard-Basis `48_201` Structural Closure
+
+- Exact comparison: `48_201.L` (`nnz=232, canon=6, non_canon=42, PLinOpt=55`, slack `+13`) vs. `48_201.R` (`nnz=216, canon=4, non_canon=44, PLinOpt=57`, slack `+13`) vs. `48_201.P^T` (`nnz=248, canon=10, non_canon=38, PLinOpt=57`, slack `+19`).
+- All three legs have `4x4` matrix-rank histogram `[(1, 32), (2, 16)]`. The `57 vs 55` gap between `R` and `L` is strictly the `2`-row canonical asymmetry (`+13` slack on both legs).
+- Exact scan over all single elementary `GL_4(Z)^3` shears with `max_num <= 1` and Brent verification found **`0` improving shears** (`48_201` = `201`, beating `rp440`'s `202`, is cleanly closed).
+
+## `4x4:48` `F_3` Deep `kDelayedReduce` Run (`f7f0f2f3`, RTX 4090, `30m`, Visualis 30s)
+
+After adding `kDelayedReduce = 1048576` (`flags = 1572865`, burst-3 `48 -> 51`, 40-flip reduction cooldown, overwrite-on-`dup=0` refresh) and host-side exact unordered `F_3` `(d, tri_hits)` scanning (`c48ad25`):
+
+- **Preflight sweep (`4s` each):** `(slack=3, pd=2)` `632.6M/s` (`12.87M` returns/s, `49.1` flips/return); `(slack=3, pd=15)` `323.4M/s`; `(slack=4, pd=15)` `330.1M/s`; `(slack=4, pd=2)` `633.8M/s` (`regs = 124`, `4` blocks/SM).
+- **Result (`DONE exit=0`, `1800.211s`, `kernel_s = 1721.376s`, `2,899` launches, Visualis `pending=0 rejected=0 stale=0`):**
+  - `flips = 1,128,882,382,917` (**`655.80M/s`**, **`2.85x` faster than `c15a2174`**), `steps_per_s = 689.81M/s`, `plus = 74.79B`, `reductions = 74.79B`, **`red_best = 22.77B`** (`49.57` flips/return), **`resets = 386`** (vs. `10` in `c15a2174`).
+  - `dup_hits = 0`, `dup_max = 0`, `0` rank-47 drops, `0` `NEW_ORBIT` hits across `2,899 x 256 = 742,144` independent exact `(d, tri_hits)` host checks; final best retains `7b5e15b892955b04` (`48_201_f3_start`, `nnz = 696`).
+- **Caveat:** `dup_sum >= 1` and rank `47` lock permanently on GPU (zero overwrite loss across all `22.77B` returns); `dup_sum == 0` `NEW_ORBIT` checks sampled `256/4096` walks per launch (`742,144` checks total). Escaping AlphaEvolve at `burst = 3` (touching `6` terms) likely hits the larger orbit distance noted in `arXiv:2609.13596` (`12` terms over `C`).
