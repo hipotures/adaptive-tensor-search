@@ -1130,9 +1130,11 @@ fn verify_alt_cob_exact_q(alt: &SmsMatrix, cob: &SmsMatrix, m: &SmsMatrix) -> Re
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cob_q_definition(
     experiment_id: &str,
     title: &str,
+    session_id_override: Option<&str>,
     session_title: &str,
     group_id: &str,
     group_title: &str,
@@ -1184,6 +1186,29 @@ fn cob_q_definition(
                     {"id": "status", "type": "string", "label": "Status"},
                     {"id": "a2_run_id", "type": "string", "label": "A2 run"}
                 ]
+            },
+            {
+                "id": "trial-identity",
+                "mode": "snapshot",
+                "dimensions": [
+                    {"id": "ring", "type": "string", "label": "Ring"},
+                    {"id": "tensor", "type": "string", "label": "Tensor"},
+                    int_dim("start_rank", "Start ops q", 0),
+                    int_dim("target_rank", "Target ops q", 0),
+                    {"id": "policies", "type": "string", "label": "Policy"},
+                    {"id": "a2_run_id", "type": "string", "label": "A2 run"}
+                ]
+            },
+            {
+                "id": "summary",
+                "mode": "snapshot",
+                "dimensions": [
+                    {"id": "policy", "type": "string", "label": "Policy"},
+                    int_dim("start_rank", "Start ops q", 0),
+                    int_dim("best_rank", "Best ops q", 0),
+                    int_dim("target", "Target ops q", 0),
+                    num("wall_s", "Wall time", "s", false, 1)
+                ]
             }
         ],
         "widgets": [
@@ -1222,7 +1247,7 @@ fn cob_q_definition(
         ],
         "layout": [
             {
-                "title": format!("4x4:{rank} Z[1/2] CoB (d={d})"),
+                "title": format!("{title} (d={d})"),
                 "panels": [
                     {"title": "Current verified best", "columns": 1, "widgets": ["kpi-summary"]},
                     {"title": "Convergence", "columns": 1, "widgets": ["q-progress"]}
@@ -1230,7 +1255,10 @@ fn cob_q_definition(
             }
         ]
     });
-    if let Ok(sess) = std::env::var("A2_SESSION") {
+    let sess_opt = session_id_override
+        .map(str::to_string)
+        .or_else(|| std::env::var("A2_SESSION").ok());
+    if let Some(sess) = sess_opt {
         if mv_protocol::valid_id(&sess) {
             def["session"] = json!({
                 "id": sess,
@@ -1249,7 +1277,12 @@ fn emit_cob_q_telemetry(
     status: &str,
     elapsed_s: f64,
     rem_dim: usize,
+    start_q: usize,
     best_q: usize,
+    target_q: usize,
+    ring_label: &str,
+    tensor_label: &str,
+    policy_label: &str,
     best_canon: usize,
     evals: usize,
 ) {
@@ -1257,6 +1290,7 @@ fn emit_cob_q_telemetry(
     if best_q == usize::MAX {
         return;
     }
+    let init_q = if start_q == usize::MAX { best_q } else { start_q };
     let eps = if elapsed_s > 0.0 { Some(evals as f64 / elapsed_s) } else { None };
     let c_val = best_q as f64 / rem_dim as f64;
     let a2_run_id = std::env::var("A2_RUN_ID").unwrap_or_default();
@@ -1281,6 +1315,21 @@ fn emit_cob_q_telemetry(
         "evals_per_s": eps,
         "status": status,
         "a2_run_id": a2_run_id
+    }]));
+    ds.insert("trial-identity".into(), serde_json::json!([{
+        "ring": ring_label,
+        "tensor": tensor_label,
+        "start_rank": init_q,
+        "target_rank": target_q,
+        "policies": policy_label,
+        "a2_run_id": a2_run_id
+    }]));
+    ds.insert("summary".into(), serde_json::json!([{
+        "policy": policy_label,
+        "start_rank": init_q,
+        "best_rank": best_q,
+        "target": target_q,
+        "wall_s": elapsed_s
     }]));
     publisher.emit(ds, status);
 }
@@ -1603,7 +1652,7 @@ pub(crate) fn cmd_cob_q(
             .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| format!("cob-q-d{d}-{}", crate::telemetry::id()));
         let title = format!("4x4:{m_rows} Z[1/2] CoB d={d} ({})", matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M"));
-        let def = cob_q_definition(&eid, &title, &title, "cob-q", "4x4 Z[1/2] CoB", d, m_rows, rem_dim, &matrix_path.display().to_string(), bp_mode);
+        let def = cob_q_definition(&eid, &title, None, &title, "cob-q", "4x4 Z[1/2] CoB", d, m_rows, rem_dim, &matrix_path.display().to_string(), bp_mode);
         let p = crate::telemetry::Publisher::open_definition(spool, def)?;
         if let Ok(run_id) = std::env::var("A2_RUN_ID") {
             if !run_id.trim().is_empty() {
@@ -1696,7 +1745,7 @@ pub(crate) fn cmd_cob_q(
                 "COB-Q init VERIFIED: d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
                 q_tot as f64 / rem_dim as f64
             );
-            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, q_tot, canon, 0);
+            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, q_tot, q_tot, rem_dim, "Z[1/2]", &format!("{m_rows}x{k}"), "cob-q", canon, 0);
             if let Some(op) = out_prefix {
                 let base = op.to_string_lossy();
                 let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
@@ -1773,6 +1822,11 @@ pub(crate) fn cmd_cob_q(
                                     start.elapsed().as_secs_f64(),
                                     rem_dim,
                                     bq_ref.load(Ordering::Relaxed),
+                                    bq_ref.load(Ordering::Relaxed),
+                                    rem_dim,
+                                    "Z[1/2]",
+                                    &format!("{m_rows}x{k}"),
+                                    "cob-q",
                                     bc_ref.load(Ordering::Relaxed),
                                     te_ref.load(Ordering::Relaxed),
                                 );
@@ -1908,7 +1962,7 @@ pub(crate) fn cmd_cob_q(
                                         "[t={el:.1}s eval={ev}] COB-Q BEST d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
                                         q_tot as f64 / rem_dim as f64
                                     );
-                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, q_tot, canon, ev);
+                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, q_tot, q_tot, rem_dim, "Z[1/2]", &format!("{m_rows}x{k}"), "cob-q", canon, ev);
                                     if let Some(op) = out_prefix {
                                         let base = op.to_string_lossy();
                                         let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
@@ -1938,7 +1992,7 @@ pub(crate) fn cmd_cob_q(
     let bq = best_q.load(Ordering::Relaxed);
     let bc = best_canon.load(Ordering::Relaxed);
     let stopped = stop_path.as_deref().is_some_and(|p| p.exists());
-    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, bq, bc, ev);
+    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, bq, bq, rem_dim, "Z[1/2]", &format!("{m_rows}x{k}"), "cob-q", bc, ev);
     drop(publisher);
     println!("COB-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
     if stopped {
@@ -2694,7 +2748,7 @@ pub fn cmd_cob_exact_zt(
 // Ambient-16D exact diff-frequency BP (zero kernel freezing for d > k)
 // ============================================================================
 
-type Vec16 = [i64; 16];
+type Vec16 = [i64; 32];
 
 #[inline]
 fn sign_norm16(v: Vec16) -> Option<(Vec16, i8)> {
@@ -2711,8 +2765,8 @@ fn sign_norm16(v: Vec16) -> Option<(Vec16, i8)> {
     if sgn > 0 {
         Some((v, 1))
     } else {
-        let mut out = [0i64; 16];
-        for c in 0..16 {
+        let mut out = [0i64; 32];
+        for c in 0..32 {
             out[c] = -v[c];
         }
         Some((out, -1))
@@ -2721,15 +2775,15 @@ fn sign_norm16(v: Vec16) -> Option<(Vec16, i8)> {
 
 #[inline]
 fn add16(a: &Vec16, b: &Vec16) -> Vec16 {
-    let mut o = [0i64; 16];
-    for c in 0..16 { o[c] = a[c] + b[c]; }
+    let mut o = [0i64; 32];
+    for c in 0..32 { o[c] = a[c] + b[c]; }
     o
 }
 
 #[inline]
 fn sub16(a: &Vec16, b: &Vec16) -> Vec16 {
-    let mut o = [0i64; 16];
-    for c in 0..16 { o[c] = a[c] - b[c]; }
+    let mut o = [0i64; 32];
+    for c in 0..32 { o[c] = a[c] - b[c]; }
     o
 }
 
@@ -2739,8 +2793,8 @@ fn l1_16(a: &Vec16) -> i64 {
 }
 
 fn to_vec16(row: &[i64]) -> Vec16 {
-    let mut out = [0i64; 16];
-    for (c, &v) in row.iter().take(16).enumerate() {
+    let mut out = [0i64; 32];
+    for (c, &v) in row.iter().take(32).enumerate() {
         out[c] = v;
     }
     out
@@ -2769,7 +2823,7 @@ fn solve_once_ambient_16d(
             vecs.push(nv);
             vec_sign.push(sgn);
         } else {
-            vecs.push([0i64; 16]);
+            vecs.push([0i64; 32]);
             vec_sign.push(1);
         }
     }
@@ -2789,9 +2843,9 @@ fn solve_once_ambient_16d(
 
     let mut pair_map: HashMap<Vec16, (usize, usize, i8)> = HashMap::with_capacity((d + 32) * (d + 32));
     for i in 0..vecs.len() {
-        if vecs[i] == [0i64; 16] { continue; }
+        if vecs[i] == [0i64; 32] { continue; }
         for j in 0..i {
-            if vecs[j] == [0i64; 16] { continue; }
+            if vecs[j] == [0i64; 32] { continue; }
             if let Some((sp, _)) = sign_norm16(add16(&vecs[i], &vecs[j])) {
                 if !vset.contains_key(&sp) {
                     pair_map.entry(sp).or_insert((i, j, 1));
@@ -2844,7 +2898,7 @@ fn solve_once_ambient_16d(
         }
         let vn = vecs[idx];
         for j in 0..idx {
-            if vecs[j] == [0i64; 16] { continue; }
+            if vecs[j] == [0i64; 32] { continue; }
             if let Some((sp, _)) = sign_norm16(add16(&vn, &vecs[j])) {
                 if !vset.contains_key(&sp) {
                     pair_map.entry(sp).or_insert((idx, j, 1));
@@ -2878,7 +2932,7 @@ fn solve_once_ambient_16d(
         hits.clear();
         for &tv in unsolved.keys() {
             for vj in &vecs {
-                if *vj == [0i64; 16] { continue; }
+                if *vj == [0i64; 32] { continue; }
                 if let Some((dp, _)) = sign_norm16(add16(&tv, vj)) {
                     if pair_map.contains_key(&dp) {
                         *hits.entry(dp).or_insert(0) += 1;
@@ -2978,6 +3032,10 @@ pub(crate) fn cmd_cob_ambient_q(
     experiment_id: Option<&str>,
     title_override: Option<&str>,
     session_title_override: Option<&str>,
+    session_id_override: Option<&str>,
+    group_title_override: Option<&str>,
+    tensor_override: Option<&str>,
+    target_override: Option<usize>,
     out_prefix: Option<&Path>,
 ) -> Result<()> {
     use serde_json::json;
@@ -2989,8 +3047,8 @@ pub(crate) fn cmd_cob_ambient_q(
     let (m_int, scale_exp) = rat_matrix_to_dyadic_scaled(&mat)?;
     let m_rows = mat.rows;
     let k = mat.cols;
-    if k > 16 {
-        bail!("cob-ambient-q supports cols <= 16, got {k}");
+    if k > 32 {
+        bail!("cob-ambient-q supports cols <= 32, got {k}");
     }
     if d < k || d >= m_rows {
         bail!("require {k} <= d < {m_rows}, got d={d}");
@@ -3005,7 +3063,7 @@ pub(crate) fn cmd_cob_ambient_q(
         }
         let mut rows = Vec::with_capacity(d);
         for r in 0..d {
-            let mut v = [0i64; 16];
+            let mut v = [0i64; 32];
             for c in 0..k {
                 let sv = cm.data[r * k + c].mul(&scale_rat);
                 v[c] = sv.to_i64().context("cob_init entry not integer at matrix scale")?;
@@ -3134,22 +3192,27 @@ pub(crate) fn cmd_cob_ambient_q(
     } else {
         crate::telemetry::configured_spool()?
     };
+    let ring_label = if scale_exp == 0 { "Z" } else { "Z[1/2]" };
+    let default_tensor = format!("{m_rows}x{k}");
+    let tensor_label = tensor_override.unwrap_or(&default_tensor);
+    let target_q = target_override.unwrap_or(rem_dim);
+    let policy_label = if fixed_cob { "ambient-bp-fixed" } else { "ambient-bp-cob" };
     let publisher: Option<crate::telemetry::Publisher> = if let Some(ref spool) = spool_opt {
         let eid = experiment_id
             .map(str::to_string)
             .or_else(|| std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty()))
             .unwrap_or_else(|| format!("cob-ambient-q-d{d}-{}", crate::telemetry::id()));
-        let ring_label = if scale_exp == 0 { "Z" } else { "Z[1/2]" };
         let fname = matrix_path.file_name().and_then(|s| s.to_str()).unwrap_or("M");
         let default_title = format!("{m_rows}x{k} {ring_label} CoB (d={d}, {fname})");
         let title = title_override.unwrap_or(&default_title);
         let sess_title = session_title_override.unwrap_or(title);
-        let (gid, gtitle) = if scale_exp == 0 {
-            ("cob-z", "4x4 Z CoB Polish")
+        let (gid, default_gtitle) = if scale_exp == 0 {
+            ("cob-z", "Z CoB Polish")
         } else {
-            ("cob-q", "4x4 Z[1/2] CoB")
+            ("cob-q", "Z[1/2] CoB")
         };
-        let def = cob_q_definition(&eid, title, sess_title, gid, gtitle, d, m_rows, rem_dim, &matrix_path.display().to_string(), true);
+        let gtitle = group_title_override.unwrap_or(default_gtitle);
+        let def = cob_q_definition(&eid, title, session_id_override, sess_title, gid, gtitle, d, m_rows, rem_dim, &matrix_path.display().to_string(), true);
         let p = crate::telemetry::Publisher::open_definition(spool, def)?;
         if let Ok(run_id) = std::env::var("A2_RUN_ID") {
             if !run_id.trim().is_empty() {
@@ -3161,6 +3224,7 @@ pub(crate) fn cmd_cob_ambient_q(
         None
     };
 
+    let start_q = AtomicUsize::new(usize::MAX);
     let best_q = AtomicUsize::new(usize::MAX);
     let best_canon = AtomicUsize::new(0);
     let total_eval = AtomicUsize::new(0);
@@ -3199,6 +3263,7 @@ pub(crate) fn cmd_cob_ambient_q(
             verify_circuit_exact_q(&c, &alt_sms, true).context("ambient cob_init SLP failed")?;
             let (slp_text, adds, shifts, _, _) = c.prune_and_format(true);
             let q_tot = adds + shifts;
+            let _ = start_q.compare_exchange(usize::MAX, q_tot, Ordering::Relaxed, Ordering::Relaxed);
             best_q.store(q_tot, Ordering::Relaxed);
             let canon = (0..m_rows).filter(|&r| (0..d).filter(|&cc| !alt_sms.data[r * d + cc].is_zero()).count() == 1).count();
             best_canon.store(canon, Ordering::Relaxed);
@@ -3206,7 +3271,7 @@ pub(crate) fn cmd_cob_ambient_q(
                 "COB-AMBIENT-Q init VERIFIED: d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
                 q_tot as f64 / rem_dim as f64
             );
-            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, q_tot, canon, 0);
+            emit_cob_q_telemetry(&publisher, "running", start.elapsed().as_secs_f64(), rem_dim, start_q.load(Ordering::Relaxed), q_tot, target_q, ring_label, tensor_label, policy_label, canon, 0);
             if let Some(op) = out_prefix {
                 let base = op.to_string_lossy();
                 let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
@@ -3224,6 +3289,7 @@ pub(crate) fn cmd_cob_ambient_q(
             let mat_ref = &mat;
             let pool_ref = &pool;
             let ci_ref = &cob_init;
+            let sq_ref = &start_q;
             let bq_ref = &best_q;
             let bc_ref = &best_canon;
             let te_ref = &total_eval;
@@ -3266,7 +3332,9 @@ pub(crate) fn cmd_cob_ambient_q(
                                 lmv_ref.store(now_ms, Ordering::Relaxed);
                                 emit_cob_q_telemetry(
                                     pub_ref, "running", start.elapsed().as_secs_f64(), rem_dim,
-                                    bq_ref.load(Ordering::Relaxed), bc_ref.load(Ordering::Relaxed), te_ref.load(Ordering::Relaxed),
+                                    sq_ref.load(Ordering::Relaxed), bq_ref.load(Ordering::Relaxed),
+                                    target_q, ring_label, tensor_label, policy_label,
+                                    bc_ref.load(Ordering::Relaxed), te_ref.load(Ordering::Relaxed),
                                 );
                             }
                         }
@@ -3387,6 +3455,7 @@ pub(crate) fn cmd_cob_ambient_q(
                                 {
                                     let (slp_text, adds, shifts, _, _) = win_c.prune_and_format(true);
                                     let q_tot = adds + shifts;
+                                    let _ = sq_ref.compare_exchange(usize::MAX, q_tot, Ordering::Relaxed, Ordering::Relaxed);
                                     bq_ref.store(q_tot, Ordering::Relaxed);
                                     let el = start.elapsed().as_secs_f64();
                                     let ev = te_ref.load(Ordering::Relaxed) + (local_eval & 0x3ff);
@@ -3396,7 +3465,7 @@ pub(crate) fn cmd_cob_ambient_q(
                                         "[t={el:.1}s eval={ev}] COB-AMBIENT-Q BEST d={d} q={q_tot} (adds={adds} shifts={shifts} canon={canon}) C_leg={:.6} ({q_tot}/{rem_dim})",
                                         q_tot as f64 / rem_dim as f64
                                     );
-                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, q_tot, canon, ev);
+                                    emit_cob_q_telemetry(pub_ref, "running", el, rem_dim, sq_ref.load(Ordering::Relaxed), q_tot, target_q, ring_label, tensor_label, policy_label, canon, ev);
                                     if let Some(op) = out_prefix {
                                         let base = op.to_string_lossy();
                                         let _ = write_atomic_sms(&alt_sms, Path::new(&format!("{base}-d{d}ALT.sms")));
@@ -3427,7 +3496,7 @@ pub(crate) fn cmd_cob_ambient_q(
     let bq = best_q.load(Ordering::Relaxed);
     let bc = best_canon.load(Ordering::Relaxed);
     let stopped = stop_path.as_deref().is_some_and(|p| p.exists());
-    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, bq, bc, ev);
+    emit_cob_q_telemetry(&publisher, if stopped { "stopped" } else { "completed" }, el, rem_dim, start_q.load(Ordering::Relaxed), bq, target_q, ring_label, tensor_label, policy_label, bc, ev);
     drop(publisher);
     println!("COB-AMBIENT-Q done: t={el:.1}s eval={ev} ({:.0}/s) best_q={bq} C_leg={:.6}", ev as f64 / el.max(1e-6), bq as f64 / rem_dim as f64);
     if stopped {
