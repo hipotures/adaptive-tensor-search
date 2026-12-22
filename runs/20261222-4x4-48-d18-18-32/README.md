@@ -6,23 +6,25 @@ By exploiting the exact `10 × H_4` algebraic knee of the AlphaEvolve orbit (`48
 
 - **Same exact leading constant:** `C = 17/3 = 5.666667` (`CORE = 40 + 40 + 32 = 112`, **0 residual shifts and 0 unary negations** across all 3 `ALT` circuits!).
 - **Lower total `CoB` ops AND 0 unary negations across ALL 6 `.slp` files:**
-  - `L`: `ALT_L = 40` (`0` shifts, `0` uneg), `CoB_L = 36` (`31` adds + `5` shifts, `0` uneg; `canon = 9/10` in `CoB_L`; PLinOpt `optimizer -K/-D/-E -N + compacter -s`, down from `39` on `ats slp-opt-q`).
-  - `R`: `ALT_R = 40` (`0` shifts, `0` uneg), `CoB_R = 35` (`30` adds + `5` shifts, `0` uneg; `canon = 10/10` in `CoB_R`; PLinOpt `optimizer -K/-D/-E -N + compacter -s`, down from `37` on `ats slp-opt-q`).
+  - `L`: `ALT_L = 40` (`0` shifts, `0` uneg), `CoB_L = 31` (`29` adds + `2` exact `/2` shifts, `0` uneg; pure-Rust `cob-ambient-q --fixed-cob` over rank-2 half-integer cosets `I_18`, down from `36` on PLinOpt `optimizer`).
+  - `R`: `ALT_R = 40` (`0` shifts, `0` uneg), `CoB_R = 30` (`28` adds + `2` exact `/2` shifts, `0` uneg; pure-Rust `cob-ambient-q --fixed-cob` over rank-2 half-integer cosets `I_18`, down from `35` on PLinOpt `optimizer`).
   - `P`: `ALT_P = 32` (`0` shifts, `0` uneg), `CoB_P = 63` (`0` shifts, `0` uneg; reused from `arXiv:2609.12027` / PLinOpt `4x4x4_48_203-32{ALT,CoB}_P.slp`).
-  - **Total `CoB = 36 + 35 + 63 = 134`** (vs `39 + 39 + 63 = 141` in `arXiv:2609.12027`).
+  - **Total `CoB = 31 + 30 + 63 = 124`** (vs `39 + 39 + 63 = 141` in `arXiv:2609.12027`; **`ONE_SHOT_N4 = 236` linear ops vs `237`**, `284` total ops vs `285`!).
 - **Transformed input memory:** `n^{log_4 18} ≈ n^{2.085}` vs `n^{log_4 24} ≈ n^{2.292}` (**`3.16×` less memory at `n = 256`**, **`5.62×` less at `n = 4096`**).
 
 ## Exact Comparison vs `arXiv:2609.12027` (`d = (24, 24, 32)`)
 
+Strictly dominates `arXiv:2609.12027` for **every power-of-4 size `n = 4^k >= 4`**:
+
 | `k` | `n = 4^k` | `F_ours` (`d=(18,18,32)`) | `F_arXiv26` (`d=(24,24,32)`) | Diff | Pct |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| `1` | `4` | `294` | `285` | `+9` | `+3.1579%` |
-| **`2`** | **`16`** | **`15,582`** | **`15,616`** | **`-34`** | **`-0.2177%`** |
-| **`3`** | **`64`** | **`720,124`** | **`732,032`** | **`-11,908`** | **`-1.6267%`** |
-| **`4`** | **`256`** | **`32,974,776`** | **`33,565,696`** | **`-590,920`** | **`-1.7605%`** |
-| `5` | `1,024` | `1,529,588,464` | `1,550,950,400` | `-21,361,936` | `-1.3773%` |
-| `6` | `4,096` | `71,842,137,312` | `72,511,062,016` | `-668,924,704` | `-0.9225%` |
-| `7` | `16,384` | `3,402,807,400,384` | `3,422,105,894,912` | `-19,298,494,528` | `-0.5639%` |
+| **`1`** | **`4`** | **`284`** | **`285`** | **`-1`** | **`-0.3509%`** |
+| **`2`** | **`16`** | **`15,242`** | **`15,616`** | **`-374`** | **`-2.3950%`** |
+| **`3`** | **`64`** | **`711,444`** | **`732,032`** | **`-20,588`** | **`-2.8124%`** |
+| **`4`** | **`256`** | **`32,777,576`** | **`33,565,696`** | **`-788,120`** | **`-2.3480%`** |
+| `5` | `1,024` | `1,525,383,504` | `1,550,950,400` | `-25,566,896` | `-1.6485%` |
+| `6` | `4,096` | `71,755,962,272` | `72,511,062,016` | `-755,099,744` | `-1.0414%` |
+| `7` | `16,384` | `3,401,088,477,504` | `3,422,105,894,912` | `-21,017,417,408` | `-0.6142%` |
 
 ## Verification & Provenance
 
