@@ -1,15 +1,15 @@
 {
   "c": 4.966666666666667,
   "c_exact": "149/30",
-  "cob_ops": 80,
-  "cob_p_direct": 29,
+  "cob_ops": 82,
+  "cob_p_direct": 30,
   "cob_p_method": "direct",
   "cob_p_tellegen": 29,
   "cob_p_transpose_ops": 26,
   "cob_split": [
-    24,
+    25,
     27,
-    29
+    30
   ],
   "core_ops": 119,
   "core_split": [
@@ -22,7 +22,7 @@
     19,
     19
   ],
-  "one_shot_n4": 199,
+  "one_shot_n4": 201,
   "p_mode": 2,
   "peel_p": true,
   "rank": 49,
@@ -40,5 +40,6 @@
     49,
     48
   ],
-  "verified": "cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+  "verified": "cob-exact-zt + slp-opt-q (exact i64 Brent + all 6 SLPs, 0 shifts, 2 uneg in CoB_P)",
+  "unary_neg_cob": 2
 }

@@ -7,7 +7,8 @@ An RTX 4090 ternary flip-graph search (`fmm gpu`, `a2` run `10f2634b`, `flags=52
 Using the pure-Rust exact reverse-peeling triangle-DAG builder with explicit Tellegen transposition (`ats cob-exact-zt`), these duplicate-row `4x4:49` decompositions break the **`C = 5.000` (`Karstadt–Schwartz^2`) barrier over arbitrary non-commutative rings `Z`** with **zero fractions, zero scalings/shifts, and zero unary negations in `ALT`**:
 
 - **Exact `C = 4/1 = 4.000000`** (`-20.00%` asymptotically vs. `Karstadt–Schwartz^2` `C = 5.000`, `-30.16%` vs. `PLinOpt 49_156` `C = 63/11 ≈ 5.727`): achieved by placing the duplicate-bearing leg on `P` (`d_P = 48` with `q_P = 1`, or `d_P = 47` with `q_P = 2`) and peeling `L` and `R` to zero slack (`q_L = 49 - d_L`, `q_R = 49 - d_R`).
-- **Near-square `d = (19, 19, 19)`, `C = 149/30 ≈ 4.966667 < 5.000`** (`dup1-566-peeled-p/`): strictly beats `Karstadt–Schwartz^2` at **every power-of-4 size `n = 4^k >= 4`** (`-10.47%` at `n = 4`, `-5.41%` at `n = 16`, `-2.29%` at `n = 64`, minimum `-0.54%` at `n = 4,096`, `-0.65%` at `n = 1,048,576`, `-0.67%` as `n → ∞`).
+- **Near-square `d = (19, 19, 19)`, `C = 149/30 ≈ 4.966667 < 5.000`** (`dup1-566-peeled-p/`): strictly beats `Karstadt–Schwartz^2` at **every power-of-4 size `n = 4^k >= 4`** — even when charging `+1` for the only `2` remaining unary negations in `CoB_P` (`COB = 82` adds/subs + `2` uneg = `84` strict: `-9.03%` at `n = 4`, minimum `-0.45%` at `n = 1,024`, `-0.65%` at `n = 1,048,576`, `-0.67%` as `n → ∞`).
+- **Zero-negation `C = 4/1` bundle** (`dup1-566-c4/`): **strictly `0` shifts and `0` unary negations across all six `.slp` files** (`ALT_{L,R,P}` and `CoB_{L,R,P}`, `COB = 129 = 25+27+77`, `ONE_SHOT_N4 = 190`).
 - **Near-square `d = (21, 25, 20)`, `C = 143/29 ≈ 4.931034 < 5.000`** (`dup2-586-peeled-p/`): beats `Karstadt–Schwartz^2` from `n = 4,096` (`-0.33%`) and asymptotically by `-1.38%`.
 
 ## Why Duplicate Rows Break `C = 5.000` Over `Z`
@@ -39,9 +40,9 @@ Each bundle in this directory was verified both inside `ats cob-exact-zt` and by
 
 | Bundle Dir | Base Witness | `d = (d_L, d_R, d_P)` | `CORE (L+R+P)` | Exact `C` | `COB (L+R+P)` | `ONE_SHOT_N4` | `CoB` `uneg`* | `beats KS^2` | `beats PL156` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`dup1-566-c4/`** | `dup1 nnz566` (`p_mode=2`) | `(19, 19, 48)` | `61` (`30+30+1`) | **`4/1` (`4.000`)** | `128` (`24+27+77`) | **`189`** | `8+4+7` | `n→∞: -20.0%` | `n >= 64` |
+| **`dup1-566-c4/`** | `dup1 nnz566` (`p_mode=2`) | `(19, 19, 48)` | `61` (`30+30+1`) | **`4/1` (`4.000`)** | `129` (`25+27+77`) | **`190`** | **`0+0+0`** | `n→∞: -20.0%` | `n >= 64` |
 | **`dup2-586-c4/`** | `dup2 nnz586` (`p_mode=2`) | `(21, 25, 47)` | `54` (`28+24+2`) | **`4/1` (`4.000`)** | `146` (`32+35+79`) | `200` | `8+6+7` | `n >= 4^11` | `n >= 256` |
-| **`dup1-566-peeled-p/`** | `dup1 nnz566` (`p_mode=2`, `--peel-p`) | `(19, 19, 19)` | `119` (`30+30+59`) | **`149/30` (`4.967`)** | `80` (`24+27+29`) | `199` | `8+7+8` | **all `n = 4^k >= 4`** | `n >= 64` |
+| **`dup1-566-peeled-p/`** | `dup1 nnz566` (`p_mode=2`, `--peel-p`) | `(19, 19, 19)` | `119` (`30+30+59`) | **`149/30` (`4.967`)** | `82` (`25+27+30`) | `201` | **`0+0+2`** | **all `n = 4^k >= 4`** | `n >= 64` |
 | **`dup2-586-peeled-p/`** | `dup2 nnz586` (`p_mode=2`, `--peel-p`) | `(21, 25, 20)` | `108` (`28+24+56`) | **`143/29` (`4.931`)** | `100` (`32+35+33`) | `208` | `9+3+10` | `n >= 4,096` | `n >= 64` |
 
 *\*Note on accounting:* Leading constants `C` depend solely on `ALT`, which has strictly `0` scalings and `0` unary negations in every bundle. The `CoB` `uneg` counts reflect output lines emitted as `o_i := -t_j;` by `slp-opt-q` (`allow_row_sign=false`); under standard integer additive-complexity conventions (`arXiv:2611.12907` Lemma 2.2, `fmm_add_reduction`, Perminov, Numaro), unary negations are free (absorbed into binary subtractions or product signs). Even if charged `+1`, `C` is strictly invariant.

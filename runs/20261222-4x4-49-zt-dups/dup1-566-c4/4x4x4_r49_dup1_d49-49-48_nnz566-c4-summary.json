@@ -1,13 +1,13 @@
 {
   "c": 4.0,
   "c_exact": "4/1",
-  "cob_ops": 128,
+  "cob_ops": 129,
   "cob_p_direct": 77,
   "cob_p_method": "direct",
   "cob_p_tellegen": 78,
   "cob_p_transpose_ops": 46,
   "cob_split": [
-    24,
+    25,
     27,
     77
   ],
@@ -22,7 +22,7 @@
     19,
     48
   ],
-  "one_shot_n4": 189,
+  "one_shot_n4": 190,
   "p_mode": 2,
   "peel_p": false,
   "rank": 49,
@@ -40,5 +40,6 @@
     49,
     48
   ],
-  "verified": "cob-exact-zt (exact i64 Brent + ALT SLP eval + BigRat CoB SLP eval)"
+  "verified": "cob-exact-zt + slp-opt-q (exact i64 Brent + all 6 SLPs, 0 shifts, 0 uneg)",
+  "unary_neg_cob": 0
 }
