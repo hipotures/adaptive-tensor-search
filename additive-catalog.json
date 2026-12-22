@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-22T21:46:00Z",
+  "updated_utc": "2026-12-22T22:27:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
   "entries": [
@@ -135,15 +135,16 @@
       "add_sub": 54,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 146,
-      "cob_split": [32, 35, 79],
-      "cob_uneg_note": "8+6+7 (absorbed/free over Z)",
-      "one_shot_n4": 200,
+      "cob_ops": 137,
+      "cob_split": [29, 34, 74],
+      "cob_uneg_note": "0+0+2 (ALT strictly 0; polished by cob-ambient-q --fixed-cob runs f6ec1a04/6de0821f/86643158 + joint 6-DAG WalkSAT)",
+      "one_shot_n4": 191,
       "c_exact": "4/1",
       "c": 4.0,
       "floor_core": 130,
-      "beats_pl156_from_n": 256,
-      "verified": "ats cob-exact-zt + independent Python exact-Z (Brent 4096 + all 6 SLPs)"
+      "beats_pl156_from_n": 64,
+      "permanent_beats_ks2_from_k": 9,
+      "verified": "ats cob-exact-zt + cob-ambient-q + independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, ALT uneg=0)"
     },
     {
       "id": "ats-49-zt-dup1-566-d19",
@@ -189,15 +190,15 @@
       "add_sub": 108,
       "scalings": 0,
       "unary_neg": 0,
-      "cob_ops": 100,
-      "cob_split": [32, 35, 33],
-      "cob_uneg_note": "9+3+10 (absorbed/free over Z)",
-      "one_shot_n4": 208,
+      "cob_ops": 96,
+      "cob_split": [29, 34, 33],
+      "cob_uneg_note": "0+0+1 (ALT strictly 0; polished by cob-ambient-q --fixed-cob runs f6ec1a04/6de0821f + joint 6-DAG WalkSAT)",
+      "one_shot_n4": 204,
       "c_exact": "143/29",
       "c": 4.931034,
       "floor_core": 130,
       "beats_ks2_from_n": 4096,
-      "verified": "ats cob-exact-zt + independent Python exact-Z (Brent 4096 + all 6 SLPs)"
+      "verified": "ats cob-exact-zt + cob-ambient-q + independent Python exact-Z (Brent 4096/4096 bad=0 + all 6 SLPs AST-verified, 0 shifts, ALT uneg=0)"
     },
     {
       "id": "ats-47-c5-f2-exact-c5-iso170",

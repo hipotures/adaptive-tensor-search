@@ -73,3 +73,12 @@ In `legs3-c2/`:
   - Multi-step lift stabilized at `dx_nz = 42` for steps `2..8`! Rational reconstruction `mod 3^9` succeeded with **`0` failures**, yielding an **exact `4,096`-entry `Q` Brent match (`bad = 0`)** over **`Z[1/2]`** (`2,310` integers in `{-2,-1,0,1,2}` + `42` half-integers `±1/2` across `17` rows, `0` half-integers on `P`), preserving **all 3 duplicate pairs** (`d = (48, 48, 48)`, `12/12/15` exact `±1` triangles on `L/R/P`).
   - Retained as a verified methodological milestone; `legs3-c2/` (`Z_T`, pure `{-1, 0, +1}`, `0` shifts, `0` uneg) remains strictly cleaner for `C = 2/1`.
 - **Interpretation:** Even over `F_3` (where `±1 ± 1 = ±2` overflow is gone) at `585.9B` flips, undirected blind flips stall at `dup_max = 3`. Breaking `max_d <= 47` or finding a new `4x4:48` orbit over `F_3` requires either duplicate-preserving move bias or an unconstrained `49 -> 48` search over `F_3` without `kDupBest`.
+
+## Follow-Up `kDupProtect` (`flags = 2621441`) & Deep `legs3-c2` CoB Polish
+
+- **GPU `kDupProtect` (`a2` run `a42c2c53`, `gpum` RTX 4090, `r49-zt-dup-protect-20m`, `gpu0`, `1200.8s`, `DONE exit=0`):**
+  - Started from `legs3_dup3` with `kSettle | kDupBest | kDupProtect` (`flags = 2621441`, `slack = 2`, `plus-denom = 50`, `plateau = 15000`, `walks = 4096`, `seed = 5049`).
+  - Throughput: `flips = 296,180,940,432` (**`246.69M/s`**), `steps = 335.69M/s`, `plus = 2,118,701,054`, `red_best = 2,109,601,813`, **`dup_hits = 146,724,758` (`6.95%` of `red_best`)**, `resets = 212,529`, `regs = 159`, `blocks_per_sm = 3`.
+  - Outcome: clean negative result — `dup_max = 3`, `max_d = 48`, `nnz = 570`. Together with `ecb40dd9`, `b9c31980`, and `0d16be3b`, all four runs confirm `dup_max = 3` (`d = (48, 48, 48)`, `C = 2/1`) is a deep local basin over `Z_T` and `F_3`.
+- **Deep `legs3-c2` CoB Polish (`cob-ambient-q --fixed-cob`, `10m` per leg, `54.77M` total evals):**
+  - `L` (`c9c13909`, `gpum` 16T, `16.52M` evals, `H4=0`), `R` (`0f04d187`, `tensor` 16T, `18.85M` evals, `H4=0`), `P^T` (`55e698e3`, `gpum` 16T, `19.39M` evals, `H4=0`): all three legs stayed at `45` (`CoB = 167 = 45+45+77`, `ONE_SHOT_N4 = 168`).
