@@ -2963,6 +2963,7 @@ pub(crate) fn cmd_cob_ambient_q(
     matrix_path: &Path,
     transpose: bool,
     cob_init_path: Option<&Path>,
+    fixed_cob: bool,
     d: usize,
     eval_only: bool,
     trials: usize,
@@ -3011,6 +3012,9 @@ pub(crate) fn cmd_cob_ambient_q(
         None
     };
 
+    if fixed_cob && cob_init.is_none() {
+        bail!("--fixed-cob requires --cob-init");
+    }
     let rem_dim = m_rows - d;
     if eval_only {
         let ci = cob_init.as_ref().context("--eval-only requires --cob-init")?;
@@ -3253,7 +3257,9 @@ pub(crate) fn cmd_cob_ambient_q(
                             }
                         }
                     }
-                    let cand = if (local_eval & 0x1ff) == 0 {
+                    let cand = if fixed_cob {
+                        ci_ref.as_ref().unwrap().clone()
+                    } else if (local_eval & 0x1ff) == 0 {
                         if let Some(ci) = ci_ref {
                             if rng.gen_bool(0.5) {
                                 let mut c = ci.clone();
@@ -3295,27 +3301,37 @@ pub(crate) fn cmd_cob_ambient_q(
                         c
                     };
                     local_eval += 1;
-                    if (local_eval & 0x3f) == 0 {
-                        te_ref.fetch_add(0x40, Ordering::Relaxed);
+                    if (local_eval & 0x3ff) == 0 {
+                        te_ref.fetch_add(0x400, Ordering::Relaxed);
                     }
-                    let mut dup = false;
-                    for i in 0..d {
-                        for j in (i + 1)..d {
-                            if cand[i] == cand[j] { dup = true; break; }
+                    if !fixed_cob {
+                        let mut dup = false;
+                        for i in 0..d {
+                            for j in (i + 1)..d {
+                                if cand[i] == cand[j] { dup = true; break; }
+                            }
+                            if dup { break; }
                         }
-                        if dup { break; }
+                        if dup { continue; }
                     }
-                    if dup { continue; }
                     let cur_bq = bq_ref.load(Ordering::Relaxed);
-                    let cutoff = cur_bq.saturating_add(4);
                     let mut best_c: Option<QCircuit> = None;
-                    let mut best_g = usize::MAX;
-                    for t in 0..4 {
-                        if let Some(c) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5][t], (t & 1) == 0, best_g.min(cutoff)) {
-                            let g = c.gates.len();
-                            if g < best_g {
-                                best_g = g;
-                                best_c = Some(c);
+                    if fixed_cob {
+                        let tie_k = [1, 2, 3, 5, 8, 13][rng.gen_range(0..6)];
+                        let rev = rng.gen_bool(0.5);
+                        if let Some(c) = solve_once_ambient_16d(&cand, m_ref, &mut rng, tie_k, rev, cur_bq) {
+                            best_c = Some(c);
+                        }
+                    } else {
+                        let mut best_g = usize::MAX;
+                        let cutoff = cur_bq.saturating_add(4);
+                        for t in 0..4 {
+                            if let Some(c) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5][t], (t & 1) == 0, best_g.min(cutoff)) {
+                                let g = c.gates.len();
+                                if g < best_g {
+                                    best_g = g;
+                                    best_c = Some(c);
+                                }
                             }
                         }
                     }
@@ -3330,11 +3346,13 @@ pub(crate) fn cmd_cob_ambient_q(
                         if g < bq_ref.load(Ordering::Relaxed) {
                             let mut win_c = c;
                             let mut win_g = g;
-                            for t in 0..16 {
-                                if let Some(c2) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5, 8][t % 5], (t & 1) == 0, win_g) {
-                                    if c2.gates.len() < win_g {
-                                        win_g = c2.gates.len();
-                                        win_c = c2;
+                            if !fixed_cob {
+                                for t in 0..16 {
+                                    if let Some(c2) = solve_once_ambient_16d(&cand, m_ref, &mut rng, [1, 2, 3, 5, 8][t % 5], (t & 1) == 0, win_g) {
+                                        if c2.gates.len() < win_g {
+                                            win_g = c2.gates.len();
+                                            win_c = c2;
+                                        }
                                     }
                                 }
                             }
@@ -3357,7 +3375,7 @@ pub(crate) fn cmd_cob_ambient_q(
                                     let q_tot = adds + shifts;
                                     bq_ref.store(q_tot, Ordering::Relaxed);
                                     let el = start.elapsed().as_secs_f64();
-                                    let ev = te_ref.load(Ordering::Relaxed) + (local_eval & 0x3f);
+                                    let ev = te_ref.load(Ordering::Relaxed) + (local_eval & 0x3ff);
                                     let canon = (0..m_rows).filter(|&r| (0..d).filter(|&cc| !alt_sms.data[r * d + cc].is_zero()).count() == 1).count();
                                     bc_ref.store(canon, Ordering::Relaxed);
                                     println!(
@@ -3385,7 +3403,7 @@ pub(crate) fn cmd_cob_ambient_q(
                         }
                     }
                 }
-                te_ref.fetch_add(local_eval & 0x3f, Ordering::Relaxed);
+                te_ref.fetch_add(local_eval & 0x3ff, Ordering::Relaxed);
             }));
         }
         for h in hs { h.join().unwrap(); }
