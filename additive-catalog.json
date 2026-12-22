@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_utc": "2026-12-22T17:24:00Z",
+  "updated_utc": "2026-12-22T17:59:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
   "entries": [
@@ -64,8 +64,9 @@
       "source": "ats",
       "date_utc": "2026-12-22T17:21:00Z",
       "equivalence_class": "AlphaEvolve orbit (PLinOpt 48_201 L and P^T legs)",
-      "base_scheme": "work/inputs/4x4-ref/plinopt/4x4x4_48_201_{L,P}.sms",
+      "base_scheme": "work/inputs/4x4-ref/plinopt/4x4x4_48_201_{L,R,P}.sms",
       "a2_run_id": "160f7880-6ace-42b1-ae2a-3e818770d19a",
+      "a2_run_id_r": "2c0083c6-3043-4c71-88fd-47fdf2cde4d4",
       "a2_run_id_pt": "8370858d-2ad4-4246-8d3e-61c0a1fb7dd9",
       "dims": "4x4x4",
       "rank": 48,
@@ -78,10 +79,12 @@
       "add_sub": 173,
       "scalings": 0,
       "unary_neg": 0,
+      "cob_ops": 134,
+      "cob_split": [49, 44, 41],
       "c_exact": "205/32",
       "c": 6.40625,
       "floor_core": 128,
-      "note": "L and P^T independently verified (0 shifts, 0 uneg); R assumed symmetric to L (not yet run separately)",
+      "note": "All 3 legs (L, R, P^T) directly verified over exact Q with 0 residual shifts and 0 unary negations; CoB not jointly optimized (134 strict vs 109 in arXiv:2609.12027)",
       "verified": "ats cob-q + independent Python exact-Q (ALT*CoB==M, SLP==ALT up to absorbed row signs)"
     },
     {

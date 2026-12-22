@@ -29,6 +29,13 @@ After adding `solve_once_signed_bp` (`--bp-mode`) and Visualis 30s telemetry (`9
 | Bundle Dir | `a2` Run ID | Host / Threads | Matrix (`d=16`) | `q (adds+shifts)` | `uneg` | `canon` | Exact `C_leg` | `evals` (`rate`) | Visualis |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **`d16-gpum-l/`** | `160f7880` | `gpum` / `28T` | `48_201.L` | **`44`** (`44 + 0`) | `0` | `13` | `44/32` (`1.375000`) | `505,147,445` (`280.6k/s`, hit at `3.2s`) | `pending=0 rejected=0 stale=0` |
+| **`d16-tensor-r/`** | `2c0083c6` | `tensor` / `16T` | `48_201.R` | **`44`** (`44 + 0`) | `0` | `14` | `44/32` (`1.375000`) | `507,449,645` (`563.8k/s`, hit at `1.1s`) | `pending=0 rejected=0 stale=0` |
 | **`d16-tensor-pt/`** | `8370858d` | `tensor` / `16T` | `48_201.P^T` | **`53`** (`53 + 0`, `q_P=85`) | `0` | `15` | `53/32` (`1.656250`) | `1,466,928,651` (`814.9k/s`, hit at `445.7s`) | `pending=0 rejected=0 stale=0` |
 
-Both factorizations were independently verified over exact `Q` (`ALT * CoB == M` exact; `.slp` evaluates to `ALT` up to absorbed row signs, `0` shifts, `0` unary negations). *Note:* `48_201.R` was not run separately in this pair (it is structurally symmetric to `L` in the AlphaEvolve orbit; verify `48_201.R` directly before claiming a full 3-leg `48_201` zero-shift triple).
+All three legs of `48_201` at square `d = 16` (`44 + 44 + 85 = 173`, `C = 205/32 = 6.406250`) are now **directly and independently verified over exact `Q`** (`ALT * CoB == M` exact; `.slp` evaluates to `ALT` up to absorbed row signs, **`0` residual shifts, `0` unary negations**).
+- Unoptimized-for-CoB `CoB` SLP check (`slp-opt-q`, `4000` trials): `49 (L: 39+9+1) + 44 (R: 38+6+0) + 41 (P: 37+0+4) = 134` strict (vs. `109` in `arXiv:2609.12027`, which uses `171 + 2` residual shifts).
+
+## Follow-Up `d = 24` Signed-BP Run (`9c98798f`) & Critical Seed-Mismatch Finding
+
+- **`9c98798f`** (`gpum` `28T`, `30m`, `DONE exit=0`, `250,505,583` evals at `139.2k/s`, Visualis `pending=0 rejected=0 stale=0`): reached **`q_L = 35 (adds=35, shifts=0, canon=23)`** at `t = 79.3s` (1 synthetic vector; `006f1da4` had `q_L = 34` with `canon = 24`).
+- **Root cause found:** `4x4x4_48_203-24ALT_L * 48_203-24CoB_L != 48_201_L` (all 48 rows differ — `48_203` is a different orbit representative / row scaling than `48_201`!). Consequently `--cob-init 48_203-24CoB_L.sms` was skipped silently on both `006f1da4` and `9c98798f`, so both searched from scratch. Next `d = 24` campaign should optimize directly on `48_203-24ALT_L * 48_203-24CoB_L` (matching the exact `32/24` seed!) and warn loudly if `--cob-init` fails to factor.

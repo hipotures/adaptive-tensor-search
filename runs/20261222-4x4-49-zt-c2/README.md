@@ -48,3 +48,9 @@ In `legs3-c2/`:
 - `a2` run `34513f00-114e-43a0-bd23-a7e0f790c327` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-legs-30m`, commit `9d51258`, `seed=4952`, `flags=524289`, `plateau=15000`, `plus_denom=150`, `walks=4096`, `seconds=1801.212`, `regs=160`).
 - Visualis: `fmm-gpu-4x4-zt-legs-r49-30m: pending=0 rejected=0 oldest=0s stale=0`.
 - `legs3-peeled-d24/`: generated via `./target/release/ats cob-exact-zt --scheme runs/20261222-4x4-49-zt-c2/4x4x4_r49_legs3_dup3_d48-48-48_nnz570.scheme.txt --p-mode auto --peel-p --trials 12000 --bp-trials 3000 --threads 8 --seed 42`.
+
+## Follow-Up 50/50 Multi-Start Plateau (`ecb40dd9`)
+
+- `a2` run `ecb40dd9-89a9-4176-99d1-a446015e5581` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-c2-5050-30m`, 50% `legs3_dup3` + 50% `49_156`, `seed=4953`, `flags=524289`, `slack=2`, `plateau=15000`, `plus_denom=150`, `1803.3s`, `DONE exit=0`, Visualis `pending=0 rejected=0 stale=0`).
+- `flips = 197.67B` (`109.65M/s`), `steps = 232.21M/s`, `plus = 1.46B`, `resets = 120,690`, **`dup_hits = 56,780,879` (22.7x higher than `34513f00`)**, `dup_max = 3`, `max_d = 48`, `nnz = 570` (no `dup_max >= 4` / `max_d <= 47` escape at `slack = 2`).
+- **Interpretation:** With `slack = 2`, 50% of walks repeatedly collapse back into the same `dup_max = 3` basin (`56.8M` hits). Breaking through `max_d <= 47` (`k = 13` vs. `KS^2`) requires deeper plus-transitions (`--slack 3` or `4`, i.e., `49 -> 52/53 -> flips -> 49`) or lifting duplicate-rich `F_2`/`F_3` states to `Z_T`.
