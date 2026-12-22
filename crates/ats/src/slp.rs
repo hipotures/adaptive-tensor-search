@@ -2953,14 +2953,57 @@ fn vec_mul_16_f2(v: u16, m: &[u16; 16]) -> u16 {
     out
 }
 
+fn all_gl4_f2() -> Vec<([u8; 4], [u8; 4])> {
+    let mut out = Vec::with_capacity(20160);
+    for r0 in 1u8..16 {
+        for r1 in 1u8..16 {
+            if r1 == r0 { continue; }
+            let span1 = r0 ^ r1;
+            for r2 in 1u8..16 {
+                if r2 == r0 || r2 == r1 || r2 == span1 { continue; }
+                let s02 = r0 ^ r2;
+                let s12 = r1 ^ r2;
+                let s012 = span1 ^ r2;
+                for r3 in 1u8..16 {
+                    if r3 == r0 || r3 == r1 || r3 == span1 || r3 == r2 || r3 == s02 || r3 == s12 || r3 == s012 {
+                        continue;
+                    }
+                    let m = [r0, r1, r2, r3];
+                    let inv = inv_gl4_f2(m).expect("full-rank 4x4 F2 matrix must be invertible");
+                    out.push((m, inv));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn cob_metrics_f2(rows: &[u16], m: &[u16; 16]) -> (usize, usize) {
+    let mut nnz = 0usize;
+    let mut canon = 0usize;
+    for &row in rows {
+        let v = vec_mul_16_f2(row, m);
+        let w = v.count_ones() as usize;
+        nnz += w;
+        if w == 1 {
+            canon += 1;
+        }
+    }
+    (nnz, canon)
+}
+
 /// Sweep GL_4(F_2)^3 isotropies on top of an exact C = 5/1 triangle-DAG factorization
 /// to minimize CoB XOR count (and ONE_SHOT_N4) while keeping exact C = 5/1 invariant!
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn cmd_cob_iso_f2(
     prefix: &Path,
     time_budget_s: u64,
     threads: usize,
     bp_runs: usize,
     seed: u64,
+    coord_descent: bool,
+    top_k: usize,
     out_prefix: Option<&Path>,
 ) -> Result<()> {
     let (l, r, p) = load_triple(prefix)?;
@@ -3082,6 +3125,286 @@ pub(crate) fn cmd_cob_iso_f2(
     let nt = threads.max(1);
     let save_lock = std::sync::Mutex::new(());
     let mut stopped_by_a2 = false;
+
+    if coord_descent {
+        let gl4 = all_gl4_f2();
+        let n_gl4 = gl4.len();
+        let k_keep = top_k.clamp(16, 1024);
+        let screen_runs = 32usize;
+        let pol_runs = bp_runs.max(128);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut restarts = 0usize;
+        println!(
+            "COB-ISO-F2 coord-descent: |GL4(F2)|={n_gl4} top_k={k_keep} threads={nt} bp_runs={pol_runs} budget={time_budget_s}s"
+        );
+        let check_stop = || -> bool {
+            if Instant::now() >= deadline {
+                return true;
+            }
+            if let Some(sp) = stop_path.as_deref() {
+                if sp.exists() {
+                    return true;
+                }
+            }
+            false
+        };
+        let eval_triple = |x: [u8; 4], xi: [u8; 4], y: [u8; 4], yi: [u8; 4], z: [u8; 4], zi: [u8; 4], runs: usize, s0: u64| {
+            let ml = kron_4x4_f2(x, y);
+            let mr = kron_4x4_f2(transp_gl4_f2(yi), z);
+            let mp = kron_4x4_f2(transp_gl4_f2(xi), transp_gl4_f2(zi));
+            let bl: Vec<u64> = cob_l.iter().map(|&r| vec_mul_16_f2(r, &ml) as u64).collect();
+            let br: Vec<u64> = cob_r.iter().map(|&r| vec_mul_16_f2(r, &mr) as u64).collect();
+            let bp: Vec<u64> = cob_pt.iter().map(|&r| vec_mul_16_f2(r, &mp) as u64).collect();
+            let cl = bp_optimize_f2(16, &bl, &BpConfig { runs, slack: 1, prob: 0.4, seed: s0, threads: 1 });
+            let cr = bp_optimize_f2(16, &br, &BpConfig { runs, slack: 1, prob: 0.4, seed: s0 ^ 0x1111, threads: 1 });
+            let cp = bp_optimize_f2(16, &bp, &BpConfig { runs, slack: 1, prob: 0.4, seed: s0 ^ 0x2222, threads: 1 });
+            let nnz = bl.iter().chain(br.iter()).chain(bp.iter()).map(|v| v.count_ones() as usize).sum::<usize>();
+            (ml, mr, mp, cl, cr, cp, nnz)
+        };
+        let select_candidates = |axis: usize, cur_x: [u8; 4], cur_xi: [u8; 4], cur_y: [u8; 4], cur_yi: [u8; 4], cur_z: [u8; 4], cur_zi: [u8; 4]| -> Vec<usize> {
+            let chunk = (n_gl4 + nt - 1) / nt;
+            let mut scored_lists = Vec::new();
+            let tx_yi = transp_gl4_f2(cur_yi);
+            let tx_xi = transp_gl4_f2(cur_xi);
+            let tx_zi = transp_gl4_f2(cur_zi);
+            thread::scope(|s| {
+                let mut hs = Vec::new();
+                for tid in 0..nt {
+                    let lo = tid * chunk;
+                    let hi = (lo + chunk).min(n_gl4);
+                    if lo >= hi { continue; }
+                    let gl4_ref = &gl4;
+                    let cl_ref = &cob_l;
+                    let cr_ref = &cob_r;
+                    let cp_ref = &cob_pt;
+                    hs.push(s.spawn(move || {
+                        let mut out: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(hi - lo);
+                        for idx in lo..hi {
+                            let (m, mi) = gl4_ref[idx];
+                            let (s_comb, s_pri, s_sec) = match axis {
+                                0 => {
+                                    // Optimize X (CoB_P weight 3, CoB_L weight 1)
+                                    let ml = kron_4x4_f2(m, cur_y);
+                                    let mp = kron_4x4_f2(transp_gl4_f2(mi), tx_zi);
+                                    let (nl, cnl) = cob_metrics_f2(cl_ref, &ml);
+                                    let (np, cnp) = cob_metrics_f2(cp_ref, &mp);
+                                    let sl = nl - cnl;
+                                    let sp = np - cnp;
+                                    (3 * sp + sl, sp, sl)
+                                }
+                                1 => {
+                                    // Optimize Z (CoB_P weight 3, CoB_R weight 1)
+                                    let mr = kron_4x4_f2(tx_yi, m);
+                                    let mp = kron_4x4_f2(tx_xi, transp_gl4_f2(mi));
+                                    let (nr, cnr) = cob_metrics_f2(cr_ref, &mr);
+                                    let (np, cnp) = cob_metrics_f2(cp_ref, &mp);
+                                    let sr = nr - cnr;
+                                    let sp = np - cnp;
+                                    (3 * sp + sr, sp, sr)
+                                }
+                                _ => {
+                                    // Optimize Y (CoB_P invariant; minimize CoB_L + CoB_R)
+                                    let ml = kron_4x4_f2(cur_x, m);
+                                    let mr = kron_4x4_f2(transp_gl4_f2(mi), cur_z);
+                                    let (nl, cnl) = cob_metrics_f2(cl_ref, &ml);
+                                    let (nr, cnr) = cob_metrics_f2(cr_ref, &mr);
+                                    let sl = nl - cnl;
+                                    let sr = nr - cnr;
+                                    (sl + sr, sl, sr)
+                                }
+                            };
+                            out.push((s_comb, s_pri, s_sec, idx));
+                        }
+                        out
+                    }));
+                }
+                for h in hs {
+                    scored_lists.extend(h.join().unwrap());
+                }
+            });
+            let mut keep = std::collections::BTreeSet::new();
+            let third = (k_keep / 3).max(16);
+            scored_lists.sort_unstable_by_key(|t| (t.0, t.1, t.3));
+            for t in scored_lists.iter().take(k_keep.saturating_sub(third)) {
+                keep.insert(t.3);
+            }
+            scored_lists.sort_unstable_by_key(|t| (t.1, t.0, t.3));
+            for t in scored_lists.iter().take(third) {
+                keep.insert(t.3);
+            }
+            scored_lists.sort_unstable_by_key(|t| (t.2, t.0, t.3));
+            for t in scored_lists.iter().take(third / 2) {
+                keep.insert(t.3);
+            }
+            keep.into_iter().collect()
+        };
+
+        while !check_stop() {
+            let (mut cur_x, mut cur_xi, mut cur_y, mut cur_yi, mut cur_z, mut cur_zi) = if restarts == 0 {
+                let id = [1u8, 2, 4, 8];
+                (id, id, id, id, id, id)
+            } else {
+                let (x, xi) = gl4[rng.gen_range(0..n_gl4)];
+                let (y, yi) = gl4[rng.gen_range(0..n_gl4)];
+                let (z, zi) = gl4[rng.gen_range(0..n_gl4)];
+                (x, xi, y, yi, z, zi)
+            };
+            let (_, _, _, cl0, cr0, cp0, nnz0) = eval_triple(cur_x, cur_xi, cur_y, cur_yi, cur_z, cur_zi, screen_runs, rng.gen());
+            let mut cur_cl = cl0.gate_count();
+            let mut cur_cr = cr0.gate_count();
+            let mut cur_cp = cp0.gate_count();
+            let mut cur_tot = cur_cl + cur_cr + cur_cp + p_tell;
+            best_nnz.fetch_min(nnz0, Ordering::Relaxed);
+            if cur_tot < best_cob.load(Ordering::Relaxed) {
+                let (ml, mr, mp, clp, crp, cpp, _) = eval_triple(cur_x, cur_xi, cur_y, cur_yi, cur_z, cur_zi, pol_runs, rng.gen());
+                let ptot = clp.gate_count() + crp.gate_count() + cpp.gate_count() + p_tell;
+                if ptot < best_cob.load(Ordering::Relaxed) {
+                    best_cob.store(ptot, Ordering::Relaxed);
+                    save_winner(&ml, &mr, &mp, total_eval.load(Ordering::Relaxed), &clp, &crp, &cpp)?;
+                }
+            }
+
+            for _round in 0..6 {
+                if check_stop() { break; }
+                let mut improved_round = false;
+                for axis in [0usize, 1usize, 2usize] {
+                    if check_stop() { break; }
+                    let cands = select_candidates(axis, cur_x, cur_xi, cur_y, cur_yi, cur_z, cur_zi);
+                    total_eval.fetch_add(n_gl4, Ordering::Relaxed);
+                    let base_seed: u64 = rng.gen();
+                    let mut best_cand: Option<(usize, usize, usize, usize, usize)> = None;
+                    let chunk = (cands.len() + nt - 1) / nt;
+                    thread::scope(|s| {
+                        let mut hs = Vec::new();
+                        for tid in 0..nt {
+                            let lo = tid * chunk;
+                            let hi = (lo + chunk).min(cands.len());
+                            if lo >= hi { continue; }
+                            let c_slice = &cands[lo..hi];
+                            let gl4_ref = &gl4;
+                            let cl_ref = &cob_l;
+                            let cr_ref = &cob_r;
+                            let cp_ref = &cob_pt;
+                            let tx_yi = transp_gl4_f2(cur_yi);
+                            let tx_xi = transp_gl4_f2(cur_xi);
+                            let tx_zi = transp_gl4_f2(cur_zi);
+                            hs.push(s.spawn(move || {
+                                let mut local_best: Option<(usize, usize, usize, usize, usize)> = None;
+                                for (k, &idx) in c_slice.iter().enumerate() {
+                                    let (m, mi) = gl4_ref[idx];
+                                    let sd = base_seed ^ 0x9e3779b97f4a7c15u64.wrapping_mul((lo + k + 1) as u64);
+                                    let (ncl, ncr, ncp) = match axis {
+                                        0 => {
+                                            let ml = kron_4x4_f2(m, cur_y);
+                                            let mp = kron_4x4_f2(transp_gl4_f2(mi), tx_zi);
+                                            let bl: Vec<u64> = cl_ref.iter().map(|&r| vec_mul_16_f2(r, &ml) as u64).collect();
+                                            let bp: Vec<u64> = cp_ref.iter().map(|&r| vec_mul_16_f2(r, &mp) as u64).collect();
+                                            let gl = bp_optimize_f2(16, &bl, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd, threads: 1 }).gate_count();
+                                            let gp = bp_optimize_f2(16, &bp, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd ^ 0x55, threads: 1 }).gate_count();
+                                            (gl, cur_cr, gp)
+                                        }
+                                        1 => {
+                                            let mr = kron_4x4_f2(tx_yi, m);
+                                            let mp = kron_4x4_f2(tx_xi, transp_gl4_f2(mi));
+                                            let br: Vec<u64> = cr_ref.iter().map(|&r| vec_mul_16_f2(r, &mr) as u64).collect();
+                                            let bp: Vec<u64> = cp_ref.iter().map(|&r| vec_mul_16_f2(r, &mp) as u64).collect();
+                                            let gr = bp_optimize_f2(16, &br, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd, threads: 1 }).gate_count();
+                                            let gp = bp_optimize_f2(16, &bp, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd ^ 0x55, threads: 1 }).gate_count();
+                                            (cur_cl, gr, gp)
+                                        }
+                                        _ => {
+                                            let ml = kron_4x4_f2(cur_x, m);
+                                            let mr = kron_4x4_f2(transp_gl4_f2(mi), cur_z);
+                                            let bl: Vec<u64> = cl_ref.iter().map(|&r| vec_mul_16_f2(r, &ml) as u64).collect();
+                                            let br: Vec<u64> = cr_ref.iter().map(|&r| vec_mul_16_f2(r, &mr) as u64).collect();
+                                            let gl = bp_optimize_f2(16, &bl, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd, threads: 1 }).gate_count();
+                                            let gr = bp_optimize_f2(16, &br, &BpConfig { runs: screen_runs, slack: 1, prob: 0.4, seed: sd ^ 0x55, threads: 1 }).gate_count();
+                                            (gl, gr, cur_cp)
+                                        }
+                                    };
+                                    let tot = ncl + ncr + ncp + p_tell;
+                                    if local_best.map_or(true, |b| (tot, ncp) < (b.0, b.3)) {
+                                        local_best = Some((tot, ncl, ncr, ncp, idx));
+                                    }
+                                }
+                                local_best
+                            }));
+                        }
+                        for h in hs {
+                            if let Some(lb) = h.join().unwrap() {
+                                if best_cand.map_or(true, |b| (lb.0, lb.3) < (b.0, b.3)) {
+                                    best_cand = Some(lb);
+                                }
+                            }
+                        }
+                    });
+                    if let Some((tot, ncl, ncr, ncp, idx)) = best_cand {
+                        if tot < cur_tot {
+                            let (m, mi) = gl4[idx];
+                            match axis {
+                                0 => { cur_x = m; cur_xi = mi; }
+                                1 => { cur_z = m; cur_zi = mi; }
+                                _ => { cur_y = m; cur_yi = mi; }
+                            }
+                            cur_cl = ncl;
+                            cur_cr = ncr;
+                            cur_cp = ncp;
+                            cur_tot = tot;
+                            improved_round = true;
+                        }
+                        if tot <= best_cob.load(Ordering::Relaxed) + 2 {
+                            let (m, mi) = gl4[idx];
+                            let (tx, txi, ty, tyi, tz, tzi) = match axis {
+                                0 => (m, mi, cur_y, cur_yi, cur_z, cur_zi),
+                                1 => (cur_x, cur_xi, cur_y, cur_yi, m, mi),
+                                _ => (cur_x, cur_xi, m, mi, cur_z, cur_zi),
+                            };
+                            let (ml, mr, mp, clp, crp, cpp, nnz) =
+                                eval_triple(tx, txi, ty, tyi, tz, tzi, pol_runs, rng.gen());
+                            best_nnz.fetch_min(nnz, Ordering::Relaxed);
+                            let ptot = clp.gate_count() + crp.gate_count() + cpp.gate_count() + p_tell;
+                            if ptot < best_cob.load(Ordering::Relaxed) {
+                                best_cob.store(ptot, Ordering::Relaxed);
+                                save_winner(&ml, &mr, &mp, total_eval.load(Ordering::Relaxed), &clp, &crp, &cpp)?;
+                            }
+                        }
+                    }
+                }
+                if !improved_round {
+                    break;
+                }
+            }
+            restarts += 1;
+            if restarts == 1 || (restarts & 31) == 0 {
+                let el = start.elapsed().as_secs_f64();
+                let ev = total_eval.load(Ordering::Relaxed);
+                println!(
+                    "COB-ISO-F2 cd progress: restarts={restarts} t={el:.1}s scored={ev} best_COB={} best_ONE_SHOT_N4={} cur_restart_tot={cur_tot}",
+                    best_cob.load(Ordering::Relaxed),
+                    core_tot + best_cob.load(Ordering::Relaxed)
+                );
+            }
+        }
+        if let Some(sp) = stop_path.as_deref() {
+            if sp.exists() {
+                stopped_by_a2 = true;
+            }
+        }
+        let eval_tot = total_eval.load(Ordering::Relaxed);
+        let el = start.elapsed().as_secs_f64();
+        println!(
+            "COB-ISO-F2 done: mode=coord-descent restarts={restarts} t={el:.1}s scored={eval_tot} ({:.0}/s) best_COB={} best_ONE_SHOT_N4={} best_nnz={}",
+            eval_tot as f64 / el.max(1e-6),
+            best_cob.load(Ordering::Relaxed),
+            core_tot + best_cob.load(Ordering::Relaxed),
+            best_nnz.load(Ordering::Relaxed)
+        );
+        if stopped_by_a2 {
+            std::process::exit(75);
+        }
+        return Ok(());
+    }
+
     thread::scope(|s| {
         let mut handles = Vec::new();
         for tid in 0..nt {

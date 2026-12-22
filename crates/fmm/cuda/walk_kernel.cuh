@@ -56,12 +56,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   uint32_t stag = static_cast<uint32_t>(st.since[w] >> 32);
   // For F2 (!kZT), seed cnt.plus with (st.counters[w].plus & 31) when kAdaptiveOverlap is active
   // so persistent alternating phase costs zero extra persistent registers.
-  struct { uint32_t flips, misses, plus, resets, reductions, groups; } cnt = {
+  struct { uint32_t flips, misses, plus, resets, reductions, groups, dup_hits, dup_max, red_best; } cnt = {
       0, 0,
       (!kZT && (p.flags & (kOverlapPlus | kAdaptiveOverlap)) == (kOverlapPlus | kAdaptiveOverlap))
           ? (static_cast<uint32_t>(st.counters[w].plus) & 31u)
           : 0u,
-      0, 0, 0};
+      0, 0, 0, 0, 0, 0};
   const int target = static_cast<int>(p.target);
   const int slack = static_cast<int>(p.slack);
 
@@ -1317,7 +1317,46 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
     }
     if (rank < best) improve();
-    else if (anchor_drift && best == step_best0 && step_rank0 > best) maybe_drift();
+    else if (step_rank0 > rank && rank == best) {
+      if constexpr (kZT) {
+        ++cnt.red_best;
+        uint32_t my_dups = 0;
+        for (int s = 0; s < S; ++s) {
+          const bool live_s = ((live >> s) & 1u) != 0;
+          const F a0 = t.at(s, 0), a1 = t.at(s, 1), a2 = t.at(s, 2);
+          bool d0 = false, d1 = false, d2 = false;
+          for (int src_s = 0; src_s <= s; ++src_s) {
+            const uint32_t src_live = ((live >> src_s) & 1u) ? __ballot_sync(kFull, true) : 0u;
+            const bool active_src_s = src_live != 0u;
+            if (!active_src_s) continue;
+            const F b0 = t.at(src_s, 0), b1 = t.at(src_s, 1), b2 = t.at(src_s, 2);
+            const uint32_t b_nz = __ballot_sync(kFull, (znnz(b0) | znnz(b1) | znnz(b2)) != 0);
+            uint32_t m = b_nz;
+            while (m) {
+              const int l = __ffs(m) - 1;
+              m &= m - 1;
+              const F p0 = shfl_f(kFull, b0, l);
+              const F p1 = shfl_f(kFull, b1, l);
+              const F p2 = shfl_f(kFull, b2, l);
+              if (live_s && (src_s < s || l < lane)) {
+                if (!d0 && zeq(a0, p0) != 0) d0 = true;
+                if (!d1 && zeq(a1, p1) != 0) d1 = true;
+                if (!d2 && zeq(a2, p2) != 0) d2 = true;
+              }
+            }
+          }
+          if (live_s && (znnz(a0) | znnz(a1) | znnz(a2)) != 0) {
+            my_dups += uint32_t(d0) + uint32_t(d1) + uint32_t(d2);
+          }
+        }
+        const uint32_t total_dups = __reduce_add_sync(kFull, my_dups);
+        if (total_dups > 0u) {
+          ++cnt.dup_hits;
+          if (total_dups > cnt.dup_max) cnt.dup_max = total_dups;
+        }
+      }
+      if (anchor_drift && best == step_best0) maybe_drift();
+    }
     if constexpr (kUseTabu) {
       if (step_changed) {
         cur_hash = warp_hash();
@@ -1357,6 +1396,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     c.resets += cnt.resets;
     c.reductions += cnt.reductions;
     c.groups += cnt.groups;
+    c.dup_hits += cnt.dup_hits;
+    if (cnt.dup_max > c.dup_max) c.dup_max = cnt.dup_max;
+    c.red_best += cnt.red_best;
     st.counters[w] = c;
   }
 }

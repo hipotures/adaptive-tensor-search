@@ -1765,12 +1765,12 @@ fn gpu_main(args: &[String]) {
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
 \"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"islands\":{},\"pool_copies\":{},\"seed\":{},\
-\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped},\
+\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"dup_hits\":{},\"dup_max\":{},\"red_best\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped},\
 \"regs\":{},\"blocks_per_sm\":{},\"warps_per_block\":{},\"sms\":{},\"smem_per_block\":{},\"waves\":{:.3}{harvest_json}}}",
         start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
         el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, o.islands, pool_copies, o.seed,
-        c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,
+        c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups, c.dup_hits, c.dup_max, c.red_best,
         c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks,
         ki[0], ki[1], ki[2], ki[3], ki[4],
         o.walks as f64 / (ki[1] * ki[2] * ki[3]).max(1) as f64

@@ -34,6 +34,9 @@ pub struct GpuCounters {
     pub resets: u64,
     pub reductions: u64,
     pub groups: u64,
+    pub dup_hits: u64,
+    pub dup_max: u64,
+    pub red_best: u64,
 }
 
 unsafe extern "C" {

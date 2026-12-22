@@ -271,7 +271,7 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
   CK(cudaMemcpy(cs, h->counters, W * sizeof(Counters), cudaMemcpyDeviceToHost));
   *best_rank = br[0];
   *best_walk = 0;
-  *total = FgCounters{0, 0, 0, 0, 0, 0};
+  *total = FgCounters{0, 0, 0, 0, 0, 0, 0, 0, 0};
   for (size_t w = 0; w < W; ++w) {
     if (br[w] < *best_rank) {
       *best_rank = br[w];
@@ -283,6 +283,9 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
     total->resets += cs[w].resets;
     total->reductions += cs[w].reductions;
     total->groups += cs[w].groups;
+    total->dup_hits += cs[w].dup_hits;
+    if (cs[w].dup_max > total->dup_max) total->dup_max = cs[w].dup_max;
+    total->red_best += cs[w].red_best;
   }
   delete[] br;
   delete[] cs;

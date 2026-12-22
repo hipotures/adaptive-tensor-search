@@ -39,7 +39,7 @@ struct FgParams {
   uint64_t plateau, seed;
 };
 struct FgCounters {
-  unsigned long long flips, misses, plus, resets, reductions, groups;
+  unsigned long long flips, misses, plus, resets, reductions, groups, dup_hits, dup_max, red_best;
 };
 }
 
@@ -63,7 +63,7 @@ constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLa
 constexpr int kSlots128 = 32;
 
 struct Counters {
-  unsigned long long flips, misses, plus, resets, reductions, groups;
+  unsigned long long flips, misses, plus, resets, reductions, groups, dup_hits, dup_max, red_best;
 };
 
 template <typename F>
