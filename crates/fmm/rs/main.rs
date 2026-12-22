@@ -59,6 +59,21 @@ mod structcheck;
 
 /// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn scheme_d_triple(s: &Scheme) -> [usize; 3] {
+    let mut d = [0usize; 3];
+    for c in 0..3 {
+        let mut seen = std::collections::HashSet::new();
+        for (i, t) in s.terms.iter().enumerate() {
+            let p = t[c];
+            let n = s.neg.get(i).map_or(0, |m| m[c]);
+            let canon = if (p, n) <= (n, p) { (p, n) } else { (n, p) };
+            seen.insert(canon);
+        }
+        d[c] = seen.len();
+    }
+    d
+}
+
 fn scheme_nnz(s: &Scheme) -> u32 {
     let mut n = 0;
     for (i, t) in s.terms.iter().enumerate() {
@@ -1569,6 +1584,11 @@ fn gpu_main(args: &[String]) {
     let mut last_mv_k_ms = 0f64;
     let mut last_mv_mod_rank = best;
     let mut last_mv_lifted: Option<(usize, u64)> = None;
+    let dup_mode = (p.flags & 524288u32) != 0;
+    let mut best_dup_sum = 0usize;
+    let mut best_dup_sum_nnz = u32::MAX;
+    let mut best_max_d = start.rank();
+    let mut best_max_d_dup = 0usize;
     let mut trace = o.trace.as_ref().map(|path| {
         let f = std::fs::File::create(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
         let init_prev = g.best_ranks().unwrap_or_else(|e| die(e));
@@ -1652,6 +1672,12 @@ fn gpu_main(args: &[String]) {
                 die(format!("BUG: GPU produced an invalid scheme (walk {}): {e}", r.best_walk));
             }
             best = r.best_rank;
+            if dup_mode {
+                best_dup_sum = 0;
+                best_dup_sum_nnz = u32::MAX;
+                best_max_d = best;
+                best_max_d_dup = 0;
+            }
             let el = t0.elapsed().as_secs_f64();
             eprintln!("[{el:9.3}s] walk {}: rank {best} (verified)", r.best_walk);
             if let Some(h) = &harvester
@@ -1670,6 +1696,59 @@ fn gpu_main(args: &[String]) {
             if best <= o.target {
                 time_to_target = Some(el);
                 break;
+            }
+        }
+        if dup_mode {
+            let ranks = g.best_ranks().unwrap_or_else(|e| die(e));
+            let scores = g.best_scores().unwrap_or_else(|e| die(e));
+            let mut w_even: Option<(usize, i32)> = None;
+            let mut w_odd: Option<(usize, i32)> = None;
+            for (wi, (&rk, &sc)) in ranks.iter().zip(scores.iter()).enumerate() {
+                if rk as usize == best {
+                    if (wi & 1) == 0 {
+                        if w_even.map_or(true, |b| sc > b.1) { w_even = Some((wi, sc)); }
+                    } else if w_odd.map_or(true, |b| sc > b.1) {
+                        w_odd = Some((wi, sc));
+                    }
+                }
+            }
+            for wi in [w_even.map(|x| x.0), w_odd.map(|x| x.0)].into_iter().flatten() {
+                let s = g.best_scheme(wi as i32).unwrap_or_else(|e| die(e));
+                if s.rank() == best && s.verify().is_ok() {
+                    let d = scheme_d_triple(&s);
+                    let dsum = d[0] + d[1] + d[2];
+                    let dup_sum = (3 * s.rank()).saturating_sub(dsum);
+                    let max_d = d[0].max(d[1]).max(d[2]);
+                    let nnz = scheme_nnz(&s);
+                    let el = t0.elapsed().as_secs_f64();
+                    let c2_tag = if max_d < s.rank() { " [C=2]" } else { "" };
+                    let mut saved = false;
+                    if dup_sum > best_dup_sum || (dup_sum == best_dup_sum && nnz < best_dup_sum_nnz && dup_sum > 0) {
+                        best_dup_sum = dup_sum;
+                        best_dup_sum_nnz = nnz;
+                        eprintln!("[{el:9.3}s] DUP_SUM={dup_sum} r={best} d=({},{},{}) max_d={max_d} nnz={nnz} walk={wi}{c2_tag}", d[0], d[1], d[2]);
+                        if let Some(dir) = &o.out {
+                            let name = format!("{}_r{best}_dup{dup_sum}_d{}-{}-{}_nnz{nnz}", s.fmt, d[0], d[1], d[2]);
+                            let src = format!("fmm gpu kDupBest dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
+                            std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
+                                .unwrap_or_else(|e| die(e.to_string()));
+                        }
+                        saved = true;
+                    }
+                    if max_d < best_max_d || (max_d == best_max_d && dup_sum > best_max_d_dup && max_d < s.rank()) {
+                        best_max_d = max_d;
+                        best_max_d_dup = dup_sum;
+                        if !saved {
+                            eprintln!("[{el:9.3}s] MAX_D={max_d} r={best} d=({},{},{}) dup_sum={dup_sum} nnz={nnz} walk={wi}{c2_tag}", d[0], d[1], d[2]);
+                        }
+                        if let Some(dir) = &o.out {
+                            let name = format!("{}_r{best}_maxd{max_d}_d{}-{}-{}_nnz{nnz}", s.fmt, d[0], d[1], d[2]);
+                            let src = format!("fmm gpu kDupBest max_d={max_d} dup_sum={dup_sum} d=({},{},{}) seed={:#x} walk={wi} t={el:.3}s", d[0], d[1], d[2], o.seed);
+                            std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
+                                .unwrap_or_else(|e| die(e.to_string()));
+                        }
+                    }
+                }
             }
         }
         if t0.elapsed().as_secs_f64() >= o.seconds || (o.max_launches > 0 && launches >= o.max_launches) {

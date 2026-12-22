@@ -191,7 +191,7 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
   for (size_t w = 0; w < W; ++w) {
     const uint32_t si = static_cast<uint32_t>(w % n_starts);
     ranks[w] = static_cast<int>(start_ranks[si]);
-    nnzs[w] = start_nnz[si];
+    nnzs[w] = ((h->p.flags & kDupBest) != 0) ? 0 : start_nnz[si];
     wr[w] = splitmix(h->p.seed * 0x100000001B3ULL ^ (w << 1) ^ 1);
     for (int l = 0; l < 32; ++l) lr[w * 32 + l] = splitmix(h->p.seed ^ splitmix(w * 32 + l + 0x51ED));
   }
@@ -344,6 +344,12 @@ int fg_get_all(void* handle, int which, void* out, int* ranks) {
 int fg_best_ranks(void* handle, int* out) {
   Handle* h = static_cast<Handle*>(handle);
   CK(cudaMemcpy(out, h->best_rank, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));
+  return 0;
+}
+
+int fg_best_scores(void* handle, int* out) {
+  Handle* h = static_cast<Handle*>(handle);
+  CK(cudaMemcpy(out, h->best_nnz, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));
   return 0;
 }
 

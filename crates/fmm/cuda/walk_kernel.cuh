@@ -481,13 +481,65 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 
   // Walk_id % 8 == 0 stays pinned to S_0 (anchor_drift disabled); remaining walks only drift
   // best_terms at rank == best when nnz <= best_nnz so sparse liftable anchors are preserved.
-  const bool anchor_drift = ((p.flags & kAnchorDrift) != 0) && ((walk_id & 7) != 0);
+  const bool dup_mode = kZT && ((p.flags & kDupBest) != 0);
+  const bool anchor_drift = !dup_mode && ((p.flags & kAnchorDrift) != 0) && ((walk_id & 7) != 0);
+  auto dup_profile = [&](int& dup0, int& dup1, int& dup2) {
+    uint32_t m0 = 0u, m1 = 0u, m2 = 0u;
+    if constexpr (kZT) {
+      for (int s = 0; s < S; ++s) {
+        const bool live_s = ((live >> s) & 1u) != 0;
+        const F a0 = t.at(s, 0), a1 = t.at(s, 1), a2 = t.at(s, 2);
+        bool d0 = false, d1 = false, d2 = false;
+        for (int src_s = 0; src_s <= s; ++src_s) {
+          const bool src_live_s = ((live >> src_s) & 1u) != 0;
+          const F b0 = t.at(src_s, 0), b1 = t.at(src_s, 1), b2 = t.at(src_s, 2);
+          const uint32_t b_nz = __ballot_sync(kFull, src_live_s);
+          uint32_t m = b_nz;
+          while (m) {
+            const int l = __ffs(m) - 1;
+            m &= m - 1;
+            const F p0 = shfl_f(kFull, b0, l);
+            const F p1 = shfl_f(kFull, b1, l);
+            const F p2 = shfl_f(kFull, b2, l);
+            if (live_s && (src_s < s || l < lane)) {
+              if (!d0 && zeq(a0, p0) != 0) d0 = true;
+              if (!d1 && zeq(a1, p1) != 0) d1 = true;
+              if (!d2 && zeq(a2, p2) != 0) d2 = true;
+            }
+          }
+        }
+        if (live_s) {
+          m0 += uint32_t(d0);
+          m1 += uint32_t(d1);
+          m2 += uint32_t(d2);
+        }
+      }
+    }
+    dup0 = static_cast<int>(__reduce_add_sync(kFull, m0));
+    dup1 = static_cast<int>(__reduce_add_sync(kFull, m1));
+    dup2 = static_cast<int>(__reduce_add_sync(kFull, m2));
+  };
+  auto dup_pack = [&](int d0, int d1, int d2, int nnz) -> int {
+    const int dsum = d0 + d1 + d2;
+    int dmin = d0 < d1 ? d0 : d1;
+    if (d2 < dmin) dmin = d2;
+    const int prim = ((walk_id & 1) == 0) ? dsum : dmin;
+    const int sec = ((walk_id & 1) == 0) ? dmin : dsum;
+    const int inv_nnz = 4095 - (nnz > 4095 ? 4095 : nnz);
+    return (prim << 20) | ((sec & 0xff) << 12) | inv_nnz;
+  };
   auto improve = [&]() {
     if (rank < best) {
       best = rank;
       stag = 0;
       save_best();
-      if (anchor_drift) {
+      if (dup_mode) {
+        int d0, d1, d2;
+        dup_profile(d0, d1, d2);
+        const int nnz = warp_nnz();
+        const int sc = dup_pack(d0, d1, d2, nnz);
+        if (lane == 0) st.best_nnz[w] = sc;
+      } else if (anchor_drift) {
         if constexpr (!kZT) {
           if (lane == 0) st.best_nnz[w] = -1;
         } else {
@@ -500,7 +552,22 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   };
 
   auto maybe_drift = [&]() {
-    if (!anchor_drift || rank != best) return;
+    if (rank != best) return;
+    if (dup_mode) {
+      int bn = 0;
+      if (lane == 0) bn = st.best_nnz[w];
+      bn = __shfl_sync(kFull, bn, 0);
+      int d0, d1, d2;
+      dup_profile(d0, d1, d2);
+      const int nnz = warp_nnz();
+      const int sc = dup_pack(d0, d1, d2, nnz);
+      if (sc > bn) {
+        if (lane == 0) st.best_nnz[w] = sc;
+        save_best();
+      }
+      return;
+    }
+    if (!anchor_drift) return;
     int bn = 0;
     if (lane == 0) bn = st.best_nnz[w];
     bn = __shfl_sync(kFull, bn, 0);
@@ -1320,37 +1387,23 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     else if (step_rank0 > rank && rank == best) {
       if constexpr (kZT) {
         ++cnt.red_best;
-        uint32_t my_dups = 0;
-        for (int s = 0; s < S; ++s) {
-          const bool live_s = ((live >> s) & 1u) != 0;
-          const F a0 = t.at(s, 0), a1 = t.at(s, 1), a2 = t.at(s, 2);
-          bool d0 = false, d1 = false, d2 = false;
-          for (int src_s = 0; src_s <= s; ++src_s) {
-            const bool src_live_s = ((live >> src_s) & 1u) != 0;
-            const F b0 = t.at(src_s, 0), b1 = t.at(src_s, 1), b2 = t.at(src_s, 2);
-            const uint32_t b_nz = __ballot_sync(kFull, src_live_s);
-            uint32_t m = b_nz;
-            while (m) {
-              const int l = __ffs(m) - 1;
-              m &= m - 1;
-              const F p0 = shfl_f(kFull, b0, l);
-              const F p1 = shfl_f(kFull, b1, l);
-              const F p2 = shfl_f(kFull, b2, l);
-              if (live_s && (src_s < s || l < lane)) {
-                if (!d0 && zeq(a0, p0) != 0) d0 = true;
-                if (!d1 && zeq(a1, p1) != 0) d1 = true;
-                if (!d2 && zeq(a2, p2) != 0) d2 = true;
-              }
-            }
-          }
-          if (live_s) {
-            my_dups += uint32_t(d0) + uint32_t(d1) + uint32_t(d2);
-          }
-        }
-        const uint32_t total_dups = __reduce_add_sync(kFull, my_dups);
+        int d0, d1, d2;
+        dup_profile(d0, d1, d2);
+        const uint32_t total_dups = static_cast<uint32_t>(d0 + d1 + d2);
         if (total_dups > 0u) {
           ++cnt.dup_hits;
           if (total_dups > cnt.dup_max) cnt.dup_max = total_dups;
+        }
+        if (dup_mode) {
+          int bn = 0;
+          if (lane == 0) bn = st.best_nnz[w];
+          bn = __shfl_sync(kFull, bn, 0);
+          const int nnz = warp_nnz();
+          const int sc = dup_pack(d0, d1, d2, nnz);
+          if (sc > bn) {
+            if (lane == 0) st.best_nnz[w] = sc;
+            save_best();
+          }
         }
       }
       if (anchor_drift && best == step_best0) maybe_drift();

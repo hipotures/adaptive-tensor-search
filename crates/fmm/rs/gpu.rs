@@ -55,6 +55,7 @@ unsafe extern "C" {
     fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
     fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
     fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
+    fn fg_best_scores(h: *mut c_void, out: *mut i32) -> i32;
     fn fg_word_bytes(h: *mut c_void) -> i32;
     fn fg_get_all(h: *mut c_void, which: i32, out: *mut c_void, ranks: *mut i32) -> i32;
     fn fg_copy_walks(h: *mut c_void, pairs: *const i32, n: i32) -> i32;
@@ -239,6 +240,14 @@ impl GpuSearch {
     pub fn best_ranks(&self) -> Result<Vec<i32>, String> {
         let mut v = vec![0i32; self.walks];
         if unsafe { fg_best_ranks(self.h, v.as_mut_ptr()) } != 0 {
+            return Err(err());
+        }
+        Ok(v)
+    }
+
+    pub fn best_scores(&self) -> Result<Vec<i32>, String> {
+        let mut v = vec![0i32; self.walks];
+        if unsafe { fg_best_scores(self.h, v.as_mut_ptr()) } != 0 {
             return Err(err());
         }
         Ok(v)
