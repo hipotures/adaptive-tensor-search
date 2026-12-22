@@ -482,6 +482,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // Walk_id % 8 == 0 stays pinned to S_0 (anchor_drift disabled); remaining walks only drift
   // best_terms at rank == best when nnz <= best_nnz so sparse liftable anchors are preserved.
   const bool dup_mode = kZT && ((p.flags & kDupBest) != 0);
+  const bool delayed_reduce = kZT && ((p.flags & kDelayedReduce) != 0);
+  uint32_t flips_above = 0u;
   const bool anchor_drift = !dup_mode && ((p.flags & kAnchorDrift) != 0) && ((walk_id & 7) != 0);
   auto dup_profile = [&](int& dup0, int& dup1, int& dup2) {
     uint32_t m0 = 0u, m1 = 0u, m2 = 0u;
@@ -1142,11 +1144,16 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (is_y) t.set(s, f, nv);
         ++cnt.flips;
         const int before = rank;
-        if (would_reduce) {
+        const bool block_red = delayed_reduce && rank > best && flips_above < 40u && !is_zero(qx) && !is_zero(qy);
+        if (would_reduce && !block_red) {
           wL0 = y; wS0 = sy;
           settle(x, sx);
           settle(y, wS0);
           wL0 = -1;
+        }
+        if (delayed_reduce) {
+          if (rank > best) ++flips_above;
+          else flips_above = 0u;
         }
 #else
         const Tri<F> tx = bcast_term<F>(t, sx, x), ty = bcast_term<F>(t, sy, y);
@@ -1175,10 +1182,17 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (lane == y) t.set(s, f, nyf);
         ++cnt.flips;
         const int before = rank;
-        wL0 = y; wS0 = sy;
-        settle(x, sx);
-        settle(y, wS0);
-        wL0 = -1;
+        const bool block_red = delayed_reduce && rank > best && flips_above < 40u && !is_zero(nxe) && !is_zero(nyf);
+        if (!block_red) {
+          wL0 = y; wS0 = sy;
+          settle(x, sx);
+          settle(y, wS0);
+          wL0 = -1;
+        }
+        if (delayed_reduce) {
+          if (rank > best) ++flips_above;
+          else flips_above = 0u;
+        }
 #endif
         if (rank < before) since = 0;
         else ++since;
@@ -1344,8 +1358,13 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         ++since;
         if (p.plus_denom && below(ws, p.plus_denom) == 0) {
           maybe_drift();
-          const bool did_p = do_plus();
-          if constexpr (kUseTabu) step_changed |= did_p;
+          const int n_plus = (delayed_reduce && rank == best) ? 3 : 1;
+          for (int bp = 0; bp < n_plus && rank + 1 <= best + slack; ++bp) {
+            const bool did_p = do_plus();
+            if constexpr (kUseTabu) step_changed |= did_p;
+            if (!did_p || rank < best) break;
+          }
+          if (delayed_reduce && rank > best) flips_above = 0u;
         }
       }
       if (auto_probe && (step & 511u) == 511u) {
@@ -1408,6 +1427,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           const int sc = dup_pack(d0, d1, d2, nnz);
           if (sc > bn) {
             if (lane == 0) st.best_nnz[w] = sc;
+            save_best();
+          } else if (delayed_reduce && total_dups == 0u && bn < 4096) {
             save_best();
           }
         }

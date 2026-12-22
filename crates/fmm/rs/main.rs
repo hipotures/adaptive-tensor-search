@@ -74,6 +74,45 @@ fn scheme_d_triple(s: &Scheme) -> [usize; 3] {
     d
 }
 
+fn scheme_f3_orbit_sig(s: &Scheme) -> [(usize, usize); 3] {
+    #[inline]
+    fn norm(p: u128, n: u128) -> (u128, u128) {
+        if (p, n) <= (n, p) { (p, n) } else { (n, p) }
+    }
+    #[inline]
+    fn add_f3(p1: u128, n1: u128, p2: u128, n2: u128) -> (u128, u128) {
+        let np = (n1 & n2) | ((p1 ^ p2) & !(n1 | n2));
+        let nn = (p1 & p2) | ((n1 ^ n2) & !(p1 | p2));
+        norm(np, nn)
+    }
+    let mut out = [(0usize, 0usize); 3];
+    for c in 0..3 {
+        let r = s.terms.len();
+        let mut rows: Vec<(u128, u128)> = Vec::with_capacity(r);
+        let mut uniq = std::collections::HashSet::with_capacity(r * 2);
+        for (i, t) in s.terms.iter().enumerate() {
+            let p = t[c];
+            let n = s.neg.get(i).map_or(0, |m| m[c]);
+            rows.push((p, n));
+            uniq.insert(norm(p, n));
+        }
+        let mut tri_hits = 0usize;
+        for i in 0..r {
+            let (p1, n1) = rows[i];
+            for j in (i + 1)..r {
+                let (p2, n2) = rows[j];
+                let s1 = add_f3(p1, n1, p2, n2);
+                if s1 != (0, 0) && uniq.contains(&s1) { tri_hits += 1; }
+                let s2 = add_f3(p1, n1, n2, p2);
+                if s2 != (0, 0) && uniq.contains(&s2) { tri_hits += 1; }
+            }
+        }
+        out[c] = (uniq.len(), tri_hits);
+    }
+    out.sort();
+    out
+}
+
 fn scheme_nnz(s: &Scheme) -> u32 {
     let mut n = 0;
     for (i, t) in s.terms.iter().enumerate() {
@@ -1585,6 +1624,14 @@ fn gpu_main(args: &[String]) {
     let mut last_mv_mod_rank = best;
     let mut last_mv_lifted: Option<(usize, u64)> = None;
     let dup_mode = (p.flags & 524288u32) != 0;
+    let delayed_reduce = (p.flags & 1048576u32) != 0;
+    let base_orbit_sig = scheme_f3_orbit_sig(&start);
+    let mut seen_orbits: std::collections::HashSet<[(usize, usize); 3]> = std::collections::HashSet::new();
+    if delayed_reduce {
+        seen_orbits.insert(base_orbit_sig);
+        eprintln!("[orbit] base F3 sig={base_orbit_sig:?} (delayed_reduce=true, min_flips_above=40)");
+    }
+    let mut orbit_cursor = 0usize;
     let mut best_dup_sum = 0usize;
     let mut best_dup_sum_nnz = u32::MAX;
     let mut best_legs = 0usize;
@@ -1773,6 +1820,29 @@ fn gpu_main(args: &[String]) {
                         }
                     }
                 }
+            }
+            if delayed_reduce && seen_orbits.len() < 64 && !ranks.is_empty() {
+                let batch = 256.min(ranks.len());
+                for step_i in 0..batch {
+                    let wi = (orbit_cursor + step_i) % ranks.len();
+                    if ranks[wi] as usize != best { continue; }
+                    let s = g.best_scheme(wi as i32).unwrap_or_else(|e| die(e));
+                    if s.rank() != best { continue; }
+                    let sig = scheme_f3_orbit_sig(&s);
+                    if sig != base_orbit_sig && !seen_orbits.contains(&sig) && s.verify().is_ok() {
+                        seen_orbits.insert(sig);
+                        let nnz = scheme_nnz(&s);
+                        let el = t0.elapsed().as_secs_f64();
+                        eprintln!("[{el:9.3}s] NEW_ORBIT r={best} sig={sig:?} nnz={nnz} walk={wi}");
+                        if let Some(dir) = &o.out {
+                            let name = format!("{}_r{best}_orbit_{}-{}_{}-{}_{}-{}_nnz{nnz}", s.fmt, sig[0].0, sig[0].1, sig[1].0, sig[1].1, sig[2].0, sig[2].1);
+                            let src = format!("fmm gpu kDelayedReduce NEW_ORBIT sig={sig:?} nnz={nnz} seed={:#x} walk={wi} t={el:.3}s", o.seed);
+                            std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
+                                .unwrap_or_else(|e| die(e.to_string()));
+                        }
+                    }
+                }
+                orbit_cursor = (orbit_cursor + batch) % ranks.len();
             }
         }
         if t0.elapsed().as_secs_f64() >= o.seconds || (o.max_launches > 0 && launches >= o.max_launches) {

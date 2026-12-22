@@ -58,7 +58,7 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u,
                    kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u,
                    kMinModeOverlap = 8192u, kDualOrient = 16384u, kTrueSplit = 32768u, kBigBurst = 65536u,
-                   kAnchorDrift = 131072u, kTabu = 262144u, kDupBest = 524288u;
+                   kAnchorDrift = 131072u, kTabu = 262144u, kDupBest = 524288u, kDelayedReduce = 1048576u;
 
 constexpr int kSlots128 = 32;
 
