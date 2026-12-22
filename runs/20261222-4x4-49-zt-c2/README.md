@@ -60,3 +60,15 @@ In `legs3-c2/`:
 - `a2` run `b9c31980-4d70-474c-9512-8bd979eb9a23` (`gpum` RTX 4090, `fmm-gpu-4x4-zt-c2-slack4-30m`, 50% `legs3_dup3` + 50% `49_156`, `seed=4954`, `flags=524289`, `slack=4`, `plateau=15000`, `plus_denom=150`, `1800.16s`, `DONE exit=0`, Visualis `pending=0 rejected=0 stale=0`).
 - `flips = 198.06B` (`110.05M/s`), `steps = 232.60M/s`, `plus = 1.458B`, `red_best = 1.454B` (`808k/s` — zero collapse vs. `slack = 2`), `resets = 116,310`, `dup_hits = 54,784,267`, `dup_max = 3`, `max_d = 48`, `nnz = 570`.
 - **Interpretation:** Both `slack = 2` (`56.8M` hits) and `slack = 4` (`54.8M` hits) plateau cleanly at `dup_max = 3` (`d = (48, 48, 48)`) over `Z_T`. Next pivot for `max_d <= 47` is duplicate maximization over `F_2`/`F_3` followed by lifting to `Z_T`.
+
+## Follow-Up `F_3` Search (`0d16be3b`) & Constrained Support-Preserving Hensel `lift3`
+
+- `a2` run `0d16be3b-7f48-4978-a901-634941a3aa38` (`gpum` RTX 4090, `fmm-gpu-4x4-f3-dup-30m`, `F_3`, `slack = 3`, `flags = 524289`, `50/50` start, `seed = 4960`, `1800.78s`, `DONE exit=0`, Visualis `pending=1 rejected=0 oldest=17s stale=0` at exit).
+- **Throughput:** `flips = 585,873,894,075` (**`325.49M/s`**, **`3.0×` faster than `Z_T`**), `steps = 410.07M/s`, `plus = 1,038,099,345`, `reductions = 1,037,948,488`, `red_best = 1,031,183,475`, `resets = 598,122`, `dup_hits = 36,243,333`, `regs = 123`, `blocks_per_sm = 4`.
+- **Outcome:** `0` rank-48 drops; `dup_max = 3` (`d = (48, 48, 48)`, `nnz = 564`, `legs = 3`) found at `t = 2.011s` in [`4x4x4_r49_legs3_dup3_d48-48-48_nnz564.scheme.txt`](4x4x4_r49_legs3_dup3_d48-48-48_nnz564.scheme.txt) (`dups`: `L=(28,36,-1)`, `R=(12,34,-1)`, `P=(37,48,-1)`).
+- **Constrained support-preserving Hensel `lift3` + rational reconstruction (`mod 3^9 = 19,683`):**
+  - Initial `Z` residual: only `12` nonzeros (`±3`, `0` mod `3`).
+  - Support + duplicate-constrained Jacobian: `rank = 451 / 561` (`nullity = 110`, `inconsistent = 0`); full-support duplicate-constrained: `rank = 2151 / 2304` (`nullity = 153`, `inconsistent = 0`).
+  - Multi-step lift stabilized at `dx_nz = 42` for steps `2..8`! Rational reconstruction `mod 3^9` succeeded with **`0` failures**, yielding an **exact `4,096`-entry `Q` Brent match (`bad = 0`)** over **`Z[1/2]`** (`2,310` integers in `{-2,-1,0,1,2}` + `42` half-integers `±1/2` across `17` rows, `0` half-integers on `P`), preserving **all 3 duplicate pairs** (`d = (48, 48, 48)`, `12/12/15` exact `±1` triangles on `L/R/P`).
+  - Retained as a verified methodological milestone; `legs3-c2/` (`Z_T`, pure `{-1, 0, +1}`, `0` shifts, `0` uneg) remains strictly cleaner for `C = 2/1`.
+- **Interpretation:** Even over `F_3` (where `±1 ± 1 = ±2` overflow is gone) at `585.9B` flips, undirected blind flips stall at `dup_max = 3`. Breaking `max_d <= 47` or finding a new `4x4:48` orbit over `F_3` requires either duplicate-preserving move bias or an unconstrained `49 -> 48` search over `F_3` without `kDupBest`.
