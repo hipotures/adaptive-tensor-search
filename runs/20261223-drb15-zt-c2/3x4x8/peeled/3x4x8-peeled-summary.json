@@ -1,0 +1,60 @@
+{
+  "dims": "3x4x8",
+  "rank": 73,
+  "ring": "Z",
+  "variant": "3x4x8-peeled",
+  "source": "results/ZT/3x4x8_m73_ZT.json",
+  "d": [
+    12,
+    58,
+    61
+  ],
+  "uniq": [
+    65,
+    71,
+    73
+  ],
+  "q_fwd": [
+    53,
+    13,
+    12
+  ],
+  "cob_init_ops": [
+    8,
+    110,
+    98
+  ],
+  "cob_ops": [
+    8,
+    95,
+    86
+  ],
+  "cob_sum": 189,
+  "cob_init_sum": 216,
+  "cob_uneg": [
+    0,
+    0,
+    0
+  ],
+  "shifts": 0,
+  "sources": [
+    "init-cse (fallback)",
+    "cob-ambient-q (gpum)",
+    "cob-ambient-q (tensor)"
+  ],
+  "cube_n": 96,
+  "cube_rank": 389017,
+  "cube_d": 42456,
+  "cube_d_over_r": 0.109137,
+  "core_cube_qa": 302031,
+  "core_cube_qb": 302031,
+  "core_cube_qc": 648592,
+  "core_cube_total": 1252654,
+  "cob_cube_a": 93360,
+  "cob_cube_b": 93360,
+  "cob_cube_c": 126600,
+  "cob_cube_total": 313320,
+  "c_cube_exact": "1599215/346561",
+  "c_cube": 4.614527,
+  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+}

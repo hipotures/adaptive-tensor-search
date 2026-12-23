@@ -1,0 +1,14 @@
+# inputs: 9, outputs: 9
+t0 := i2 + i5
+t1 := i3 + i9
+t2 := i8 - i9
+t3 := i5 - i6
+o1 := i1
+o2 := i4
+o3 := i9
+o4 := i5
+o5 := i7
+o6 := t0
+o7 := t1
+o8 := t2
+o9 := t3

@@ -1,0 +1,60 @@
+{
+  "dims": "3x3x4",
+  "rank": 29,
+  "ring": "Z",
+  "variant": "3x3x4-peeled",
+  "source": "known/tensor/3x3x4_tensor.mpl",
+  "d": [
+    10,
+    20,
+    20
+  ],
+  "uniq": [
+    27,
+    27,
+    27
+  ],
+  "q_fwd": [
+    17,
+    7,
+    7
+  ],
+  "cob_init_ops": [
+    8,
+    21,
+    23
+  ],
+  "cob_ops": [
+    8,
+    21,
+    21
+  ],
+  "cob_sum": 50,
+  "cob_init_sum": 52,
+  "cob_uneg": [
+    0,
+    0,
+    0
+  ],
+  "shifts": 0,
+  "sources": [
+    "init-cse (pol=8)",
+    "init-cse (pol=21)",
+    "cob-ambient-q (tensor)"
+  ],
+  "cube_n": 36,
+  "cube_rank": 24389,
+  "cube_d": 4000,
+  "cube_d_over_r": 0.164008,
+  "core_cube_qa": 16747,
+  "core_cube_qb": 16747,
+  "core_cube_qc": 37136,
+  "core_cube_total": 70630,
+  "cob_cube_a": 7872,
+  "cob_cube_b": 7872,
+  "cob_cube_c": 10576,
+  "cob_cube_total": 26320,
+  "c_cube_exact": "91019/20389",
+  "c_cube": 4.464123,
+  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+}

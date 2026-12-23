@@ -1,0 +1,60 @@
+{
+  "dims": "3x3x5",
+  "rank": 36,
+  "ring": "Z",
+  "variant": "3x3x5-c2",
+  "source": "results/naive_addition_reduced_ZT/3x3x5_m36_c178_ZT.json",
+  "d": [
+    33,
+    34,
+    36
+  ],
+  "uniq": [
+    33,
+    34,
+    36
+  ],
+  "q_fwd": [
+    0,
+    0,
+    0
+  ],
+  "cob_init_ops": [
+    24,
+    31,
+    35
+  ],
+  "cob_ops": [
+    24,
+    31,
+    33
+  ],
+  "cob_sum": 88,
+  "cob_init_sum": 90,
+  "cob_uneg": [
+    0,
+    0,
+    0
+  ],
+  "shifts": 0,
+  "sources": [
+    "cob-ambient-q (gpum)",
+    "cob-ambient-q (tensor)",
+    "cob-ambient-q (gpum)"
+  ],
+  "cube_n": 45,
+  "cube_rank": 46656,
+  "cube_d": 40392,
+  "cube_d_over_r": 0.865741,
+  "core_cube_qa": 0,
+  "core_cube_qb": 0,
+  "core_cube_qc": 6264,
+  "core_cube_total": 6264,
+  "cob_cube_a": 43659,
+  "cob_cube_b": 43659,
+  "cob_cube_c": 82026,
+  "cob_cube_total": 169344,
+  "c_cube_exact": "2/1",
+  "c_cube": 2.0,
+  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+}

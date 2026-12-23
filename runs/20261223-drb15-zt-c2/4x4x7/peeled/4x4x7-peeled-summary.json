@@ -1,0 +1,60 @@
+{
+  "dims": "4x4x7",
+  "rank": 85,
+  "ring": "Z",
+  "variant": "4x4x7-peeled",
+  "source": "results/serendipitous_base/4x4x7_m85_61d1ab67cfe9209f6ca1112f180f804f110fc3d7_ZT.json",
+  "d": [
+    25,
+    58,
+    58
+  ],
+  "uniq": [
+    73,
+    82,
+    82
+  ],
+  "q_fwd": [
+    48,
+    24,
+    24
+  ],
+  "cob_init_ops": [
+    30,
+    84,
+    82
+  ],
+  "cob_ops": [
+    29,
+    79,
+    76
+  ],
+  "cob_sum": 184,
+  "cob_init_sum": 196,
+  "cob_uneg": [
+    0,
+    0,
+    0
+  ],
+  "shifts": 0,
+  "sources": [
+    "cob-ambient-q (tensor)",
+    "cob-ambient-q (gpum)",
+    "cob-ambient-q (tensor)"
+  ],
+  "cube_n": 112,
+  "cube_rank": 614125,
+  "cube_d": 84100,
+  "cube_d_over_r": 0.136943,
+  "core_cube_qa": 432600,
+  "core_cube_qb": 432600,
+  "core_cube_qc": 962625,
+  "core_cube_total": 1827825,
+  "cob_cube_a": 188236,
+  "cob_cube_b": 188236,
+  "cob_cube_c": 259792,
+  "cob_cube_total": 636264,
+  "c_cube_exact": "31438/7067",
+  "c_cube": 4.448564,
+  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+}

@@ -1,0 +1,60 @@
+{
+  "dims": "3x5x5",
+  "rank": 58,
+  "ring": "Z",
+  "variant": "3x5x5-peeled",
+  "source": "known/alpha_tensor/3x5x5_m58_ZT.json",
+  "d": [
+    25,
+    41,
+    25
+  ],
+  "uniq": [
+    54,
+    56,
+    55
+  ],
+  "q_fwd": [
+    29,
+    15,
+    30
+  ],
+  "cob_init_ops": [
+    35,
+    64,
+    30
+  ],
+  "cob_ops": [
+    34,
+    60,
+    27
+  ],
+  "cob_sum": 121,
+  "cob_init_sum": 129,
+  "cob_uneg": [
+    0,
+    0,
+    0
+  ],
+  "shifts": 0,
+  "sources": [
+    "cob-ambient-q (tensor)",
+    "cob-ambient-q (gpum)",
+    "cob-ambient-q (tensor)"
+  ],
+  "cube_n": 75,
+  "cube_rank": 195112,
+  "cube_d": 25625,
+  "cube_d_over_r": 0.131335,
+  "core_cube_qa": 150056,
+  "core_cube_qb": 150056,
+  "core_cube_qc": 319543,
+  "core_cube_total": 619655,
+  "cob_cube_a": 62085,
+  "cob_cube_b": 62085,
+  "cob_cube_c": 82085,
+  "cob_cube_total": 206255,
+  "c_cube_exact": "789142/169487",
+  "c_cube": 4.656062,
+  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+}

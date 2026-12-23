@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-23T00:15:00Z",
+  "updated_utc": "2026-12-23T08:45:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
@@ -940,6 +940,260 @@
     }
   ],
   "formats": {
+    "3x3x4": {
+      "dims": [
+        3,
+        3,
+        4
+      ],
+      "convention": "cyclic-cube",
+      "n": 36,
+      "label": "3\u00d73\u00d74 \u2192 \u27e836,36,36\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x4",
+      "entries": [
+        {
+          "id": "ats-334-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x4-c2 (27,27,27)",
+          "equivalence_class": "3x3x4_tensor.mpl (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (known/tensor/3x3x4_tensor.mpl)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x4/c2",
+          "dims": "3x3x4",
+          "rank": 29,
+          "cube_n": 36,
+          "cube_rank": 24389,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            27,
+            27,
+            27
+          ],
+          "cube_d": 19683,
+          "cube_d_over_r": 0.807044,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 4706,
+          "core_split": [
+            0,
+            0,
+            4706
+          ],
+          "cob_ops": 90963,
+          "cob_split": [
+            24192,
+            24192,
+            42579
+          ],
+          "cob_1l_ops": 72,
+          "cob_1l_split": [
+            21,
+            25,
+            26
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 95669,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 75->72 (21+25+26), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-334-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x4-peeled (10,20,20)",
+          "equivalence_class": "3x3x4_tensor.mpl (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (known/tensor/3x3x4_tensor.mpl)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x4/peeled",
+          "dims": "3x3x4",
+          "rank": 29,
+          "cube_n": 36,
+          "cube_rank": 24389,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            10,
+            20,
+            20
+          ],
+          "cube_d": 4000,
+          "cube_d_over_r": 0.164008,
+          "q_fwd": [
+            17,
+            7,
+            7
+          ],
+          "core_ops": 70630,
+          "core_split": [
+            16747,
+            16747,
+            37136
+          ],
+          "cob_ops": 26320,
+          "cob_split": [
+            7872,
+            7872,
+            10576
+          ],
+          "cob_1l_ops": 50,
+          "cob_1l_split": [
+            8,
+            21,
+            21
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 96950,
+          "c_exact": "91019/20389",
+          "c": 4.464123,
+          "note": "CoB 1L 52->50 (8+21+21), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x3x5": {
+      "dims": [
+        3,
+        3,
+        5
+      ],
+      "convention": "cyclic-cube",
+      "n": 45,
+      "label": "3\u00d73\u00d75 \u2192 \u27e845,45,45\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x5",
+      "entries": [
+        {
+          "id": "ats-335-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x5-c2 (33,34,36)",
+          "equivalence_class": "3x3x5_m36_c178_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/naive_addition_reduced_ZT/3x3x5_m36_c178_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x5/c2",
+          "dims": "3x3x5",
+          "rank": 36,
+          "cube_n": 45,
+          "cube_rank": 46656,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            33,
+            34,
+            36
+          ],
+          "cube_d": 40392,
+          "cube_d_over_r": 0.865741,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 6264,
+          "core_split": [
+            0,
+            0,
+            6264
+          ],
+          "cob_ops": 169344,
+          "cob_split": [
+            43659,
+            43659,
+            82026
+          ],
+          "cob_1l_ops": 88,
+          "cob_1l_split": [
+            24,
+            31,
+            33
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 175608,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 90->88 (24+31+33), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-335-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x5-peeled (9,21,23)",
+          "equivalence_class": "3x3x5_m36_c178_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/naive_addition_reduced_ZT/3x3x5_m36_c178_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x5/peeled",
+          "dims": "3x3x5",
+          "rank": 36,
+          "cube_n": 45,
+          "cube_rank": 46656,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            9,
+            21,
+            23
+          ],
+          "cube_d": 4347,
+          "cube_d_over_r": 0.093171,
+          "q_fwd": [
+            24,
+            13,
+            13
+          ],
+          "core_ops": 154656,
+          "core_split": [
+            37449,
+            37449,
+            79758
+          ],
+          "cob_ops": 22086,
+          "cob_split": [
+            6588,
+            6588,
+            8910
+          ],
+          "cob_1l_ops": 40,
+          "cob_1l_split": [
+            0,
+            18,
+            22
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 176742,
+          "c_exact": "7295/1567",
+          "c": 4.655392,
+          "note": "CoB 1L 40->40 (0+18+22), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
     "3x4x4": {
       "dims": [
         3,
@@ -1173,6 +1427,260 @@
         }
       ]
     },
+    "3x3x6": {
+      "dims": [
+        3,
+        3,
+        6
+      ],
+      "convention": "cyclic-cube",
+      "n": 54,
+      "label": "3\u00d73\u00d76 \u2192 \u27e854,54,54\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x6",
+      "entries": [
+        {
+          "id": "ats-336-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x6-c2 (38,42,42)",
+          "equivalence_class": "3x3x6_m42_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x3x6_m42_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x6/c2",
+          "dims": "3x3x6",
+          "rank": 42,
+          "cube_n": 54,
+          "cube_rank": 74088,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            38,
+            42,
+            42
+          ],
+          "cube_d": 67032,
+          "cube_d_over_r": 0.904762,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 7056,
+          "core_split": [
+            0,
+            0,
+            7056
+          ],
+          "cob_ops": 310086,
+          "cob_split": [
+            81990,
+            81990,
+            146106
+          ],
+          "cob_1l_ops": 127,
+          "cob_1l_split": [
+            32,
+            47,
+            48
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 317142,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 142->127 (32+47+48), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-336-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x6-peeled (9,38,36)",
+          "equivalence_class": "3x3x6_m42_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x3x6_m42_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x6/peeled",
+          "dims": "3x3x6",
+          "rank": 42,
+          "cube_n": 54,
+          "cube_rank": 74088,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            9,
+            38,
+            36
+          ],
+          "cube_d": 12312,
+          "cube_d_over_r": 0.166181,
+          "q_fwd": [
+            29,
+            4,
+            6
+          ],
+          "core_ops": 225936,
+          "core_split": [
+            54720,
+            54720,
+            116496
+          ],
+          "cob_ops": 77436,
+          "cob_split": [
+            22680,
+            22680,
+            32076
+          ],
+          "cob_1l_ops": 92,
+          "cob_1l_split": [
+            3,
+            45,
+            44
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 303372,
+          "c_exact": "666/143",
+          "c": 4.657343,
+          "note": "CoB 1L 101->92 (3+45+44), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x4x5": {
+      "dims": [
+        3,
+        4,
+        5
+      ],
+      "convention": "cyclic-cube",
+      "n": 60,
+      "label": "3\u00d74\u00d75 \u2192 \u27e860,60,60\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x4x5",
+      "entries": [
+        {
+          "id": "ats-345-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x5-c2 (44,45,44)",
+          "equivalence_class": "3x4x5_m47_91d7e0b99934e718847a4e05362ffee3701dd52c_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x4x5_m47_91d7e0b99934e718847a4e05362ffee3701dd52c_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x5/c2",
+          "dims": "3x4x5",
+          "rank": 47,
+          "cube_n": 60,
+          "cube_rank": 103823,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            44,
+            45,
+            44
+          ],
+          "cube_d": 87120,
+          "cube_d_over_r": 0.83912,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 16703,
+          "core_split": [
+            0,
+            0,
+            16703
+          ],
+          "cob_ops": 433980,
+          "cob_split": [
+            116820,
+            116820,
+            200340
+          ],
+          "cob_1l_ops": 143,
+          "cob_1l_split": [
+            41,
+            54,
+            48
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 450683,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 167->143 (41+54+48), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-345-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x5-peeled (17,34,30)",
+          "equivalence_class": "3x4x5_m47_91d7e0b99934e718847a4e05362ffee3701dd52c_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x4x5_m47_91d7e0b99934e718847a4e05362ffee3701dd52c_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x5/peeled",
+          "dims": "3x4x5",
+          "rank": 47,
+          "cube_n": 60,
+          "cube_rank": 103823,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            17,
+            34,
+            30
+          ],
+          "cube_d": 17340,
+          "cube_d_over_r": 0.167015,
+          "q_fwd": [
+            27,
+            11,
+            14
+          ],
+          "core_ops": 308411,
+          "core_split": [
+            73976,
+            73976,
+            160459
+          ],
+          "cob_ops": 135030,
+          "cob_split": [
+            40430,
+            40430,
+            54170
+          ],
+          "cob_1l_ops": 105,
+          "cob_1l_split": [
+            17,
+            48,
+            40
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 443441,
+          "c_exact": "394894/86483",
+          "c": 4.566146,
+          "note": "CoB 1L 116->105 (17+48+40), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
     "4x4x4": {
       "dims": [
         4,
@@ -1186,6 +1694,387 @@
       "baseline_id": "ref-47-std-plinopt-166",
       "run_path": "runs/20261222-4x4-47-f2-c5",
       "entries_ref": "root"
+    },
+    "3x3x7": {
+      "dims": [
+        3,
+        3,
+        7
+      ],
+      "convention": "cyclic-cube",
+      "n": 63,
+      "label": "3\u00d73\u00d77 \u2192 \u27e863,63,63\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x7",
+      "entries": [
+        {
+          "id": "ats-337-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x7-c2 (39,49,49)",
+          "equivalence_class": "3x3x7_m49_6b28e31f65936b101432689faf8a07a91d233bc0_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x7_m49_6b28e31f65936b101432689faf8a07a91d233bc0_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x7/c2",
+          "dims": "3x3x7",
+          "rank": 49,
+          "cube_n": 63,
+          "cube_rank": 117649,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            39,
+            49,
+            49
+          ],
+          "cube_d": 93639,
+          "cube_d_over_r": 0.795918,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 24010,
+          "core_split": [
+            0,
+            0,
+            24010
+          ],
+          "cob_ops": 436989,
+          "cob_split": [
+            115773,
+            115773,
+            205443
+          ],
+          "cob_1l_ops": 149,
+          "cob_1l_split": [
+            33,
+            58,
+            58
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 460999,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 167->149 (33+58+58), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-337-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x7-peeled (9,42,43)",
+          "equivalence_class": "3x3x7_m49_6b28e31f65936b101432689faf8a07a91d233bc0_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x7_m49_6b28e31f65936b101432689faf8a07a91d233bc0_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x7/peeled",
+          "dims": "3x3x7",
+          "rank": 49,
+          "cube_n": 63,
+          "cube_rank": 117649,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            9,
+            42,
+            43
+          ],
+          "cube_d": 16254,
+          "cube_d_over_r": 0.138157,
+          "q_fwd": [
+            30,
+            7,
+            6
+          ],
+          "core_ops": 333550,
+          "core_split": [
+            77385,
+            77385,
+            178780
+          ],
+          "cob_ops": 108108,
+          "cob_split": [
+            31941,
+            31941,
+            44226
+          ],
+          "cob_1l_ops": 111,
+          "cob_1l_split": [
+            3,
+            54,
+            54
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 441658,
+          "c_exact": "12427/2897",
+          "c": 4.28961,
+          "note": "CoB 1L 121->111 (3+54+54), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x4x6": {
+      "dims": [
+        3,
+        4,
+        6
+      ],
+      "convention": "cyclic-cube",
+      "n": 72,
+      "label": "3\u00d74\u00d76 \u2192 \u27e872,72,72\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x4x6",
+      "entries": [
+        {
+          "id": "ats-346-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x6-c2 (51,56,55)",
+          "equivalence_class": "3x4x6_m56_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x6_m56_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x6/c2",
+          "dims": "3x4x6",
+          "rank": 56,
+          "cube_n": 72,
+          "cube_rank": 175616,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            51,
+            56,
+            55
+          ],
+          "cube_d": 157080,
+          "cube_d_over_r": 0.894452,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 18536,
+          "core_split": [
+            0,
+            0,
+            18536
+          ],
+          "cob_ops": 696888,
+          "cob_split": [
+            181664,
+            181664,
+            333560
+          ],
+          "cob_1l_ops": 159,
+          "cob_1l_split": [
+            43,
+            63,
+            53
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 715424,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 172->159 (43+63+53), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-346-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x6-peeled (12,37,35)",
+          "equivalence_class": "3x4x6_m56_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x6_m56_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x6/peeled",
+          "dims": "3x4x6",
+          "rank": 56,
+          "cube_n": 72,
+          "cube_rank": 175616,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            12,
+            37,
+            35
+          ],
+          "cube_d": 15540,
+          "cube_d_over_r": 0.088489,
+          "q_fwd": [
+            39,
+            19,
+            20
+          ],
+          "core_ops": 591248,
+          "core_split": [
+            143724,
+            143724,
+            303800
+          ],
+          "cob_ops": 99888,
+          "cob_split": [
+            29844,
+            29844,
+            40200
+          ],
+          "cob_1l_ops": 92,
+          "cob_1l_split": [
+            5,
+            48,
+            39
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 691136,
+          "c_exact": "26833/5717",
+          "c": 4.693546,
+          "note": "CoB 1L 95->92 (5+48+39), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x5x5": {
+      "dims": [
+        3,
+        5,
+        5
+      ],
+      "convention": "cyclic-cube",
+      "n": 75,
+      "label": "3\u00d75\u00d75 \u2192 \u27e875,75,75\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x5x5",
+      "entries": [
+        {
+          "id": "ats-355-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x5x5-c2 (54,56,55)",
+          "equivalence_class": "3x5x5_m58_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (known/alpha_tensor/3x5x5_m58_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x5x5/c2",
+          "dims": "3x5x5",
+          "rank": 58,
+          "cube_n": 75,
+          "cube_rank": 195112,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            54,
+            56,
+            55
+          ],
+          "cube_d": 166320,
+          "cube_d_over_r": 0.852433,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 28792,
+          "core_split": [
+            0,
+            0,
+            28792
+          ],
+          "cob_ops": 791415,
+          "cob_split": [
+            210240,
+            210240,
+            370935
+          ],
+          "cob_1l_ops": 173,
+          "cob_1l_split": [
+            51,
+            72,
+            50
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 820207,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 196->173 (51+72+50), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-355-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x5x5-peeled (25,41,25)",
+          "equivalence_class": "3x5x5_m58_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (known/alpha_tensor/3x5x5_m58_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x5x5/peeled",
+          "dims": "3x5x5",
+          "rank": 58,
+          "cube_n": 75,
+          "cube_rank": 195112,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            25,
+            41,
+            25
+          ],
+          "cube_d": 25625,
+          "cube_d_over_r": 0.131335,
+          "q_fwd": [
+            29,
+            15,
+            30
+          ],
+          "core_ops": 619655,
+          "core_split": [
+            150056,
+            150056,
+            319543
+          ],
+          "cob_ops": 206255,
+          "cob_split": [
+            62085,
+            62085,
+            82085
+          ],
+          "cob_1l_ops": 121,
+          "cob_1l_split": [
+            34,
+            60,
+            27
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 825910,
+          "c_exact": "789142/169487",
+          "c": 4.656062,
+          "note": "CoB 1L 129->121 (34+60+27), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
     },
     "4x4x5": {
       "dims": [
@@ -1420,6 +2309,514 @@
         }
       ]
     },
+    "3x3x8": {
+      "dims": [
+        3,
+        3,
+        8
+      ],
+      "convention": "cyclic-cube",
+      "n": 72,
+      "label": "3\u00d73\u00d78 \u2192 \u27e872,72,72\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x8",
+      "entries": [
+        {
+          "id": "ats-338-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x8-c2 (44,55,56)",
+          "equivalence_class": "3x3x8_m56_895584b4d11331464d48d20debde403a3c95302f_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x8_m56_895584b4d11331464d48d20debde403a3c95302f_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x8/c2",
+          "dims": "3x3x8",
+          "rank": 56,
+          "cube_n": 72,
+          "cube_rank": 175616,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            44,
+            55,
+            56
+          ],
+          "cube_d": 135520,
+          "cube_d_over_r": 0.771684,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 40096,
+          "core_split": [
+            0,
+            0,
+            40096
+          ],
+          "cob_ops": 629281,
+          "cob_split": [
+            166315,
+            166315,
+            296651
+          ],
+          "cob_1l_ops": 177,
+          "cob_1l_split": [
+            38,
+            70,
+            69
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 669377,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 196->177 (38+70+69), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-338-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x8-peeled (9,48,48)",
+          "equivalence_class": "3x3x8_m56_895584b4d11331464d48d20debde403a3c95302f_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x8_m56_895584b4d11331464d48d20debde403a3c95302f_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x8/peeled",
+          "dims": "3x3x8",
+          "rank": 56,
+          "cube_n": 72,
+          "cube_rank": 175616,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            9,
+            48,
+            48
+          ],
+          "cube_d": 20736,
+          "cube_d_over_r": 0.118076,
+          "q_fwd": [
+            35,
+            7,
+            8
+          ],
+          "core_ops": 505112,
+          "core_split": [
+            116744,
+            116744,
+            271624
+          ],
+          "cob_ops": 143856,
+          "cob_split": [
+            42768,
+            42768,
+            58320
+          ],
+          "cob_1l_ops": 131,
+          "cob_1l_split": [
+            3,
+            66,
+            62
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 648968,
+          "c_exact": "82499/19360",
+          "c": 4.261312,
+          "note": "CoB 1L 140->131 (3+66+62), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x4x7": {
+      "dims": [
+        3,
+        4,
+        7
+      ],
+      "convention": "cyclic-cube",
+      "n": 84,
+      "label": "3\u00d74\u00d77 \u2192 \u27e884,84,84\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x4x7",
+      "entries": [
+        {
+          "id": "ats-347-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x7-c2 (58,64,64)",
+          "equivalence_class": "3x4x7_m64_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x7_m64_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x7/c2",
+          "dims": "3x4x7",
+          "rank": 64,
+          "cube_n": 84,
+          "cube_rank": 262144,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            58,
+            64,
+            64
+          ],
+          "cube_d": 237568,
+          "cube_d_over_r": 0.90625,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 24576,
+          "core_split": [
+            0,
+            0,
+            24576
+          ],
+          "cob_ops": 1044400,
+          "cob_split": [
+            271296,
+            271296,
+            501808
+          ],
+          "cob_1l_ops": 199,
+          "cob_1l_split": [
+            48,
+            80,
+            71
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1068976,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 216->199 (48+80+71), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-347-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x7-peeled (12,45,50)",
+          "equivalence_class": "3x4x7_m64_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x7_m64_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x7/peeled",
+          "dims": "3x4x7",
+          "rank": 64,
+          "cube_n": 84,
+          "cube_rank": 262144,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            12,
+            45,
+            50
+          ],
+          "cube_d": 27000,
+          "cube_d_over_r": 0.102997,
+          "q_fwd": [
+            46,
+            19,
+            14
+          ],
+          "core_ops": 866848,
+          "core_split": [
+            210568,
+            210568,
+            445712
+          ],
+          "cob_ops": 175428,
+          "cob_split": [
+            51828,
+            51828,
+            71772
+          ],
+          "cob_1l_ops": 131,
+          "cob_1l_split": [
+            2,
+            66,
+            63
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1042276,
+          "c_exact": "137749/29393",
+          "c": 4.686456,
+          "note": "CoB 1L 138->131 (2+66+63), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x5x6": {
+      "dims": [
+        3,
+        5,
+        6
+      ],
+      "convention": "cyclic-cube",
+      "n": 90,
+      "label": "3\u00d75\u00d76 \u2192 \u27e890,90,90\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x5x6",
+      "entries": [
+        {
+          "id": "ats-356-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x5x6-c2 (60,68,68)",
+          "equivalence_class": "3x5x6_m68_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x5x6_m68_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x5x6/c2",
+          "dims": "3x5x6",
+          "rank": 68,
+          "cube_n": 90,
+          "cube_rank": 314432,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            60,
+            68,
+            68
+          ],
+          "cube_d": 277440,
+          "cube_d_over_r": 0.882353,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 36992,
+          "core_split": [
+            0,
+            0,
+            36992
+          ],
+          "cob_ops": 1284792,
+          "cob_split": [
+            338484,
+            338484,
+            607824
+          ],
+          "cob_1l_ops": 195,
+          "cob_1l_split": [
+            56,
+            78,
+            61
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1321784,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 217->195 (56+78+61), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-356-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x5x6-peeled (35,52,25)",
+          "equivalence_class": "3x5x6_m68_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x5x6_m68_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x5x6/peeled",
+          "dims": "3x5x6",
+          "rank": 68,
+          "cube_n": 90,
+          "cube_rank": 314432,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            35,
+            52,
+            25
+          ],
+          "cube_d": 45500,
+          "cube_d_over_r": 0.144705,
+          "q_fwd": [
+            25,
+            16,
+            43
+          ],
+          "core_ops": 964752,
+          "core_split": [
+            231940,
+            231940,
+            500872
+          ],
+          "cob_ops": 309425,
+          "cob_split": [
+            90675,
+            90675,
+            128075
+          ],
+          "cob_1l_ops": 139,
+          "cob_1l_split": [
+            39,
+            67,
+            33
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1274177,
+          "c_exact": "102807/22411",
+          "c": 4.587345,
+          "note": "CoB 1L 154->139 (39+67+33), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "4x4x6": {
+      "dims": [
+        4,
+        4,
+        6
+      ],
+      "convention": "cyclic-cube",
+      "n": 96,
+      "label": "4\u00d74\u00d76 \u2192 \u27e896,96,96\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/4x4x6",
+      "entries": [
+        {
+          "id": "ats-446-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x4x6-c2 (67,71,71)",
+          "equivalence_class": "4x4x6_m73_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/4x4x6_m73_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x4x6/c2",
+          "dims": "4x4x6",
+          "rank": 73,
+          "cube_n": 96,
+          "cube_rank": 389017,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            67,
+            71,
+            71
+          ],
+          "cube_d": 337747,
+          "cube_d_over_r": 0.868206,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 51270,
+          "core_split": [
+            0,
+            0,
+            51270
+          ],
+          "cob_ops": 1682329,
+          "cob_split": [
+            451266,
+            451266,
+            779797
+          ],
+          "cob_1l_ops": 222,
+          "cob_1l_split": [
+            66,
+            78,
+            78
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1733599,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 253->222 (66+78+78), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-446-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x4x6-peeled (29,51,51)",
+          "equivalence_class": "4x4x6_m73_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/4x4x6_m73_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x4x6/peeled",
+          "dims": "4x4x6",
+          "rank": 73,
+          "cube_n": 96,
+          "cube_rank": 389017,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            29,
+            51,
+            51
+          ],
+          "cube_d": 75429,
+          "cube_d_over_r": 0.193896,
+          "q_fwd": [
+            38,
+            20,
+            20
+          ],
+          "core_ops": 1136854,
+          "core_split": [
+            274422,
+            274422,
+            588010
+          ],
+          "cob_ops": 547722,
+          "cob_split": [
+            160503,
+            160503,
+            226716
+          ],
+          "cob_1l_ops": 163,
+          "cob_1l_split": [
+            32,
+            65,
+            66
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1684576,
+          "c_exact": "725221/156794",
+          "c": 4.625311,
+          "note": "CoB 1L 179->163 (32+65+66), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
     "4x5x5": {
       "dims": [
         4,
@@ -1650,6 +3047,514 @@
           "c_exact": "16286/2979",
           "c": 5.466935,
           "verified": "cyclic Brent verified; standard-basis q_sum=256 q_fwd=[64, 72, 64]"
+        }
+      ]
+    },
+    "3x3x9": {
+      "dims": [
+        3,
+        3,
+        9
+      ],
+      "convention": "cyclic-cube",
+      "n": 81,
+      "label": "3\u00d73\u00d79 \u2192 \u27e881,81,81\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x3x9",
+      "entries": [
+        {
+          "id": "ats-339-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x9-c2 (36,63,63)",
+          "equivalence_class": "3x3x9_m63_25e8ce39faa5244eae1a7b30edf19ae8cee77598_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x9_m63_25e8ce39faa5244eae1a7b30edf19ae8cee77598_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x9/c2",
+          "dims": "3x3x9",
+          "rank": 63,
+          "cube_n": 81,
+          "cube_rank": 250047,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            36,
+            63,
+            63
+          ],
+          "cube_d": 142884,
+          "cube_d_over_r": 0.571429,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 107163,
+          "core_split": [
+            0,
+            0,
+            107163
+          ],
+          "cob_ops": 705186,
+          "cob_split": [
+            189621,
+            189621,
+            325944
+          ],
+          "cob_1l_ops": 197,
+          "cob_1l_split": [
+            31,
+            81,
+            85
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 812349,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 219->197 (31+81+85), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-339-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x3x9-peeled (9,59,60)",
+          "equivalence_class": "3x3x9_m63_25e8ce39faa5244eae1a7b30edf19ae8cee77598_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/3x3x9_m63_25e8ce39faa5244eae1a7b30edf19ae8cee77598_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x3x9/peeled",
+          "dims": "3x3x9",
+          "rank": 63,
+          "cube_n": 81,
+          "cube_rank": 250047,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            9,
+            59,
+            60
+          ],
+          "cube_d": 31860,
+          "cube_d_over_r": 0.127416,
+          "q_fwd": [
+            27,
+            4,
+            3
+          ],
+          "core_ops": 551259,
+          "core_split": [
+            111024,
+            111024,
+            329211
+          ],
+          "cob_ops": 219294,
+          "cob_split": [
+            64665,
+            64665,
+            89964
+          ],
+          "cob_1l_ops": 164,
+          "cob_1l_split": [
+            4,
+            77,
+            83
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 770553,
+          "c_exact": "28498/8081",
+          "c": 3.526544,
+          "note": "CoB 1L 180->164 (4+77+83), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "3x4x8": {
+      "dims": [
+        3,
+        4,
+        8
+      ],
+      "convention": "cyclic-cube",
+      "n": 96,
+      "label": "3\u00d74\u00d78 \u2192 \u27e896,96,96\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/3x4x8",
+      "entries": [
+        {
+          "id": "ats-348-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x8-c2 (65,71,73)",
+          "equivalence_class": "3x4x8_m73_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x8_m73_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x8/c2",
+          "dims": "3x4x8",
+          "rank": 73,
+          "cube_n": 96,
+          "cube_rank": 389017,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            65,
+            71,
+            73
+          ],
+          "cube_d": 336895,
+          "cube_d_over_r": 0.866016,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 52122,
+          "core_split": [
+            0,
+            0,
+            52122
+          ],
+          "cob_ops": 1558918,
+          "cob_split": [
+            410413,
+            410413,
+            738092
+          ],
+          "cob_1l_ops": 246,
+          "cob_1l_split": [
+            59,
+            97,
+            90
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1611040,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 304->246 (59+97+90), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-348-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "3x4x8-peeled (12,58,61)",
+          "equivalence_class": "3x4x8_m73_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/3x4x8_m73_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/3x4x8/peeled",
+          "dims": "3x4x8",
+          "rank": 73,
+          "cube_n": 96,
+          "cube_rank": 389017,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            12,
+            58,
+            61
+          ],
+          "cube_d": 42456,
+          "cube_d_over_r": 0.109137,
+          "q_fwd": [
+            53,
+            13,
+            12
+          ],
+          "core_ops": 1252654,
+          "core_split": [
+            302031,
+            302031,
+            648592
+          ],
+          "cob_ops": 313320,
+          "cob_split": [
+            93360,
+            93360,
+            126600
+          ],
+          "cob_1l_ops": 189,
+          "cob_1l_split": [
+            8,
+            95,
+            86
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1565974,
+          "c_exact": "1599215/346561",
+          "c": 4.614527,
+          "note": "CoB 1L 216->189 (8+95+86), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "4x4x7": {
+      "dims": [
+        4,
+        4,
+        7
+      ],
+      "convention": "cyclic-cube",
+      "n": 112,
+      "label": "4\u00d74\u00d77 \u2192 \u27e8112,112,112\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/4x4x7",
+      "entries": [
+        {
+          "id": "ats-447-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x4x7-c2 (73,82,82)",
+          "equivalence_class": "4x4x7_m85_61d1ab67cfe9209f6ca1112f180f804f110fc3d7_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/4x4x7_m85_61d1ab67cfe9209f6ca1112f180f804f110fc3d7_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x4x7/c2",
+          "dims": "4x4x7",
+          "rank": 85,
+          "cube_n": 112,
+          "cube_rank": 614125,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            73,
+            82,
+            82
+          ],
+          "cube_d": 490852,
+          "cube_d_over_r": 0.799271,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 123273,
+          "core_split": [
+            0,
+            0,
+            123273
+          ],
+          "cob_ops": 2366988,
+          "cob_split": [
+            629560,
+            629560,
+            1107868
+          ],
+          "cob_1l_ops": 253,
+          "cob_1l_split": [
+            70,
+            94,
+            89
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 2490261,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 288->253 (70+94+89), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-447-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x4x7-peeled (25,58,58)",
+          "equivalence_class": "4x4x7_m85_61d1ab67cfe9209f6ca1112f180f804f110fc3d7_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/serendipitous_base/4x4x7_m85_61d1ab67cfe9209f6ca1112f180f804f110fc3d7_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x4x7/peeled",
+          "dims": "4x4x7",
+          "rank": 85,
+          "cube_n": 112,
+          "cube_rank": 614125,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            25,
+            58,
+            58
+          ],
+          "cube_d": 84100,
+          "cube_d_over_r": 0.136943,
+          "q_fwd": [
+            48,
+            24,
+            24
+          ],
+          "core_ops": 1827825,
+          "core_split": [
+            432600,
+            432600,
+            962625
+          ],
+          "cob_ops": 636264,
+          "cob_split": [
+            188236,
+            188236,
+            259792
+          ],
+          "cob_1l_ops": 184,
+          "cob_1l_split": [
+            29,
+            79,
+            76
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 2464089,
+          "c_exact": "31438/7067",
+          "c": 4.448564,
+          "note": "CoB 1L 196->184 (29+79+76), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        }
+      ]
+    },
+    "4x5x6": {
+      "dims": [
+        4,
+        5,
+        6
+      ],
+      "convention": "cyclic-cube",
+      "n": 120,
+      "label": "4\u00d75\u00d76 \u2192 \u27e8120,120,120\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": null,
+      "run_path": "runs/20261223-drb15-zt-c2/4x5x6",
+      "entries": [
+        {
+          "id": "ats-456-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x5x6-c2 (83,86,86)",
+          "equivalence_class": "4x5x6_m90_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/4x5x6_m90_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x5x6/c2",
+          "dims": "4x5x6",
+          "rank": 90,
+          "cube_n": 120,
+          "cube_rank": 729000,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            83,
+            86,
+            86
+          ],
+          "cube_d": 613868,
+          "cube_d_over_r": 0.842069,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 115132,
+          "core_split": [
+            0,
+            0,
+            115132
+          ],
+          "cob_ops": 3045536,
+          "cob_split": [
+            815356,
+            815356,
+            1414824
+          ],
+          "cob_1l_ops": 281,
+          "cob_1l_split": [
+            81,
+            103,
+            97
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 3160668,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "CoB 1L 341->281 (81+103+97), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-456-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-23T08:45:00Z",
+          "label": "4x5x6-peeled (35,59,45)",
+          "equivalence_class": "4x5x6_m90_ZT.json (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (results/ZT/4x5x6_m90_ZT.json)",
+          "path": "runs/20261223-drb15-zt-c2/4x5x6/peeled",
+          "dims": "4x5x6",
+          "rank": 90,
+          "cube_n": 120,
+          "cube_rank": 729000,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            35,
+            59,
+            45
+          ],
+          "cube_d": 92925,
+          "cube_d_over_r": 0.127469,
+          "q_fwd": [
+            48,
+            27,
+            41
+          ],
+          "core_ops": 2310810,
+          "core_split": [
+            558245,
+            558245,
+            1194320
+          ],
+          "cob_ops": 779355,
+          "cob_split": [
+            233610,
+            233610,
+            312135
+          ],
+          "cob_1l_ops": 200,
+          "cob_1l_split": [
+            42,
+            91,
+            67
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 3090165,
+          "c_exact": "196459/42405",
+          "c": 4.632921,
+          "note": "CoB 1L 218->200 (42+91+67), 0 shifts",
+          "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
         }
       ]
     },
