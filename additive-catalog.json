@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
-  "updated_utc": "2026-12-22T22:27:00Z",
+  "schema_version": 2,
+  "updated_utc": "2026-12-23T00:15:00Z",
   "repo": "hipotures/adaptive-tensor-search",
-  "description": "Verified additive-complexity records and published baselines for 4x4 matrix multiplication (ranks 47, 48, 49).",
+  "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
     {
       "id": "ats-49-zt-legs3-c2",
@@ -15,14 +15,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-uniform",
-      "d": [48, 48, 48],
+      "d": [
+        48,
+        48,
+        48
+      ],
       "core_ops": 1,
-      "core_split": [0, 0, 1],
+      "core_split": [
+        0,
+        0,
+        1
+      ],
       "add_sub": 1,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 167,
-      "cob_split": [45, 45, 77],
+      "cob_split": [
+        45,
+        45,
+        77
+      ],
       "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs; polished by cob-ambient-q --fixed-cob runs 7cc4eed9/d3473adf/0c8bc849)",
       "one_shot_n4": 168,
       "c_exact": "2/1",
@@ -43,14 +55,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-uniform",
-      "d": [24, 24, 24],
+      "d": [
+        24,
+        24,
+        24
+      ],
       "core_ops": 97,
-      "core_split": [24, 24, 49],
+      "core_split": [
+        24,
+        24,
+        49
+      ],
       "add_sub": 97,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 113,
-      "cob_split": [35, 34, 44],
+      "cob_split": [
+        35,
+        34,
+        44
+      ],
       "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs)",
       "one_shot_n4": 210,
       "c_exact": "122/25",
@@ -72,15 +96,27 @@
       "rank": 48,
       "ring": "Z[1/2]",
       "basis": "alt-square-legs",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 173,
-      "core_split": [44, 44, 85],
+      "core_split": [
+        44,
+        44,
+        85
+      ],
       "core_pt": 53,
       "add_sub": 173,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 101,
-      "cob_split": [32, 34, 35],
+      "cob_split": [
+        32,
+        34,
+        35
+      ],
       "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 4 exact /2 shifts in CoB_L/CoB_R)",
       "one_shot_n4": 274,
       "c_exact": "205/32",
@@ -101,14 +137,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-mixed",
-      "d": [19, 19, 48],
+      "d": [
+        19,
+        19,
+        48
+      ],
       "core_ops": 61,
-      "core_split": [30, 30, 1],
+      "core_split": [
+        30,
+        30,
+        1
+      ],
       "add_sub": 61,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 124,
-      "cob_split": [24, 26, 74],
+      "cob_split": [
+        24,
+        26,
+        74
+      ],
       "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs; polished by cob-ambient-q --fixed-cob run 09456ebd + dup1-566-peeled-p CoB_L/R)",
       "one_shot_n4": 185,
       "c_exact": "4/1",
@@ -129,14 +177,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-mixed",
-      "d": [21, 25, 47],
+      "d": [
+        21,
+        25,
+        47
+      ],
       "core_ops": 54,
-      "core_split": [28, 24, 2],
+      "core_split": [
+        28,
+        24,
+        2
+      ],
       "add_sub": 54,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 137,
-      "cob_split": [29, 34, 74],
+      "cob_split": [
+        29,
+        34,
+        74
+      ],
       "cob_uneg_note": "0+0+2 (ALT strictly 0; polished by cob-ambient-q --fixed-cob runs f6ec1a04/6de0821f/86643158 + joint 6-DAG WalkSAT)",
       "one_shot_n4": 191,
       "c_exact": "4/1",
@@ -157,14 +217,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-uniform",
-      "d": [19, 19, 19],
+      "d": [
+        19,
+        19,
+        19
+      ],
       "core_ops": 119,
-      "core_split": [30, 30, 59],
+      "core_split": [
+        30,
+        30,
+        59
+      ],
       "add_sub": 119,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 77,
-      "cob_split": [24, 26, 27],
+      "cob_split": [
+        24,
+        26,
+        27
+      ],
       "cob_uneg_note": "0+0+0 (strict zero shifts and zero unary negations across all 6 SLPs)",
       "one_shot_n4": 196,
       "c_exact": "149/30",
@@ -184,14 +256,26 @@
       "rank": 49,
       "ring": "Z",
       "basis": "alt-rect-mixed",
-      "d": [21, 25, 20],
+      "d": [
+        21,
+        25,
+        20
+      ],
       "core_ops": 108,
-      "core_split": [28, 24, 56],
+      "core_split": [
+        28,
+        24,
+        56
+      ],
       "add_sub": 108,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 96,
-      "cob_split": [29, 34, 33],
+      "cob_split": [
+        29,
+        34,
+        33
+      ],
       "cob_uneg_note": "0+0+1 (ALT strictly 0; polished by cob-ambient-q --fixed-cob runs f6ec1a04/6de0821f + joint 6-DAG WalkSAT)",
       "one_shot_n4": 204,
       "c_exact": "143/29",
@@ -212,20 +296,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [23, 23, 44],
+      "d": [
+        23,
+        23,
+        44
+      ],
       "core_ops": 54,
-      "core_split": [24, 24, 6],
+      "core_split": [
+        24,
+        24,
+        6
+      ],
       "core_pt": 3,
       "add_sub": 54,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 116,
-      "cob_split": [20, 20, 76],
+      "cob_split": [
+        20,
+        20,
+        76
+      ],
       "one_shot_n4": 170,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 54,
-      "triangles": [24, 24, 3],
+      "triangles": [
+        24,
+        24,
+        3
+      ],
       "beats_plinopt_166_from_n": 16,
       "path": "runs/20261222-4x4-47-f2-c5/C5-iso-170",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -240,20 +340,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [23, 23, 44],
+      "d": [
+        23,
+        23,
+        44
+      ],
       "core_ops": 54,
-      "core_split": [24, 24, 6],
+      "core_split": [
+        24,
+        24,
+        6
+      ],
       "core_pt": 3,
       "add_sub": 54,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 117,
-      "cob_split": [20, 20, 77],
+      "cob_split": [
+        20,
+        20,
+        77
+      ],
       "one_shot_n4": 171,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 54,
-      "triangles": [24, 24, 3],
+      "triangles": [
+        24,
+        24,
+        3
+      ],
       "beats_plinopt_166_from_n": 16,
       "path": "runs/20261222-4x4-47-f2-c5/C5",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -268,20 +384,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [26, 26, 37],
+      "d": [
+        26,
+        26,
+        37
+      ],
       "core_ops": 62,
-      "core_split": [21, 21, 20],
+      "core_split": [
+        21,
+        21,
+        20
+      ],
       "core_pt": 10,
       "add_sub": 62,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 126,
-      "cob_split": [26, 26, 74],
+      "cob_split": [
+        26,
+        26,
+        74
+      ],
       "one_shot_n4": 188,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 62,
-      "triangles": [21, 21, 13],
+      "triangles": [
+        21,
+        21,
+        13
+      ],
       "beats_plinopt_166_from_n": 64,
       "path": "runs/20261222-4x4-47-f2-c5/AT47",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -296,20 +428,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [24, 24, 40],
+      "d": [
+        24,
+        24,
+        40
+      ],
       "core_ops": 60,
-      "core_split": [23, 23, 14],
+      "core_split": [
+        23,
+        23,
+        14
+      ],
       "core_pt": 7,
       "add_sub": 60,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 128,
-      "cob_split": [29, 29, 70],
+      "cob_split": [
+        29,
+        29,
+        70
+      ],
       "one_shot_n4": 188,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 60,
-      "triangles": [23, 23, 7],
+      "triangles": [
+        23,
+        23,
+        7
+      ],
       "beats_plinopt_166_from_n": 64,
       "path": "runs/20261222-4x4-47-f2-c5/C3",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -324,20 +472,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [24, 25, 42],
+      "d": [
+        24,
+        25,
+        42
+      ],
       "core_ops": 55,
-      "core_split": [23, 22, 10],
+      "core_split": [
+        23,
+        22,
+        10
+      ],
       "core_pt": 5,
       "add_sub": 55,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 133,
-      "cob_split": [29, 31, 73],
+      "cob_split": [
+        29,
+        31,
+        73
+      ],
       "one_shot_n4": 188,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 55,
-      "triangles": [23, 22, 5],
+      "triangles": [
+        23,
+        22,
+        5
+      ],
       "beats_plinopt_166_from_n": 64,
       "path": "runs/20261222-4x4-47-f2-c5/KM47",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -352,20 +516,36 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect-mixed",
-      "d": [26, 26, 43],
+      "d": [
+        26,
+        26,
+        43
+      ],
       "core_ops": 50,
-      "core_split": [21, 21, 8],
+      "core_split": [
+        21,
+        21,
+        8
+      ],
       "core_pt": 4,
       "add_sub": 50,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 187,
-      "cob_split": [49, 47, 91],
+      "cob_split": [
+        49,
+        47,
+        91
+      ],
       "one_shot_n4": 237,
       "c_exact": "5/1",
       "c": 5.0,
       "floor_core": 50,
-      "triangles": [21, 21, 7],
+      "triangles": [
+        21,
+        21,
+        7
+      ],
       "beats_plinopt_166_from_n": 1024,
       "path": "runs/20261222-4x4-47-f2-c5/C4",
       "verified": "FACTOR=OK BRENT=OK SLP=OK (Rust + independent Python)"
@@ -378,9 +558,17 @@
       "rank": 47,
       "ring": "F2",
       "basis": "standard",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 170,
-      "core_split": [44, 44, 82],
+      "core_split": [
+        44,
+        44,
+        82
+      ],
       "add_sub": 170,
       "scalings": 0,
       "unary_neg": 0,
@@ -399,9 +587,17 @@
       "rank": 47,
       "ring": "F2",
       "basis": "standard",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 166,
-      "core_split": [44, 48, 74],
+      "core_split": [
+        44,
+        48,
+        74
+      ],
       "add_sub": 166,
       "scalings": 0,
       "unary_neg": 0,
@@ -424,15 +620,27 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-square",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 154,
-      "core_split": [38, 38, 78],
+      "core_split": [
+        38,
+        38,
+        78
+      ],
       "core_pt": 47,
       "add_sub": 154,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 49,
-      "cob_split": [13, 14, 22],
+      "cob_split": [
+        13,
+        14,
+        22
+      ],
       "one_shot_n4": 203,
       "c_exact": "185/31",
       "c": 5.967742,
@@ -453,15 +661,27 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-square",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 156,
-      "core_split": [40, 40, 76],
+      "core_split": [
+        40,
+        40,
+        76
+      ],
       "core_pt": 45,
       "add_sub": 156,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 52,
-      "cob_split": [17, 17, 18],
+      "cob_split": [
+        17,
+        17,
+        18
+      ],
       "one_shot_n4": 208,
       "c_exact": "187/31",
       "c": 6.032258,
@@ -479,15 +699,27 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-square",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 155,
-      "core_split": [38, 38, 79],
+      "core_split": [
+        38,
+        38,
+        79
+      ],
       "core_pt": 48,
       "add_sub": 155,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 54,
-      "cob_split": [17, 14, 23],
+      "cob_split": [
+        17,
+        14,
+        23
+      ],
       "one_shot_n4": 209,
       "c_exact": "6/1",
       "c": 6.0,
@@ -506,14 +738,26 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-square",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 155,
-      "core_split": [39, 46, 70],
+      "core_split": [
+        39,
+        46,
+        70
+      ],
       "add_sub": 155,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 67,
-      "cob_split": [21, 26, 20],
+      "cob_split": [
+        21,
+        26,
+        20
+      ],
       "one_shot_n4": 222,
       "c_exact": "6/1",
       "c": 6.0,
@@ -532,14 +776,26 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect",
-      "d": [32, 32, 32],
+      "d": [
+        32,
+        32,
+        32
+      ],
       "core_ops": 64,
-      "core_split": [15, 19, 30],
+      "core_split": [
+        15,
+        19,
+        30
+      ],
       "add_sub": 64,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 131,
-      "cob_split": [39, 40, 52],
+      "cob_split": [
+        39,
+        40,
+        52
+      ],
       "one_shot_n4": 195,
       "c_exact": "79/15",
       "c": 5.266667,
@@ -558,14 +814,26 @@
       "rank": 47,
       "ring": "F2",
       "basis": "alt-rect",
-      "d": [32, 32, 32],
+      "d": [
+        32,
+        32,
+        32
+      ],
       "core_ops": 66,
-      "core_split": [15, 15, 36],
+      "core_split": [
+        15,
+        15,
+        36
+      ],
       "add_sub": 66,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 112,
-      "cob_split": [30, 32, 50],
+      "cob_split": [
+        30,
+        32,
+        50
+      ],
       "one_shot_n4": 178,
       "c_exact": "27/5",
       "c": 5.4,
@@ -581,9 +849,17 @@
       "rank": 48,
       "ring": "Z[1/2]",
       "basis": "standard",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 201,
-      "core_split": [55, 57, 89],
+      "core_split": [
+        55,
+        57,
+        89
+      ],
       "add_sub": 197,
       "scalings": 4,
       "unary_neg": 0,
@@ -602,9 +878,17 @@
       "rank": 49,
       "ring": "Z",
       "basis": "standard",
-      "d": [16, 16, 16],
+      "d": [
+        16,
+        16,
+        16
+      ],
       "core_ops": 156,
-      "core_split": [41, 41, 74],
+      "core_split": [
+        41,
+        41,
+        74
+      ],
       "add_sub": 156,
       "scalings": 0,
       "unary_neg": 0,
@@ -625,14 +909,26 @@
       "rank": 48,
       "ring": "Z[1/2]",
       "basis": "alt-rect-mixed",
-      "d": [18, 18, 32],
+      "d": [
+        18,
+        18,
+        32
+      ],
       "core_ops": 112,
-      "core_split": [40, 40, 32],
+      "core_split": [
+        40,
+        40,
+        32
+      ],
       "add_sub": 112,
       "scalings": 0,
       "unary_neg": 0,
       "cob_ops": 124,
-      "cob_split": [31, 30, 63],
+      "cob_split": [
+        31,
+        30,
+        63
+      ],
       "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 2+2 exact /2 shifts in CoB_L/CoB_R)",
       "one_shot_n4": 236,
       "c_exact": "17/3",
@@ -642,5 +938,894 @@
       "path": "runs/20261222-4x4-48-d18-18-32",
       "verified": "4096-entry exact Q Fraction Brent check (bad=0) + all 6 SLPs AST-verified (0 uneg, 0 ALT shifts, 4 CoB shifts)"
     }
-  ]
+  ],
+  "formats": {
+    "3x4x4": {
+      "dims": [
+        3,
+        4,
+        4
+      ],
+      "convention": "cyclic-cube",
+      "n": 48,
+      "label": "3\u00d74\u00d74 \u2192 \u27e848,48,48\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": "ref-3x4x4-38-cr123",
+      "run_path": "runs/20261222-3x4x4-38-zt-c2",
+      "entries": [
+        {
+          "id": "ats-344-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "m344-c2 (35,38,35)",
+          "equivalence_class": "3x4x4_tensor.mpl (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/tensor/3x4x4_tensor.mpl)",
+          "path": "runs/20261222-3x4x4-38-zt-c2/m344-c2",
+          "dims": "3x4x4",
+          "rank": 38,
+          "cube_n": 48,
+          "cube_rank": 54872,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            35,
+            38,
+            35
+          ],
+          "cube_d": 46550,
+          "cube_d_over_r": 0.848338,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 8322,
+          "core_split": [
+            0,
+            0,
+            8322
+          ],
+          "cob_ops": 224066,
+          "cob_split": [
+            59940,
+            59940,
+            104186
+          ],
+          "cob_1l_ops": 102,
+          "cob_1l_split": [
+            30,
+            41,
+            31
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 232388,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "Beats cr123 from k=1 (n=48, -0.75%)",
+          "verified": "independent Python exact-Z (2304/2304 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-344-zt-hybrid-v",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "m344-hybrid-v (35,28,35)",
+          "equivalence_class": "3x4x4_tensor.mpl (V peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/tensor/3x4x4_tensor.mpl)",
+          "path": "runs/20261222-3x4x4-38-zt-c2/m344-hybrid-v",
+          "dims": "3x4x4",
+          "rank": 38,
+          "cube_n": 48,
+          "cube_rank": 54872,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            35,
+            28,
+            35
+          ],
+          "cube_d": 34300,
+          "cube_d_over_r": 0.625091,
+          "q_fwd": [
+            0,
+            10,
+            0
+          ],
+          "core_ops": 57322,
+          "core_split": [
+            12250,
+            12250,
+            32822
+          ],
+          "cob_ops": 166132,
+          "cob_split": [
+            44712,
+            44712,
+            76708
+          ],
+          "cob_1l_ops": 95,
+          "cob_1l_split": [
+            30,
+            34,
+            31
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 223454,
+          "c_exact": "38947/10286",
+          "c": 3.786409,
+          "note": "Beats cr123 from k=1 (n=48, -3.84%)",
+          "verified": "independent Python exact-Z (2304/2304 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-344-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "m344-peeled (17,28,17)",
+          "equivalence_class": "3x4x4_tensor.mpl (all 3 peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/tensor/3x4x4_tensor.mpl)",
+          "path": "runs/20261222-3x4x4-38-zt-c2/m344-peeled",
+          "dims": "3x4x4",
+          "rank": 38,
+          "cube_n": 48,
+          "cube_rank": 54872,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            17,
+            28,
+            17
+          ],
+          "cube_d": 8092,
+          "cube_d_over_r": 0.14747,
+          "q_fwd": [
+            18,
+            10,
+            18
+          ],
+          "core_ops": 168310,
+          "core_split": [
+            40510,
+            40510,
+            87290
+          ],
+          "cob_ops": 59842,
+          "cob_split": [
+            18018,
+            18018,
+            23806
+          ],
+          "cob_1l_ops": 70,
+          "cob_1l_split": [
+            16,
+            34,
+            20
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 228152,
+          "c_exact": "21509/4678",
+          "c": 4.597905,
+          "note": "Beats cr123 from k=1 (n=48, -2.21%)",
+          "verified": "independent Python exact-Z (2304/2304 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ref-3x4x4-38-cr123",
+          "source": "external",
+          "date_utc": "2026-12-22T00:00:00Z",
+          "label": "cr123 std (123 ops)",
+          "citation": "dronperminov/FastMatrixMultiplication (3x4x4_m38_cr123_cn306_ZT_reduced.json)",
+          "dims": "3x4x4",
+          "rank": 38,
+          "cube_n": 48,
+          "cube_rank": 54872,
+          "ring": "Z",
+          "basis": "standard",
+          "d": [
+            12,
+            16,
+            12
+          ],
+          "cube_d": 2304,
+          "cube_d_over_r": 0.041989,
+          "q_fwd": [
+            28,
+            36,
+            33
+          ],
+          "core_ops": 234560,
+          "core_split": [
+            60664,
+            60664,
+            113232
+          ],
+          "cob_ops": 0,
+          "cob_split": [
+            0,
+            0,
+            0
+          ],
+          "cob_1l_ops": 0,
+          "cob_1l_split": [
+            0,
+            0,
+            0
+          ],
+          "add_sub": 123,
+          "scalings": 0,
+          "unary_neg": 0,
+          "one_shot": 234560,
+          "c_exact": "35891/6571",
+          "c": 5.46203,
+          "verified": "cyclic Brent verified; standard-basis q_sum=123 q_fwd=[28, 36, 33]"
+        }
+      ]
+    },
+    "4x4x4": {
+      "dims": [
+        4,
+        4,
+        4
+      ],
+      "convention": "standard",
+      "n": 4,
+      "label": "4\u00d74\u00d74",
+      "c_label": "C",
+      "baseline_id": "ref-47-std-plinopt-166",
+      "run_path": "runs/20261222-4x4-47-f2-c5",
+      "entries_ref": "root"
+    },
+    "4x4x5": {
+      "dims": [
+        4,
+        4,
+        5
+      ],
+      "convention": "cyclic-cube",
+      "n": 80,
+      "label": "4\u00d74\u00d75 \u2192 \u27e880,80,80\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": "ref-4x4x5-61-cr214",
+      "run_path": "runs/20261222-4x4x5-61-zt-c2",
+      "entries": [
+        {
+          "id": "ats-445-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "ae445-c2 (61,60,60)",
+          "equivalence_class": "4x4x5_m61_mod0 (Z_T, 3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_evolve/4x4x5_m61_mod0.json)",
+          "path": "runs/20261222-4x4x5-61-zt-c2/ae445-c2",
+          "dims": "4x4x5",
+          "rank": 61,
+          "cube_n": 80,
+          "cube_rank": 226981,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            61,
+            60,
+            60
+          ],
+          "cube_d": 219600,
+          "cube_d_over_r": 0.967482,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 7381,
+          "core_split": [
+            0,
+            0,
+            7381
+          ],
+          "cob_ops": 1092560,
+          "cob_split": [
+            293120,
+            293120,
+            506320
+          ],
+          "cob_1l_ops": 181,
+          "cob_1l_split": [
+            60,
+            60,
+            61
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1099941,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "Beats cr214 from k=2 (n=6,400, -1.11%)",
+          "verified": "independent Python exact-Z (6400/6400 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-445-zt-hybrid-u",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "ae445-hybrid-u (45,60,60)",
+          "equivalence_class": "4x4x5_m61_mod0 (U peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_evolve/4x4x5_m61_mod0.json)",
+          "path": "runs/20261222-4x4x5-61-zt-c2/ae445-hybrid-u",
+          "dims": "4x4x5",
+          "rank": 61,
+          "cube_n": 80,
+          "cube_rank": 226981,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            45,
+            60,
+            60
+          ],
+          "cube_d": 162000,
+          "cube_d_over_r": 0.713716,
+          "q_fwd": [
+            16,
+            0,
+            0
+          ],
+          "core_ops": 237781,
+          "core_split": [
+            57600,
+            57600,
+            122581
+          ],
+          "cob_ops": 867500,
+          "cob_split": [
+            237300,
+            237300,
+            392900
+          ],
+          "cob_1l_ops": 172,
+          "cob_1l_split": [
+            51,
+            60,
+            61
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1105281,
+          "c_exact": "302762/64981",
+          "c": 4.659239,
+          "note": "Beats cr214 from k=2 (n=6,400, -4.93%)",
+          "verified": "independent Python exact-Z (6400/6400 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-445-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "ae445-peeled (45,33,36)",
+          "equivalence_class": "4x4x5_m61_mod0 (all 3 peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_evolve/4x4x5_m61_mod0.json)",
+          "path": "runs/20261222-4x4x5-61-zt-c2/ae445-peeled",
+          "dims": "4x4x5",
+          "rank": 61,
+          "cube_n": 80,
+          "cube_rank": 226981,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            45,
+            33,
+            36
+          ],
+          "cube_d": 53460,
+          "cube_d_over_r": 0.235526,
+          "q_fwd": [
+            16,
+            27,
+            24
+          ],
+          "core_ops": 676333,
+          "core_split": [
+            167604,
+            167604,
+            341125
+          ],
+          "cob_ops": 330872,
+          "cob_split": [
+            94604,
+            94604,
+            141664
+          ],
+          "cob_1l_ops": 130,
+          "cob_1l_split": [
+            51,
+            37,
+            42
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1007205,
+          "c_exact": "849854/173521",
+          "c": 4.897701,
+          "note": "Beats cr214 from k=1 (n=80, -6.05%)",
+          "verified": "independent Python exact-Z (6400/6400 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ref-4x4x5-61-cr214",
+          "source": "external",
+          "date_utc": "2026-12-22T00:00:00Z",
+          "label": "cr214 std (214 ops)",
+          "citation": "dronperminov/FastMatrixMultiplication (4x4x5_m61_cr214_cn573_ZT_reduced.json)",
+          "dims": "4x4x5",
+          "rank": 61,
+          "cube_n": 80,
+          "cube_rank": 226981,
+          "ring": "Z",
+          "basis": "standard",
+          "d": [
+            16,
+            20,
+            20
+          ],
+          "cube_d": 6400,
+          "cube_d_over_r": 0.028196,
+          "q_fwd": [
+            58,
+            55,
+            60
+          ],
+          "core_ops": 1086675,
+          "core_split": [
+            288698,
+            288698,
+            509279
+          ],
+          "cob_ops": 0,
+          "cob_split": [
+            0,
+            0,
+            0
+          ],
+          "cob_1l_ops": 0,
+          "cob_1l_split": [
+            0,
+            0,
+            0
+          ],
+          "add_sub": 214,
+          "scalings": 0,
+          "unary_neg": 0,
+          "one_shot": 1086675,
+          "c_exact": "435752/73527",
+          "c": 5.926422,
+          "verified": "cyclic Brent verified; standard-basis q_sum=214 q_fwd=[58, 55, 60]"
+        }
+      ]
+    },
+    "4x5x5": {
+      "dims": [
+        4,
+        5,
+        5
+      ],
+      "convention": "cyclic-cube",
+      "n": 100,
+      "label": "4\u00d75\u00d75 \u2192 \u27e8100,100,100\u27e9",
+      "c_label": "C_cube",
+      "baseline_id": "ref-4x5x5-76-cr256",
+      "run_path": "runs/20261222-4x5x5-76-zt-c2",
+      "entries": [
+        {
+          "id": "ats-455-zt-c2",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "at455-c2 (76,76,58)",
+          "equivalence_class": "4x5x5_m76_ZT (3-level cube)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_tensor/4x5x5_m76_ZT.json)",
+          "path": "runs/20261222-4x5x5-76-zt-c2/at455-c2",
+          "dims": "4x5x5",
+          "rank": 76,
+          "cube_n": 100,
+          "cube_rank": 438976,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            76,
+            76,
+            58
+          ],
+          "cube_d": 335008,
+          "cube_d_over_r": 0.763158,
+          "q_fwd": [
+            0,
+            0,
+            0
+          ],
+          "core_ops": 103968,
+          "core_split": [
+            0,
+            0,
+            103968
+          ],
+          "cob_ops": 1756740,
+          "cob_split": [
+            477244,
+            477244,
+            802252
+          ],
+          "cob_1l_ops": 230,
+          "cob_1l_split": [
+            78,
+            87,
+            65
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1860708,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "Beats cr256 from k=1 (n=100, -2.36%)",
+          "verified": "independent Python exact-Z (10000/10000 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-455-zt-hybrid-w",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "at455-hybrid-w (76,76,40)",
+          "equivalence_class": "4x5x5_m76_ZT (W peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_tensor/4x5x5_m76_ZT.json)",
+          "path": "runs/20261222-4x5x5-76-zt-c2/at455-hybrid-w",
+          "dims": "4x5x5",
+          "rank": 76,
+          "cube_n": 100,
+          "cube_rank": 438976,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            76,
+            76,
+            40
+          ],
+          "cube_d": 231040,
+          "cube_d_over_r": 0.526316,
+          "q_fwd": [
+            0,
+            0,
+            18
+          ],
+          "core_ops": 519840,
+          "core_split": [
+            103968,
+            103968,
+            311904
+          ],
+          "cob_ops": 1225200,
+          "cob_split": [
+            334720,
+            334720,
+            555760
+          ],
+          "cob_1l_ops": 221,
+          "cob_1l_split": [
+            78,
+            87,
+            56
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1745040,
+          "c_exact": "7/2",
+          "c": 3.5,
+          "note": "Beats cr256 from k=1 (n=100, -7.27%)",
+          "verified": "independent Python exact-Z (10000/10000 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ats-455-zt-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:00:00Z",
+          "label": "at455-peeled (38,54,40)",
+          "equivalence_class": "4x5x5_m76_ZT (all 3 peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/alpha_tensor/4x5x5_m76_ZT.json)",
+          "path": "runs/20261222-4x5x5-76-zt-c2/at455-peeled",
+          "dims": "4x5x5",
+          "rank": 76,
+          "cube_n": 100,
+          "cube_rank": 438976,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            38,
+            54,
+            40
+          ],
+          "cube_d": 82080,
+          "cube_d_over_r": 0.186981,
+          "q_fwd": [
+            38,
+            22,
+            18
+          ],
+          "core_ops": 1115680,
+          "core_split": [
+            252928,
+            252928,
+            609824
+          ],
+          "cob_ops": 663800,
+          "cob_split": [
+            197240,
+            197240,
+            269320
+          ],
+          "cob_1l_ops": 187,
+          "cob_1l_split": [
+            54,
+            77,
+            56
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            0
+          ],
+          "scalings": 0,
+          "one_shot": 1779480,
+          "c_exact": "2422/587",
+          "c": 4.126065,
+          "note": "Beats cr256 from k=1 (n=100, -5.81%)",
+          "verified": "independent Python exact-Z (10000/10000 cyclic Brent bad=0 + all 9 SLPs AST-verified + Tellegen exact + 0 shifts)"
+        },
+        {
+          "id": "ref-4x5x5-76-cr256",
+          "source": "external",
+          "date_utc": "2026-12-22T00:00:00Z",
+          "label": "cr256 std (256 ops)",
+          "citation": "dronperminov/FastMatrixMultiplication (4x5x5_m76_cr256_cn673_ZT_reduced.json)",
+          "dims": "4x5x5",
+          "rank": 76,
+          "cube_n": 100,
+          "cube_rank": 438976,
+          "ring": "Z",
+          "basis": "standard",
+          "d": [
+            20,
+            25,
+            20
+          ],
+          "cube_d": 10000,
+          "cube_d_over_r": 0.02278,
+          "q_fwd": [
+            64,
+            72,
+            64
+          ],
+          "core_ops": 1916208,
+          "core_split": [
+            495744,
+            495744,
+            924720
+          ],
+          "cob_ops": 0,
+          "cob_split": [
+            0,
+            0,
+            0
+          ],
+          "cob_1l_ops": 0,
+          "cob_1l_split": [
+            0,
+            0,
+            0
+          ],
+          "add_sub": 256,
+          "scalings": 0,
+          "unary_neg": 0,
+          "one_shot": 1916208,
+          "c_exact": "16286/2979",
+          "c": 5.466935,
+          "verified": "cyclic Brent verified; standard-basis q_sum=256 q_fwd=[64, 72, 64]"
+        }
+      ]
+    },
+    "5x5x5": {
+      "dims": [
+        5,
+        5,
+        5
+      ],
+      "convention": "standard",
+      "n": 5,
+      "label": "5\u00d75\u00d75",
+      "c_label": "C",
+      "baseline_id": "ref-5x5x5-93-cr331",
+      "run_path": "runs/20261222-5x5-93-zt-c2",
+      "entries": [
+        {
+          "id": "ats-555-zt-k66-c2",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:30:00Z",
+          "label": "k66-c2 (88,86,87)",
+          "equivalence_class": "k66 5x5:93 (Z_T)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/meta_flip_graph/structured/k66ce4c614c48bda5-555-93-mod0.exp)",
+          "path": "runs/20261222-5x5-93-zt-c2/k66-c2",
+          "dims": "5x5x5",
+          "rank": 93,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            88,
+            86,
+            87
+          ],
+          "core_ops": 6,
+          "core_split": [
+            0,
+            0,
+            6
+          ],
+          "cob_ops": 339,
+          "cob_split": [
+            96,
+            90,
+            153
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            2
+          ],
+          "scalings": 0,
+          "one_shot": 345,
+          "c_exact": "2/1",
+          "c": 2.0,
+          "note": "Beats cr331 from n=5^2 (25, -0.01%) & classic from 5^4",
+          "verified": "independent Python exact-Z (15,625/15,625 standard Brent bad=0 + all 6 SLPs AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-555-zt-k66-c4",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:30:00Z",
+          "label": "k66-c4 (57,57,87)",
+          "equivalence_class": "k66 5x5:93 (L,R peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/meta_flip_graph/structured/k66ce4c614c48bda5-555-93-mod0.exp)",
+          "path": "runs/20261222-5x5-93-zt-c2/k66-c4",
+          "dims": "5x5x5",
+          "rank": 93,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            57,
+            57,
+            87
+          ],
+          "core_ops": 66,
+          "core_split": [
+            31,
+            29,
+            6
+          ],
+          "cob_ops": 306,
+          "cob_split": [
+            80,
+            73,
+            153
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            2
+          ],
+          "scalings": 0,
+          "one_shot": 372,
+          "c_exact": "11/3",
+          "c": 3.666667,
+          "note": "Beats cr331 from n=5^3 (125, -5.69%)",
+          "verified": "independent Python exact-Z (15,625/15,625 standard Brent bad=0 + all 6 SLPs AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ats-555-zt-k66-peeled",
+          "source": "ats",
+          "date_utc": "2026-12-22T23:30:00Z",
+          "label": "k66-peeled (57,57,56)",
+          "equivalence_class": "k66 5x5:93 (all 3 peeled)",
+          "base_scheme": "github.com/dronperminov/FastMatrixMultiplication (schemes/known/meta_flip_graph/structured/k66ce4c614c48bda5-555-93-mod0.exp)",
+          "path": "runs/20261222-5x5-93-zt-c2/k66-peeled",
+          "dims": "5x5x5",
+          "rank": 93,
+          "ring": "Z",
+          "basis": "alt-rect-uniform",
+          "d": [
+            57,
+            57,
+            56
+          ],
+          "core_ops": 128,
+          "core_split": [
+            31,
+            29,
+            68
+          ],
+          "cob_ops": 255,
+          "cob_split": [
+            80,
+            73,
+            102
+          ],
+          "cob_uneg": [
+            0,
+            0,
+            3
+          ],
+          "scalings": 0,
+          "one_shot": 383,
+          "c_exact": "500/111",
+          "c": 4.504505,
+          "note": "Beats cr331 from n=5^3 (125, -6.78%)",
+          "verified": "independent Python exact-Z (15,625/15,625 standard Brent bad=0 + all 6 SLPs AST-verified, 0 shifts)"
+        },
+        {
+          "id": "ref-5x5x5-93-cr331",
+          "source": "external",
+          "date_utc": "2026-12-22T00:00:00Z",
+          "label": "cr331 std (331 ops)",
+          "citation": "dronperminov/FastMatrixMultiplication (5x5:93 reduced, 331 ops)",
+          "dims": "5x5x5",
+          "rank": 93,
+          "ring": "Z",
+          "basis": "standard",
+          "d": [
+            25,
+            25,
+            25
+          ],
+          "core_ops": 331,
+          "core_split": [
+            0,
+            0,
+            331
+          ],
+          "cob_ops": 0,
+          "cob_split": [
+            0,
+            0,
+            0
+          ],
+          "add_sub": 331,
+          "scalings": 0,
+          "unary_neg": 0,
+          "one_shot": 331,
+          "c_exact": "399/68",
+          "c": 5.867647,
+          "note": "Exact total q_sum=331 gives same F(5^k) regardless of leg split",
+          "verified": "reference total from runs/20261222-5x5-93-zt-c2/README.md"
+        }
+      ]
+    }
+  }
 }
