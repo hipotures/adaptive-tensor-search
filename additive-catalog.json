@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-23T08:45:00Z",
+  "updated_utc": "2026-12-23T12:30:00Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
@@ -125,6 +125,48 @@
       "beats_arxiv_2609_12027_from_n": 4,
       "note": "All 3 legs (L, R, P^T) verified over exact Q with 0 residual ALT shifts and 0 unary negations across all 6 SLPs; pure-Rust cob-ambient-q CoB=101 (vs 119 native PLinOpt optimizer and 109 in arXiv:2609.12027), ONE_SHOT_N4=274 vs 282 (-8*k*16^(k-1) for all n=4^k>=4)",
       "verified": "independent Python exact-Q (4096/4096 Brent bad=0 + all 6 SLPs AST-verified, 0 uneg, 0 ALT shifts)"
+    },
+    {
+      "id": "recta-48-z12-d16-l44-pt51",
+      "source": "recta",
+      "date_utc": "2026-12-23T12:30:00Z",
+      "equivalence_class": "AlphaEvolve orbit (PLinOpt 48_201 L/R/P)",
+      "base_scheme": "work/inputs/4x4-ref/plinopt/4x4x4_48_201_{L,R,P}.sms",
+      "dims": "4x4x4",
+      "rank": 48,
+      "ring": "Z[1/2]",
+      "basis": "alt-square-legs",
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "core_ops": 171,
+      "core_split": [
+        44,
+        44,
+        83
+      ],
+      "core_pt": 51,
+      "add_sub": 171,
+      "scalings": 0,
+      "unary_neg": 0,
+      "cob_ops": 107,
+      "cob_split": [
+        32,
+        34,
+        41
+      ],
+      "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 2+2 exact /2 shifts in CoB_L/CoB_R)",
+      "one_shot_n4": 278,
+      "c_exact": "203/32",
+      "c": 6.34375,
+      "floor_core": 128,
+      "beats_arxiv_2609_12027_from_n": 4,
+      "beats_ats_pt53_from_n": 16,
+      "path": "runs/20261222-4x4-48-cob-q/d16-recta-pt51",
+      "note": "New square d=16 4x4:48 Z[1/2] record: P^T=51 -> P=83 (CORE=171, C=203/32=6.343750, 0 ALT shifts, 0 uneg across all 6 SLPs). Strictly beats arXiv:2609.12027 (173,109) for all n=4^k>=4 and ATS l44-pt53 (173,101) for all n=4^k>=16 (-26 ops at n=16, -756.6M at n=4096).",
+      "verified": "recta verify + PLinOpt SLPchecker + independent Python exact-Q (4096/4096 Brent bad=0 + all 6 SLPs AST-verified, 0 uneg, 0 ALT shifts)"
     },
     {
       "id": "ats-49-zt-dup1-566-c4",
