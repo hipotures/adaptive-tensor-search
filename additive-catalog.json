@@ -169,6 +169,89 @@
       "verified": "recta verify + PLinOpt SLPchecker + independent Python exact-Q (4096/4096 Brent bad=0 + all 6 SLPs AST-verified, 0 uneg, 0 ALT shifts)"
     },
     {
+      "id": "recta-48-z12-d16-l44-pt49",
+      "source": "recta",
+      "date_utc": "2026-12-24T10:10:01Z",
+      "equivalence_class": "AlphaEvolve orbit (PLinOpt 48_201 L/R/P)",
+      "base_scheme": "work/inputs/4x4-ref/plinopt/4x4x4_48_201_{L,R,P}.sms",
+      "dims": "4x4x4",
+      "rank": 48,
+      "ring": "Z[1/2]",
+      "basis": "alt-square-legs",
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "core_ops": 169,
+      "core_split": [
+        44,
+        44,
+        81
+      ],
+      "core_pt": 49,
+      "add_sub": 169,
+      "scalings": 0,
+      "unary_neg": 0,
+      "cob_ops": 102,
+      "cob_split": [
+        32,
+        34,
+        36
+      ],
+      "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 2+2+0 exact /2 shifts in CoB_L/CoB_R/CoB_P)",
+      "one_shot_n4": 271,
+      "c_exact": "201/32",
+      "c": 6.28125,
+      "floor_core": 128,
+      "beats_arxiv_2609_12027_from_n": 4,
+      "beats_ats_pt53_from_n": 4,
+      "beats_recta_pt51_from_n": 4,
+      "path": "runs/20261222-4x4-48-cob-q/d16-recta-pt49",
+      "note": "Independent square d=16 4x4:48 Z[1/2] reproduction on 48_201: P^T=49 -> P=81 (CORE=169, C=201/32=6.281250, CoB=102, ONE_SHOT_N4=271, 0 ALT shifts, 0 uneg across all 6 SLPs). Beats arXiv:2609.12027 (173,109 -> 282), ATS l44-pt53 (173,101 -> 274), and recta l44-pt51 (171,107 -> 278) for all n=4^k>=4; ties upstream PLinOpt PR #47 (48_203-16: CORE=169, CoB=43 -> 212) on CORE.",
+      "verified": "recta verify + independent Python exact-Q (4096/4096 Brent bad=0 + all 6 SLPs AST-verified, 0 uneg, 0 ALT shifts)"
+    },
+    {
+      "id": "plinopt-48-z12-d16-203",
+      "source": "plinopt",
+      "date_utc": "2026-12-24T10:23:00Z",
+      "equivalence_class": "AlphaEvolve orbit (PLinOpt 48_203 L/R/P, upstream commit 71b7356 PR #47)",
+      "base_scheme": "data/4x4x4_48_203_{L,R,P}.sms",
+      "dims": "4x4x4",
+      "rank": 48,
+      "ring": "Z[1/2]",
+      "basis": "alt-square-legs",
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "core_ops": 169,
+      "core_split": [
+        44,
+        44,
+        81
+      ],
+      "core_pt": 49,
+      "add_sub": 169,
+      "scalings": 0,
+      "unary_neg": 0,
+      "cob_ops": 43,
+      "cob_split": [
+        16,
+        16,
+        11
+      ],
+      "cob_uneg_note": "0+0+0 (strict zero unary negations across all 6 SLPs; 0 residual ALT shifts; 2+2+0 exact /2 shifts in CoB_L/CoB_R/CoB_P)",
+      "one_shot_n4": 212,
+      "c_exact": "201/32",
+      "c": 6.28125,
+      "floor_core": 128,
+      "path": "upstream:jgdumas/plinopt@71b7356:data/4x4x4_48_203-16*",
+      "note": "Current SOTA square d=16 4x4:48 Z[1/2] on the AlphaEvolve orbit from upstream PLinOpt PR #47: CORE=169 (44+44+81, C=201/32=6.281250), CoB=43 (16+16+11), ONE_SHOT_N4=212, 0 ALT shifts, 0 uneg.",
+      "verified": "recta verify (all 6 SLPs) + independent Python exact-Q (4096/4096 Brent direct bad=0, matches 48_203 base)"
+    },
+    {
       "id": "ats-49-zt-dup1-566-c4",
       "source": "ats",
       "date_utc": "2026-12-22T16:20:00Z",
