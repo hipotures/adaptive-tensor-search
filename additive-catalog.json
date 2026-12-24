@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-23T12:30:00Z",
+  "updated_utc": "2026-12-24T10:42:31Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
