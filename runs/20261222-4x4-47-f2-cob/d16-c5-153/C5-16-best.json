@@ -1,0 +1,20 @@
+{
+  "id": "recta-47-c5-f2-d16-153",
+  "date_utc": "2026-12-24T22:19:27Z",
+  "dims": "4x4x4",
+  "rank": 47,
+  "ring": "F2",
+  "d": [16, 16, 16],
+  "core_ops": 153,
+  "core_split": [38, 38, 77],
+  "pt_ops": 46,
+  "cob_ops": 41,
+  "cob_split": [13, 12, 16],
+  "one_shot_n4": 194,
+  "c_exact": "184/31",
+  "c": 5.935483870967742,
+  "evals": 58126080,
+  "elapsed_s": 900.0,
+  "seed": 777,
+  "verified": "recta verify --ring f2 + F2 Brent 4096/4096 OK (RowMajor-direct)"
+}
