@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-24T22:19:27Z",
+  "updated_utc": "2026-12-25T18:16:06Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
@@ -1150,6 +1150,487 @@
       "path": "runs/20261222-4x4-47-f2-cob/d16-c5-153",
       "verified": "recta verify --ring f2 (all 6 SLPs: 38+38+77 core, 13+12+16 CoB, 0 shifts, 0 uneg) + exact F2 Brent 4096/4096 OK (RowMajor-direct)",
       "recta_commit": "f64f2f9"
+    },
+    {
+      "add_sub": 77,
+      "basis": "alt-rect-mixed",
+      "c": 6.3,
+      "c_exact": "63/10",
+      "cob_ops": 26,
+      "cob_split": [
+        8,
+        14,
+        4
+      ],
+      "core_ops": 77,
+      "core_split": [
+        18,
+        23,
+        36
+      ],
+      "d": [
+        8,
+        16,
+        8
+      ],
+      "date_utc": "2026-12-25T18:10:19.097Z",
+      "dims": "2x4x4",
+      "floor_core": 64,
+      "id": "recta-26-20261225-2x4x4-26-f2-recta-77-103",
+      "one_shot_n4": 103,
+      "rank": 26,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 1024/1024 OK, ColMajor)",
+      "path": "runs/20261225-2x4x4-26-f2-recta-77-103",
+      "label": "2x4x4:26 F2 recta (77, CoB 26)"
+    },
+    {
+      "add_sub": 74,
+      "basis": "alt-rect-mixed",
+      "c": 5.911111111111111,
+      "c_exact": "266/45",
+      "cob_ops": 34,
+      "cob_split": [
+        5,
+        20,
+        9
+      ],
+      "core_ops": 74,
+      "core_split": [
+        18,
+        18,
+        38
+      ],
+      "d": [
+        8,
+        16,
+        8
+      ],
+      "date_utc": "2026-12-25T18:10:19.106Z",
+      "dims": "2x4x4",
+      "floor_core": 64,
+      "id": "recta-26-20261225-2x4x4-26-q-recta-74-108",
+      "one_shot_n4": 108,
+      "rank": 26,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 1024/1024 OK, ColMajor)",
+      "path": "runs/20261225-2x4x4-26-q-recta-74-108",
+      "label": "2x4x4:26 Q recta (74, CoB 34)"
+    },
+    {
+      "add_sub": 52,
+      "basis": "alt-square",
+      "c": 4.714285714285714,
+      "c_exact": "33/7",
+      "cob_ops": 6,
+      "cob_split": [
+        2,
+        2,
+        2
+      ],
+      "core_ops": 52,
+      "core_split": [
+        12,
+        13,
+        27
+      ],
+      "d": [
+        9,
+        9,
+        9
+      ],
+      "date_utc": "2026-12-25T18:10:19.044Z",
+      "dims": "3x3x3",
+      "floor_core": 47,
+      "id": "recta-23-20261225-3x3x3-23-f2-recta-52-58",
+      "one_shot_n4": 58,
+      "rank": 23,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 729/729 OK, RowMajor)",
+      "path": "runs/20261225-3x3x3-23-f2-recta-52-58",
+      "label": "3x3x3:23 F2 recta (52, CoB 6)"
+    },
+    {
+      "add_sub": 53,
+      "basis": "alt-square",
+      "c": 4.785714285714286,
+      "c_exact": "67/14",
+      "cob_ops": 14,
+      "cob_split": [
+        1,
+        3,
+        10
+      ],
+      "core_ops": 53,
+      "core_split": [
+        12,
+        13,
+        28
+      ],
+      "d": [
+        9,
+        9,
+        9
+      ],
+      "date_utc": "2026-12-25T18:10:19.052Z",
+      "dims": "3x3x3",
+      "floor_core": 47,
+      "id": "recta-23-20261225-3x3x3-23-q-recta-53-67",
+      "one_shot_n4": 67,
+      "rank": 23,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 729/729 OK, RowMajor)",
+      "path": "runs/20261225-3x3x3-23-q-recta-53-67",
+      "label": "3x3x3:23 Q recta (53, CoB 14)"
+    },
+    {
+      "add_sub": 54,
+      "basis": "alt-square",
+      "c": 4.857142857142857,
+      "c_exact": "34/7",
+      "cob_ops": 6,
+      "cob_split": [
+        2,
+        2,
+        2
+      ],
+      "core_ops": 54,
+      "core_split": [
+        15,
+        13,
+        26
+      ],
+      "d": [
+        9,
+        9,
+        9
+      ],
+      "date_utc": "2026-12-25T18:10:19.060Z",
+      "dims": "3x3x3",
+      "floor_core": 49,
+      "id": "recta-23-20261225-3x3x3-23-q-recta-54-60",
+      "one_shot_n4": 60,
+      "rank": 23,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 729/729 OK, RowMajor)",
+      "path": "runs/20261225-3x3x3-23-q-recta-54-60",
+      "label": "3x3x3:23 Q recta (54, CoB 6)"
+    },
+    {
+      "add_sub": 109,
+      "basis": "alt-rect-mixed",
+      "c": 5.4020979020979025,
+      "c_exact": "1545/286",
+      "cob_ops": 24,
+      "cob_split": [
+        6,
+        10,
+        8
+      ],
+      "core_ops": 109,
+      "core_split": [
+        27,
+        30,
+        52
+      ],
+      "d": [
+        12,
+        16,
+        12
+      ],
+      "date_utc": "2026-12-25T18:10:19.070Z",
+      "dims": "3x4x4",
+      "floor_core": 93,
+      "id": "recta-38-20261225-3x4x4-38-f2-recta-109-133",
+      "one_shot_n4": 133,
+      "rank": 38,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 2304/2304 OK, ColMajor)",
+      "path": "runs/20261225-3x4x4-38-f2-recta-109-133",
+      "label": "3x4x4:38 F2 recta (109, CoB 24)"
+    },
+    {
+      "add_sub": 124,
+      "basis": "alt-rect-mixed",
+      "c": 6.041958041958042,
+      "c_exact": "864/143",
+      "cob_ops": 39,
+      "cob_split": [
+        18,
+        15,
+        6
+      ],
+      "core_ops": 124,
+      "core_split": [
+        29,
+        39,
+        56
+      ],
+      "d": [
+        12,
+        16,
+        12
+      ],
+      "date_utc": "2026-12-25T18:10:19.079Z",
+      "dims": "3x4x4",
+      "floor_core": 95,
+      "id": "recta-38-20261225-3x4x4-38-q-recta-124-163",
+      "one_shot_n4": 163,
+      "rank": 38,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 2304/2304 OK, ColMajor)",
+      "path": "runs/20261225-3x4x4-38-q-recta-124-163",
+      "label": "3x4x4:38 Q recta (124, CoB 39)"
+    },
+    {
+      "add_sub": 127,
+      "basis": "alt-rect-mixed",
+      "c": 6.1573426573426575,
+      "c_exact": "1761/286",
+      "cob_ops": 26,
+      "cob_split": [
+        5,
+        15,
+        6
+      ],
+      "core_ops": 127,
+      "core_split": [
+        32,
+        39,
+        56
+      ],
+      "d": [
+        12,
+        16,
+        12
+      ],
+      "date_utc": "2026-12-25T18:10:19.089Z",
+      "dims": "3x4x4",
+      "floor_core": 95,
+      "id": "recta-38-20261225-3x4x4-38-q-recta-127-153",
+      "one_shot_n4": 153,
+      "rank": 38,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 2304/2304 OK, ColMajor)",
+      "path": "runs/20261225-3x4x4-38-q-recta-127-153",
+      "label": "3x4x4:38 Q recta (127, CoB 26)"
+    },
+    {
+      "add_sub": 153,
+      "basis": "alt-square",
+      "c": 5.935483870967742,
+      "c_exact": "184/31",
+      "cob_ops": 38,
+      "cob_split": [
+        13,
+        12,
+        13
+      ],
+      "core_ops": 153,
+      "core_split": [
+        38,
+        38,
+        77
+      ],
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "date_utc": "2026-12-25T18:10:19.025Z",
+      "dims": "4x4x4",
+      "floor_core": 124,
+      "id": "recta-47-20261225-4x4-47-f2-recta-153-191",
+      "one_shot_n4": 191,
+      "rank": 47,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 4096/4096 OK, RowMajor)",
+      "path": "runs/20261225-4x4-47-f2-recta-153-191",
+      "label": "4x4x4:47 F2 recta (153, CoB 38)"
+    },
+    {
+      "add_sub": 132,
+      "basis": "alt-square",
+      "c": 5.0,
+      "c_exact": "5/1",
+      "cob_ops": 38,
+      "cob_split": [
+        11,
+        10,
+        17
+      ],
+      "core_ops": 132,
+      "core_split": [
+        33,
+        33,
+        66
+      ],
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "date_utc": "2026-12-25T18:10:19.035Z",
+      "dims": "4x4x4",
+      "floor_core": 132,
+      "id": "recta-49-20261225-4x4x4-49-q-recta-132-170",
+      "one_shot_n4": 170,
+      "rank": 49,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 4096/4096 OK, RowMajor)",
+      "path": "runs/20261225-4x4x4-49-q-recta-132-170",
+      "label": "4x4x4:49 Q recta (132, CoB 38)"
+    },
+    {
+      "add_sub": 154,
+      "basis": "alt-square",
+      "c": 5.8125,
+      "c_exact": "93/16",
+      "cob_ops": 51,
+      "cob_split": [
+        15,
+        17,
+        19
+      ],
+      "core_ops": 154,
+      "core_split": [
+        40,
+        41,
+        73
+      ],
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "date_utc": "2026-12-25T18:16:06.024Z",
+      "dims": "4x4x4",
+      "floor_core": 124,
+      "id": "recta-48-20261225-4x4-48-f2-recta-at-154-205",
+      "one_shot_n4": 205,
+      "rank": 48,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 4096/4096 OK, ColMajor)",
+      "path": "runs/20261225-4x4-48-f2-recta-at-154-205",
+      "label": "4x4x4:48 F2 recta AT (154, CoB 51)"
+    },
+    {
+      "add_sub": 132,
+      "basis": "alt-square",
+      "c": 5.0,
+      "c_exact": "5/1",
+      "cob_ops": 52,
+      "cob_split": [
+        17,
+        19,
+        16
+      ],
+      "core_ops": 132,
+      "core_split": [
+        33,
+        33,
+        66
+      ],
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "date_utc": "2026-12-25T18:16:06.034Z",
+      "dims": "4x4x4",
+      "floor_core": 132,
+      "id": "recta-49-20261225-4x4-49-f2-recta-at-132-184",
+      "one_shot_n4": 184,
+      "rank": 49,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 4096/4096 OK, ColMajor)",
+      "path": "runs/20261225-4x4-49-f2-recta-at-132-184",
+      "label": "4x4x4:49 F2 recta AT (132, CoB 52)"
+    },
+    {
+      "add_sub": 135,
+      "basis": "alt-square",
+      "c": 5.090909090909091,
+      "c_exact": "56/11",
+      "cob_ops": 47,
+      "cob_split": [
+        15,
+        16,
+        16
+      ],
+      "core_ops": 135,
+      "core_split": [
+        34,
+        34,
+        67
+      ],
+      "d": [
+        16,
+        16,
+        16
+      ],
+      "date_utc": "2026-12-25T18:16:06.043Z",
+      "dims": "4x4x4",
+      "floor_core": 132,
+      "id": "recta-49-20261225-4x4-49-f2-recta-at-135-182",
+      "one_shot_n4": 182,
+      "rank": 49,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 4096/4096 OK, ColMajor)",
+      "path": "runs/20261225-4x4-49-f2-recta-at-135-182",
+      "label": "4x4x4:49 F2 recta AT (135, CoB 47)"
     }
   ],
   "formats": {
