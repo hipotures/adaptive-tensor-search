@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_utc": "2026-12-25T18:16:06Z",
+  "updated_utc": "2026-12-25T22:14:19Z",
   "repo": "hipotures/adaptive-tensor-search",
   "description": "Verified additive-complexity records and published baselines across matrix multiplication formats (standard square and 3-level cyclic-cube DRB).",
   "entries": [
@@ -1631,6 +1631,154 @@
       "verified": "recta verify-bundle --ring F2 (Brent 4096/4096 OK, ColMajor)",
       "path": "runs/20261225-4x4-49-f2-recta-at-135-182",
       "label": "4x4x4:49 F2 recta AT (135, CoB 47)"
+    },
+    {
+      "add_sub": 111,
+      "basis": "alt-rect-mixed",
+      "c": 5.479020979020979,
+      "c_exact": "1567/286",
+      "cob_ops": 43,
+      "cob_split": [
+        14,
+        20,
+        9
+      ],
+      "core_ops": 111,
+      "core_split": [
+        29,
+        30,
+        52
+      ],
+      "d": [
+        12,
+        16,
+        12
+      ],
+      "date_utc": "2026-12-25T22:14:04.211Z",
+      "dims": "3x4x4",
+      "floor_core": 98,
+      "id": "recta-38-20261225-3x4x4-38-q-recta-111-154",
+      "one_shot_n4": 154,
+      "rank": 38,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 2304/2304 OK, ColMajor)",
+      "path": "runs/20261225-3x4x4-38-q-recta-111-154",
+      "label": "3x4x4:38 Q recta cr125 (111, CoB 43)"
+    },
+    {
+      "add_sub": 51,
+      "basis": "alt-square",
+      "c": 4.642857142857143,
+      "c_exact": "65/14",
+      "cob_ops": 8,
+      "cob_split": [
+        1,
+        5,
+        2
+      ],
+      "core_ops": 51,
+      "core_split": [
+        12,
+        12,
+        27
+      ],
+      "d": [
+        9,
+        9,
+        9
+      ],
+      "date_utc": "2026-12-25T22:14:04.214Z",
+      "dims": "3x3x3",
+      "floor_core": 47,
+      "id": "recta-23-20261225-3x3x3-23-q-recta-51-59",
+      "one_shot_n4": 59,
+      "rank": 23,
+      "ring": "Q",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring Q (Brent 729/729 OK, ColMajor)",
+      "path": "runs/20261225-3x3x3-23-q-recta-51-59",
+      "label": "3x3x3:23 Q recta cr57 (51, CoB 8)"
+    },
+    {
+      "add_sub": 51,
+      "basis": "alt-square",
+      "c": 4.642857142857143,
+      "c_exact": "65/14",
+      "cob_ops": 7,
+      "cob_split": [
+        2,
+        3,
+        2
+      ],
+      "core_ops": 51,
+      "core_split": [
+        12,
+        12,
+        27
+      ],
+      "d": [
+        9,
+        9,
+        9
+      ],
+      "date_utc": "2026-12-25T22:14:04.216Z",
+      "dims": "3x3x3",
+      "floor_core": 47,
+      "id": "recta-23-20261225-3x3x3-23-f2-recta-51-58",
+      "one_shot_n4": 58,
+      "rank": 23,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 729/729 OK, RowMajor)",
+      "path": "runs/20261225-3x3x3-23-f2-recta-51-58",
+      "label": "3x3x3:23 F2 recta cr57 (51, CoB 7)"
+    },
+    {
+      "add_sub": 68,
+      "basis": "alt-rect-mixed",
+      "c": 5.5777777777777775,
+      "c_exact": "251/45",
+      "cob_ops": 26,
+      "cob_split": [
+        4,
+        18,
+        4
+      ],
+      "core_ops": 68,
+      "core_split": [
+        16,
+        18,
+        34
+      ],
+      "d": [
+        8,
+        16,
+        8
+      ],
+      "date_utc": "2026-12-25T22:14:04.219Z",
+      "dims": "2x4x4",
+      "floor_core": 59,
+      "id": "recta-26-20261225-2x4x4-26-f2-recta-68-94",
+      "one_shot_n4": 94,
+      "rank": 26,
+      "ring": "F2",
+      "scalings": 0,
+      "shifts": 0,
+      "source": "recta",
+      "unary_neg": 0,
+      "verified": "recta verify-bundle --ring F2 (Brent 1024/1024 OK, RowMajor)",
+      "path": "runs/20261225-2x4x4-26-f2-recta-68-94",
+      "label": "2x4x4:26 F2 recta orb000 (68, CoB 26)"
     }
   ],
   "formats": {
