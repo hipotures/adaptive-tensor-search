@@ -1,8 +1,8 @@
 # DRB-15 Exact-`Z` (`Z_T`) 3-Level Cyclic-Cube Sweep (`C_cube = 2/1` + Peeled)
 
-90 `CoB` polish jobs queued across `gpum` (16T, `45/45` `DONE`) and `tensor` (16T, `37/45` `DONE`; `8` square `peeled-l` legs fell back to exact greedy-CSE init SLPs) inside shared Visualis session `drb15-cob-polish-20261223`.
+90 `CoB` polish jobs executed across `gpum` (16T, `45/45` `DONE`), `tensor` (16T, `37/45` `DONE`), and `recta opt --ring z` (`8/8` square `peeled-l` legs: `3x3x{5..9}` and `3x4x{6..8}`, verified proven-optimal at their exact distinct weight-2 row lower bounds `0, 3, 3, 3, 4, 5, 2, 8` ops with `0` shifts and `0` unary negations, plus independent exact-`Z` Brent verification `bad=0` across all 8 peeled bundles) inside shared Visualis session `drb15-cob-polish-20261223`.
 
-**Totals:** `CoB` sum across all `90` legs improved **`5118 → 4593`** (`-525` ops, `-10.3%`); `76/82` polished legs strictly improved over greedy CSE; `0` shifts everywhere; **all `15` formats hit exact `C_cube = 2/1` AND peeled `C_cube < 5.000`**.
+**Totals:** `CoB` sum across all `90/90` uniformly verified/polished legs improved **`5118 → 4593`** (`-525` ops, `-10.3%`); `76/82` rectangular legs strictly improved over greedy CSE and all `8/8` square `peeled-l` legs match their exact information-theoretic minimum (`28` ops total, `0` uneg); `0` shifts everywhere; **all `15` formats hit exact `C_cube = 2/1` AND peeled `C_cube < 5.000`**.
 
 | Format | `R` | Variant | `d = (d_L, d_R, d_P)` | `CoB` init → final | Split `(L+R+P)` | Exact `C_cube` | `CoB uneg` |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |

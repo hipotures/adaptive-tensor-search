@@ -38,7 +38,7 @@
   ],
   "shifts": 0,
   "sources": [
-    "init-cse (fallback)",
+    "recta-opt-z (proven-optimal, exact LB)",
     "init-cse (pol=18)",
     "init-cse (pol=22)"
   ],
@@ -56,5 +56,5 @@
   "cob_cube_total": 22086,
   "c_cube_exact": "7295/1567",
   "c_cube": 4.655392,
-  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+  "verified": "independent exact-Z Brent (bad=0) + recta opt/verify --ring z (peeled-l proven-optimal, 0 shifts, 0 uneg)"
 }

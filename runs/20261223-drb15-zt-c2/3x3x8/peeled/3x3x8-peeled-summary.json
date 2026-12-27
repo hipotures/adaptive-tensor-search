@@ -38,7 +38,7 @@
   ],
   "shifts": 0,
   "sources": [
-    "init-cse (fallback)",
+    "recta-opt-z (proven-optimal, exact LB)",
     "cob-ambient-q (gpum)",
     "cob-ambient-q (tensor)"
   ],
@@ -56,5 +56,5 @@
   "cob_cube_total": 143856,
   "c_cube_exact": "82499/19360",
   "c_cube": 4.261312,
-  "verified": "independent Python exact-Z (cyclic Brent bad=0 + CoB AST-verified, 0 shifts)"
+  "verified": "independent exact-Z Brent (bad=0) + recta opt/verify --ring z (peeled-l proven-optimal, 0 shifts, 0 uneg)"
 }

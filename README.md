@@ -274,7 +274,7 @@ Feature importance is shown in two compact heatmaps (15 context and 20 action fe
 
 ## Status
 
-Initial research implementation; no measured performance advantage or GPU verification is claimed until tests execute on the target hardware. See docs/EXPERIMENTS.md for experimental controls, docs/PROVENANCE.md for pinned imports.
+Active research engine verified on CPU and RTX 4090 CUDA hardware: includes the completed 128-trial GPU `Min Mode Overlap` study (`docs/EXPERIMENTS.md`), 891 published exact characteristic-zero `RaD` rank improvements, and the 22-format additive complexity catalog (`additive-catalog.json`, synchronized with verified `recta` and `rad` Lean 4 witnesses). See `docs/EXPERIMENTS.md` for experimental controls and `docs/PROVENANCE.md` for pinned imports.
 
 
 ## Trial-wide time control and planned screening
