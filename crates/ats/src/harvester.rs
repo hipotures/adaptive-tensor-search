@@ -253,6 +253,7 @@ pub struct Config {
     pub out_dir: PathBuf,
     pub threads: usize,
     pub f3_quad: bool,
+    pub ternary_only: bool,
     pub publish_catalog: bool,
     pub catalog_bound: Option<u64>,
     pub provenance: Value,
@@ -265,6 +266,7 @@ pub struct Config {
 #[derive(Default)]
 struct SharedCounters {
     events: Option<crate::harvest_view::Events>,
+    best_zt_seed: Option<Scheme>,
     submitted: u64,
     evicted: u64,
     rejected_full: u64,
@@ -444,6 +446,11 @@ impl Harvester {
             c.dropped += evicted;
         }
         (inserted, rejected_full)
+    }
+
+    pub fn better_zt_seed(&self, rank: usize) -> Option<Scheme> {
+        self.counters.lock().unwrap().best_zt_seed.as_ref()
+            .filter(|s| s.rank() < rank).cloned()
     }
 
     pub fn enable_view(&self) {
@@ -690,6 +697,8 @@ fn worker_loop(
         } else if s.ring == Ring::F2 {
             let (g4, full_opt) = if item.prechecked_gen4 == Some(false) {
                 (false, None)
+            } else if cfg.ternary_only {
+                (item.prechecked_gen4.unwrap_or_else(|| lift::general_mod4(s)), None)
             } else {
                 let (g, h) = lift::general_mod4_and_hensel(s, cfg.hensel_attempts, item.fp);
                 (g, Some(h))
@@ -729,7 +738,7 @@ fn worker_loop(
                             let _ = catalog::enqueue(&cfg.root, &zt, prov);
                         }
                     }
-                } else {
+                } else if !cfg.ternary_only {
                     let h = match lift::hensel_support_rational(s, cfg.hensel_attempts, item.fp) {
                         ok @ lift::HenselOutcome::Lifted { .. } => ok,
                         _ => full_opt.unwrap_or(lift::HenselOutcome::NoReconstruction),
@@ -826,6 +835,9 @@ fn worker_loop(
         if let Some(events) = &mut c.events {
             events.record(Instant::now(), rank, witness_ring, verified_nnz);
         }
+        if lifted_zt && s.ring == Ring::F2 && c.best_zt_seed.as_ref().is_none_or(|old| rank < old.rank()) {
+            c.best_zt_seed = Some(s.clone());
+        }
         c.tested += 1;
         c.mod4_pass += gen4 as u64;
         c.ternary_mod4 += tern4 as u64;
@@ -883,6 +895,7 @@ mod tests {
             out_dir: out_dir.clone(),
             threads: 2,
             f3_quad: false,
+            ternary_only: false,
             publish_catalog: false,
             catalog_bound: None,
             provenance: json!({"test": true}),
@@ -922,6 +935,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_verified_improvement_can_reseed_f2() {
+        for ternary_only in [false, true] {
+            let root = std::env::temp_dir().join(format!("ats-reseed-{}", telemetry::id()));
+            let mut h = Harvester::start(Config {
+                root: root.clone(),
+                out_dir: root.join("harvest"),
+                threads: 1,
+                f3_quad: false,
+                ternary_only,
+                publish_catalog: false,
+                catalog_bound: None,
+                provenance: json!({"test": true}),
+                per_rank: 16,
+                mod4_watermark: usize::MAX,
+                ternary_budget: 1 << 16,
+                hensel_attempts: 2,
+            }).unwrap();
+            let seed = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F2);
+            assert!(h.better_zt_seed(9).is_none());
+            h.submit_batch(std::slice::from_ref(&seed), 0.1);
+            let snap = h.finish(8, 1);
+            assert_eq!(snap.lifted_zt, 1);
+            assert_eq!(h.better_zt_seed(9).unwrap().fingerprint(), seed.fingerprint());
+            assert!(h.better_zt_seed(8).is_none());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn evicted_and_rejected_candidates_remain_retry_eligible() {
         let root = std::env::temp_dir().join(format!("ats-harvest-retry-{}", telemetry::id()));
         let mut h = Harvester::start(Config {
@@ -929,6 +971,7 @@ mod tests {
             out_dir: root.join("harvest"),
             threads: 1,
             f3_quad: false,
+            ternary_only: false,
             publish_catalog: false,
             catalog_bound: None,
             provenance: json!({"test": true}),

@@ -65,6 +65,22 @@ struct Budget{
     #[arg(long,default_value_t=128)]
     #[serde(default="default_harvest_drain")]
     harvest_drain:usize,
+    /// Additional verified same-rank seeds for static round-robin GPU initialization.
+    #[arg(long)]
+    #[serde(default)]
+    extra_start:Vec<PathBuf>,
+    /// Run mod-4 checks on workers only, even when the queue is under pressure.
+    #[arg(long)]
+    #[serde(default)]
+    worker_mod4:bool,
+    /// F2 lifting with the mod-4 filter and ternary sign search, without rational reconstruction.
+    #[arg(long)]
+    #[serde(default)]
+    ternary_only:bool,
+    /// Restart the static F2 population on a strictly better verified ternary lift.
+    #[arg(long)]
+    #[serde(default)]
+    reseed_zt:bool,
     /// Minimum rank collected by the live Harvester.
     #[arg(long,default_value_t=1)]
     #[serde(default="default_harvest_min")]
@@ -200,6 +216,10 @@ impl Budget{
         if !(1..=64).contains(&self.lift_threads){bail!("lift-threads must be in [1,64]");}
         if !(1..=256).contains(&self.hensel_attempts){bail!("hensel-attempts must be in [1,256]");}
         if self.harvest_every==0||self.harvest_min==0{bail!("harvest-every and harvest-min must be >= 1");}
+        if (self.ternary_only||self.worker_mod4||self.reseed_zt) && (self.ring!=core::SearchRing::F2||self.harvest_rank.is_none()){
+            bail!("worker-mod4, ternary-only and reseed-zt require F2 with live harvesting");
+        }
+        if self.extra_start.len()>=self.walkers as usize{bail!("more start schemes than walkers");}
         if let Some(hr)=self.harvest_rank{
             if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}
             if hr<self.harvest_min{bail!("--harvest-rank must be >= --harvest-min");}
