@@ -9,6 +9,7 @@ mod slp;
 mod slp_q;
 mod telemetry;
 mod export;
+mod witnesses;
 mod catalog;
 mod duration;
 mod paired;

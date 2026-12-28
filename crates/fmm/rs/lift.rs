@@ -19,6 +19,7 @@ use crate::rng::Rng;
 use crate::scheme::{Format, Ring, Scheme};
 use std::collections::HashMap;
 
+#[cfg(test)]
 /// Dense F2 linear system with Gaussian elimination; rows are bitsets over `n` unknowns + RHS bit.
 struct F2System {
     n: usize,
@@ -27,6 +28,7 @@ struct F2System {
     rhs: Vec<bool>,
 }
 
+#[cfg(test)]
 struct Solved {
     consistent: bool,
     /// Pivot column of each reduced row.
@@ -36,6 +38,7 @@ struct Solved {
     rhs: Vec<bool>,
 }
 
+#[cfg(test)]
 impl F2System {
     fn new(n: usize) -> Self {
         F2System { n, words: n.div_ceil(64).max(1), rows: Vec::new(), rhs: Vec::new() }
@@ -98,6 +101,7 @@ impl F2System {
     }
 }
 
+#[cfg(test)]
 impl Solved {
     /// Solution for a choice of free variables (bit i of `f` = value of free[i]).
     fn solution(&self, f: &[bool]) -> Vec<bool> {
@@ -444,7 +448,7 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
     let fmt = s.fmt;
     let (n, var, cover, rows, hard) = ternary_sign_system(s);
     let equations = rows.len();
-    if !fast_f2_consistent(n, rows.clone()) {
+    let Some(sol) = sign_echelon(n, rows) else {
         return LiftReport {
             vars: n,
             equations,
@@ -454,13 +458,7 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
             best_violations: usize::MAX,
             ..Default::default()
         };
-    }
-    let mut sys = F2System::new(n);
-    for (vs, rhs) in rows {
-        sys.push(&vs, rhs);
-    }
-    let sol = sys.solve();
-    debug_assert!(sol.consistent);
+    };
     let mut rep = LiftReport {
         vars: n,
         equations,
@@ -582,10 +580,52 @@ enum PivotRow {
     Dense(usize, Vec<u64>, bool),
 }
 
+struct SignEchelon {
+    rows: Vec<Option<PivotRow>>,
+    free: Vec<usize>,
+}
+
+impl SignEchelon {
+    /// The pivot of each row is its lowest set bit. Back substitution in
+    /// descending order leaves that bit zero until its value is determined.
+    fn solution(&self, f: &[bool]) -> Vec<bool> {
+        assert_eq!(f.len(), self.free.len());
+        let mut x = vec![0u64; self.rows.len().div_ceil(64)];
+        for (&col, &val) in self.free.iter().zip(f) {
+            x[col >> 6] |= (val as u64) << (col & 63);
+        }
+        for (col, row) in self.rows.iter().enumerate().rev() {
+            let bit = match row {
+                None => continue,
+                Some(PivotRow::Sparse(cols, rhs)) => cols.iter().fold(*rhs, |v, &c| {
+                    v ^ (((x[c >> 6] >> (c & 63)) & 1) != 0)
+                }),
+                Some(PivotRow::Dense(start, words, rhs)) => {
+                    let bits = words.iter().zip(&x[*start..])
+                        .fold(0u64, |v, (&mask, &word)| v ^ (mask & word));
+                    *rhs ^ (bits.count_ones() & 1 != 0)
+                }
+            };
+            x[col >> 6] |= (bit as u64) << (col & 63);
+        }
+        (0..self.rows.len()).map(|i| (x[i >> 6] >> (i & 63)) & 1 != 0).collect()
+    }
+}
+
 /// Fast sparse-first row-by-row F2 consistency check with immediate early exit on any 0 == 1
 /// contradiction. Replaces dense O(rows * cols^2 / 64) elimination in `general_mod4` (50x-200x faster
 /// on n=6..8 schemes, especially inconsistent ones).
-fn fast_f2_consistent(n: usize, mut rows: Vec<(Vec<usize>, bool)>) -> bool {
+fn fast_f2_consistent(n: usize, rows: Vec<(Vec<usize>, bool)>) -> bool {
+    pivot_rows(n, rows).is_some()
+}
+
+fn sign_echelon(n: usize, rows: Vec<(Vec<usize>, bool)>) -> Option<SignEchelon> {
+    let rows = pivot_rows(n, rows)?;
+    let free = (0..n).filter(|&i| rows[i].is_none()).collect();
+    Some(SignEchelon { rows, free })
+}
+
+fn pivot_rows(n: usize, mut rows: Vec<(Vec<usize>, bool)>) -> Option<Vec<Option<PivotRow>>> {
     let words = n.div_ceil(64).max(1);
     // Process lightest rows first: weight-1/2/3 rows stay ultra-sparse and catch contradictions fast.
     rows.sort_unstable_by_key(|(v, _)| v.len());
@@ -686,11 +726,11 @@ fn fast_f2_consistent(n: usize, mut rows: Vec<(Vec<usize>, bool)>) -> bool {
             }
             touched.clear();
             if rhs {
-                return false;
+                return None;
             }
         }
     }
-    true
+    Some(pivots)
 }
 
 /// Necessary condition for any 2-adic lift (Z or Q with odd denominators): the full Jacobian
@@ -3237,7 +3277,7 @@ mod tests {
     #[test]
     fn fast_f2_consistent_matches_dense() {
         let mut rng = Rng::new(0xC0FFEE_1234);
-        for case in 0..100 {
+        for case in 0..200 {
             let n = 10 + (rng.next_u64() as usize) % 180;
             let nrows = 5 + (rng.next_u64() as usize) % (n + 40);
             let planted = case % 2 == 0;
@@ -3245,7 +3285,8 @@ mod tests {
             let mut rows = Vec::with_capacity(nrows);
             let mut sys = F2System::new(n);
             for _ in 0..nrows {
-                let w = 1 + (rng.next_u64() as usize) % 12;
+                let width = if case < 100 { 12 } else { n };
+                let w = 1 + (rng.next_u64() as usize) % width;
                 let mut vs = Vec::with_capacity(w);
                 let mut rhs = false;
                 for _ in 0..w {
@@ -3261,7 +3302,18 @@ mod tests {
                 sys.push(&vs, rhs);
                 rows.push((vs, rhs));
             }
-            let want = sys.solve().consistent;
+            let dense = sys.solve();
+            let want = dense.consistent;
+            let sparse = sign_echelon(n, rows.clone());
+            assert_eq!(sparse.is_some(), want);
+            if let Some(sparse) = sparse {
+                assert_eq!(sparse.free, dense.free);
+                let mut values = Rng::new(0xD000_0000 + case);
+                for _ in 0..3 {
+                    let f: Vec<_> = sparse.free.iter().map(|_| values.next_u64() & 1 == 1).collect();
+                    assert_eq!(sparse.solution(&f), dense.solution(&f));
+                }
+            }
             let got = fast_f2_consistent(n, rows);
             assert_eq!(got, want, "mismatch on case {case} (n={n}, nrows={nrows}, planted={planted})");
         }

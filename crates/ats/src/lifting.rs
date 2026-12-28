@@ -10,7 +10,7 @@ use std::{fs, path::Path, time::Instant};
 
 pub type RationalTerms = Vec<[Vec<(i64, i64)>; 3]>;
 
-enum Witness {
+pub(crate) enum Witness {
     Ternary(Scheme),
     Rational(RationalTerms),
 }
@@ -34,7 +34,7 @@ pub fn verify_rational(input: &Scheme, terms: &RationalTerms) -> Result<()> {
     Ok(())
 }
 
-fn ternary_from_rational(input: &Scheme, terms: &RationalTerms) -> Result<Option<Scheme>> {
+pub(crate) fn ternary_from_rational(input: &Scheme, terms: &RationalTerms) -> Result<Option<Scheme>> {
     let mut scheme = Scheme {
         fmt: input.fmt,
         ring: Ring::ZT,
@@ -127,19 +127,7 @@ fn attempt(input: &Scheme, f3_quad: bool, attempts: u32) -> Result<(Option<Witne
             let terms = match hensel {
                 lift::HenselOutcome::Lifted { den, terms } => {
                     diagnostics["hensel"] = json!({"status":"reconstructed","denominator":den});
-                    let converted: Result<RationalTerms> = terms
-                        .into_iter()
-                        .map(|term| {
-                            let mut out: [Vec<(i64, i64)>; 3] = Default::default();
-                            for (dst, src) in out.iter_mut().zip(term) {
-                                for (n, d) in src {
-                                    dst.push((n, i64::try_from(d)?));
-                                }
-                            }
-                            Ok(out)
-                        })
-                        .collect();
-                    Some(converted?)
+                    Some(convert_hensel(terms)?)
                 }
                 lift::HenselOutcome::Stuck { step, obs } => {
                     diagnostics["hensel"] =
@@ -171,12 +159,28 @@ fn attempt(input: &Scheme, f3_quad: bool, attempts: u32) -> Result<(Option<Witne
     let Some(terms) = rational else {
         return Ok((None, diagnostics));
     };
+    Ok((Some(verified_witness(input, terms)?), diagnostics))
+}
+
+pub(crate) fn convert_hensel(terms: Vec<[Vec<(i64, u64)>; 3]>) -> Result<RationalTerms> {
+    terms.into_iter().map(|term| {
+        let mut out: [Vec<(i64, i64)>; 3] = Default::default();
+        for (dst, src) in out.iter_mut().zip(term) {
+            for (n, d) in src {
+                dst.push((n, i64::try_from(d)?));
+            }
+        }
+        Ok(out)
+    }).collect()
+}
+
+pub(crate) fn verified_witness(input: &Scheme, terms: RationalTerms) -> Result<Witness> {
     verify_rational(input, &terms)?;
     let witness = match ternary_from_rational(input, &terms)? {
         Some(s) => Witness::Ternary(s),
         None => Witness::Rational(terms),
     };
-    Ok((Some(witness), diagnostics))
+    Ok(witness)
 }
 
 /// Run after the timed search and persist both successful and unsuccessful attempts.
@@ -253,10 +257,6 @@ pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool, attempts
         &out.join("input.scheme.txt"),
         scheme.to_text("input", "ATS lift input").as_bytes(),
     )?;
-    let revision = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&root)
-        .output()?;
     let report = run(
         &root,
         &scheme,
@@ -264,7 +264,7 @@ pub fn command(root: &Path, input: &Path, publish: bool, f3_quad: bool, attempts
         publish,
         f3_quad,
         attempts,
-        json!({"source_revision":String::from_utf8_lossy(&revision.stdout).trim()}),
+        json!({"source_revision":core::source_revision(),"binary_sha256":core::binary_digest()?}),
     )?;
     println!(
         "Lift evidence: {}\n{}",

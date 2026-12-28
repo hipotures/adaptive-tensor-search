@@ -30,6 +30,20 @@ impl SearchRing {
 pub fn cases(root: &Path) -> Result<Vec<Case>> {
     Ok(serde_json::from_slice(&fs::read(root.join("benchmarks/suite.json"))?)?)
 }
+pub fn source_revision()->String{option_env!("ATS_BUILD_REVISION").unwrap_or("unknown").to_owned()}
+pub fn binary_digest()->Result<String>{
+    // One digest per running executable, shared across screen children and resume checks.
+    static DIGEST:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+    if let Some(value)=DIGEST.get(){return Ok(value.clone());}
+    let mut hash=Sha256::new();
+    #[cfg(target_os="linux")]
+    let mut executable=fs::File::open("/proc/self/exe")?;
+    #[cfg(not(target_os="linux"))]
+    let mut executable=fs::File::open(std::env::current_exe()?)?;
+    std::io::copy(&mut executable,&mut hash)?;
+    Ok(DIGEST.get_or_init(||format!("{:x}",hash.finalize())).clone())
+}
+
 pub fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 impl Case {
     pub fn load(&self, root: &Path) -> Result<Scheme> {

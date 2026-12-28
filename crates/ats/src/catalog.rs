@@ -80,6 +80,13 @@ impl RationalCandidate{
 }
 pub fn enqueue_rational(root:&Path,input:&Scheme,terms:&crate::lifting::RationalTerms,provenance:Value)->Result<bool>{
     if format_parts(&input.fmt.to_string()).is_none(){return Ok(false);}
+    if fmm::f3lift::classify_rational(terms)==fmm::f3lift::RationalClass::Ternary {
+        input.verify().map_err(anyhow::Error::msg)?;
+        if input.ring==Ring::ZT{bail!("expected a finite-field lift input");}
+        crate::lifting::verify_rational(input,terms)?;
+        let z=crate::lifting::ternary_from_rational(input,terms)?.context("ternary conversion failed")?;
+        return enqueue(root,&z,provenance);
+    }
     let text=crate::lifting::rational_text(input,terms,"ats");
     let c=RationalCandidate{input:input.to_text("ats","lift input"),terms:terms.clone(),
         sha256:core::digest(text.as_bytes()),discovered_utc:telemetry::now(),provenance};
@@ -319,6 +326,8 @@ pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
     for case in cases{
         if !mv_protocol::valid_id(&case.id){bail!("invalid case ID");}
         if format_parts(&case.format).is_none(){continue;}
+        let seeds=crate::export::starts(&run,&m,&case)?;
+        let hashes:Vec<_>=seeds.iter().map(digest).collect();
         for repeat in 0..repeats{
             for method in &methods{
                 let trial=run.join(&case.id).join(format!("r{repeat:03}")).join(method.name());
@@ -336,17 +345,34 @@ pub fn import_run(root:&Path,requested:&Path)->Result<usize>{
                 let dir=trial.join(attempt);
                 let start_hash=field("start_hash")?;
                 crate::export::scheme(&dir.join("start.scheme.txt"),case.start_rank as u64,start_hash,&case.format,case.ring.engine())?;
-                crate::export::scheme(&run.join("inputs").join(format!("{}.scheme.txt",case.id)),case.start_rank as u64,start_hash,&case.format,case.ring.engine())?;
+                if hashes[0]!=start_hash{bail!("trial and pinned seed disagree");}
                 let best=crate::export::scheme(&dir.join("best.scheme.txt"),number("best_rank")?,field("best_hash")?,&case.format,case.ring.engine())?;
                 completed+=1;
-                if best.ring!=Ring::ZT||best.rank()>=case.start_rank||best.rank()>=Scheme::naive_in(best.fmt,Ring::ZT).rank(){continue;}
-                eligible+=1;
+                let naive=best.fmt.naive_rank();
+                let bound=m["rank_references"][&case.format]["catalog_zt"].as_u64().unwrap_or(naive as u64);
                 let provenance=json!({"source_revision":m["source_revision"],"campaign":campaign,"case":case.id,
                     "format":case.format,"policy":method.name(),"repeat":repeat,"seed":number("seed")?,
                     "start_rank":case.start_rank,"start_hash":start_hash,"trial_wall_s":r["wall_s"],"trial_kernel_s":r["kernel_s"],
                     "walker_state":r["diagnostics"]["walker_state"],"budget":public_budget(m["budget"].clone()),
+                    "seed_hashes":hashes,"binary_sha256":m["binary_sha256"],
                     "recovered":true,"timestamp_source":"archive import time"});
-                if enqueue(root,&best,provenance)?{queued+=1;}
+                if best.ring==Ring::ZT && best.rank()<case.start_rank && best.rank()<naive && (best.rank() as u64)<bound {
+                    eligible+=1;
+                    if enqueue(root,&best,provenance.clone())?{queued+=1;}
+                }
+                for (_,lift) in crate::witnesses::winners(&dir,&best)? {
+                    if lift.rank>=naive {continue;}
+                    let mut prov=provenance.clone();
+                    prov["lift_input_ring"]=json!(best.ring.name());
+                    prov["original_lift_sha256"]=json!(lift.digest);
+                    let fresh=match lift.witness {
+                        crate::lifting::Witness::Ternary(z) if (lift.rank as u64)<bound => enqueue(root,&z,prov)?,
+                        crate::lifting::Witness::Ternary(_) => continue,
+                        crate::lifting::Witness::Rational(q) => enqueue_rational(root,&lift.source.context("missing lift input")?,&q,prov)?,
+                    };
+                    eligible+=1;
+                    queued+=fresh as usize;
+                }
             }
         }
     }
@@ -402,42 +428,67 @@ fn flush_to(root:&Path,test_remote:Option<&str>,verbose:bool)->Result<usize>{
     if !pending.is_dir()&&!rational_pending.is_dir(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     let lock=fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(q.join("publisher.lock"))?;
     #[cfg(unix)]{use std::os::fd::AsRawFd;if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{bail!("another ATS catalog publisher is active");}}
-    let mut batch=Vec::new();
-    if pending.is_dir(){for entry in fs::read_dir(&pending)?{
-        let entry=entry?;let p=entry.path();
-        if !entry.file_type()?.is_file()||p.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
-        let c:Candidate=serde_json::from_slice(&fs::read(&p)?)?;
-        let s=c.validate()?;
-        batch.push((p,c,s));
-    }}
-    let mut rational_batch=Vec::new();
-    if rational_pending.is_dir(){for entry in fs::read_dir(&rational_pending)?{
-        let entry=entry?;let p=entry.path();
-        if !entry.file_type()?.is_file()||p.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
-        let c:RationalCandidate=serde_json::from_slice(&fs::read(&p)?)?;
-        let input=c.validate()?;
-        rational_batch.push((p,c,input));
-    }}
-    if batch.is_empty()&&rational_batch.is_empty(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
-    // Keep at most the lowest rank per format; deterministic ties. All pending
-    // candidates receive receipts, even if superseded by a better candidate.
-    batch.sort_by(|a,b|a.1.rank.cmp(&b.1.rank).then(a.1.sha256.cmp(&b.1.sha256)));
+    let mut files=Vec::new();
+    for dir in [&pending,&rational_pending] {
+        if !dir.is_dir(){continue;}
+        for entry in fs::read_dir(dir)? {
+            let entry=entry?;
+            let p=entry.path();
+            if entry.file_type()?.is_file() && p.extension().and_then(|x|x.to_str())==Some("json"){
+                files.push((dir==&rational_pending,p));
+            }
+        }
+    }
+    if files.is_empty(){if verbose{println!("[catalog] queue empty; nothing to publish");}return Ok(0);}
     let url=match test_remote{Some(url)=>url.to_owned(),None=>remote(root)?};
     let checkout=checkout(&q,&url)?;
     let repo=&checkout.0;
     let catalog:Value=serde_json::from_slice(&fs::read(repo.join(TOPIC).join("rank-catalog.json"))?)?;
     if !catalog["formats"].is_object(){bail!("invalid RaD rank catalog");}
-    let mut staged=Vec::new();let mut bounds=BTreeMap::new();let mut receipts=Vec::new();
-    for (p,c,s) in &batch{
-        let mut outcomes=vec![publish_one(repo,&catalog,c,s,&mut staged,&mut bounds)?];
-        if let Some(t)=twin(s)?{outcomes.push(publish_one(repo,&catalog,c,&t,&mut staged,&mut bounds)?);}
-        receipts.push((p.clone(),json!({"candidate":c.sha256,"format":c.format,"rank":c.rank,"outcomes":outcomes,"checked_utc":telemetry::now()})));
+    // Index only the sort keys and paths. Large rational coefficient arrays stay on disk.
+    // Ternary records are independent of overall bounds, so consider them first.
+    let mut order=Vec::new();
+    for (rational,p) in files {
+        let bytes=fs::read(&p)?;
+        let key=if rational {
+            let c:RationalCandidate=serde_json::from_slice(&bytes)?;
+            let nonternary=fmm::f3lift::classify_rational(&c.terms)!=fmm::f3lift::RationalClass::Ternary;
+            let nnz=c.terms.iter().flatten().flatten().filter(|&&(n,_)|n!=0).count();
+            (nonternary,c.terms.len(),nnz,c.sha256)
+        }else{
+            let c:Candidate=serde_json::from_slice(&bytes)?;
+            let s=Scheme::parse(&c.scheme).map_err(anyhow::Error::msg)?;
+            (false,c.rank,crate::harvester::scheme_nnz(&s) as usize,c.sha256)
+        };
+        order.push((key,rational,p));
     }
-    rational_batch.sort_by(|a,b|a.2.rank().cmp(&b.2.rank()).then(a.1.sha256.cmp(&b.1.sha256)));
-    for (p,c,input) in &rational_batch{
-        let outcome=publish_rational(repo,&catalog,c,input,&mut staged,&mut bounds)?;
-        receipts.push((p.clone(),json!({"candidate":c.sha256,"format":input.fmt.to_string(),"rank":input.rank(),
-            "outcomes":[outcome],"checked_utc":telemetry::now()})));
+    order.sort_unstable();
+    let count=order.len();
+    let mut staged=Vec::new();let mut bounds=BTreeMap::new();let mut receipts=Vec::new();
+    for ((_,_,_,sha),rational,p) in order {
+        let raw=fs::read(&p)?;
+        let (c,s)=if rational {
+            let c:RationalCandidate=serde_json::from_slice(&raw)?;
+            if c.sha256!=sha{bail!("queue changed during publication");}
+            let input=c.validate()?;
+            if let Some(z)=crate::lifting::ternary_from_rational(&input,&c.terms)? {
+                // Older F2 harvesters placed ternary reconstructions in the rational queue.
+                (Candidate::new(&z,c.provenance)?,z)
+            }else{
+                let outcome=publish_rational(repo,&catalog,&c,&input,&mut staged,&mut bounds)?;
+                receipts.push((p,json!({"candidate":sha,"format":input.fmt.to_string(),"rank":input.rank(),
+                    "outcomes":[outcome],"checked_utc":telemetry::now()})));
+                continue;
+            }
+        }else{
+            let c:Candidate=serde_json::from_slice(&raw)?;
+            if c.sha256!=sha{bail!("queue changed during publication");}
+            let s=c.validate()?;
+            (c,s)
+        };
+        let mut outcomes=vec![publish_one(repo,&catalog,&c,&s,&mut staged,&mut bounds)?];
+        if let Some(t)=twin(&s)?{outcomes.push(publish_one(repo,&catalog,&c,&t,&mut staged,&mut bounds)?);}
+        receipts.push((p,json!({"candidate":sha,"format":c.format,"rank":c.rank,"outcomes":outcomes,"checked_utc":telemetry::now()})));
     }
     let commit=if staged.is_empty(){None}else{Some(push_verified(repo,&staged)?)};
     for (p,mut record) in receipts{
@@ -445,21 +496,29 @@ fn flush_to(root:&Path,test_remote:Option<&str>,verbose:bool)->Result<usize>{
         write_json(&q.join("done").join(p.file_name().context("missing queue filename")?),&record)?;
         fs::remove_file(p)?;
     }
-    println!("[catalog] processed {} candidate(s), published {} witness(es), RaD commit={}",batch.len()+rational_batch.len(),staged.len()/2,commit.as_deref().unwrap_or("none (no new bounds)"));
+    println!("[catalog] processed {} candidate(s), published {} witness(es), RaD commit={}",count,staged.len()/2,commit.as_deref().unwrap_or("none (no new bounds)"));
     Ok(staged.len()/2)
 }
 pub struct LivePublisher{stop:Option<Sender<()>>,worker:Option<thread::JoinHandle<()>>}
 impl LivePublisher{
     pub fn enabled(root:&Path,enabled:bool)->Option<Self>{
         if !enabled{return None;}
+        if std::env::var_os("A2_RUN_ID").is_some() {
+            eprintln!("[catalog] offline A2 runner, retaining the durable queue for host publication");
+            return None;
+        }
         match Self::start(root){Ok(p)=>Some(p),Err(e)=>{eprintln!("[catalog] worker unavailable; candidates will remain queued: {e:#}");None}}
     }
     pub fn start(root:&Path)->Result<Self>{
         let root=root.to_path_buf();let (tx,rx)=mpsc::channel();
         let worker=thread::Builder::new().name("ats-catalog-publisher".into()).spawn(move||{
+            let mut delay=30u64;
             loop{
-                if let Err(e)=flush(&root){eprintln!("[catalog] publication deferred; queue retained: {e:#}");}
-                match rx.recv_timeout(Duration::from_secs(30)){
+                if let Err(e)=flush(&root){
+                    eprintln!("[catalog] publication deferred; queue retained: {e:#}");
+                    delay=(delay*2).min(600);
+                }else{delay=30;}
+                match rx.recv_timeout(Duration::from_secs(delay)){
                     Err(mpsc::RecvTimeoutError::Timeout)=>continue,
                     _=>{if let Err(e)=flush(&root){eprintln!("[catalog] final publication deferred; run ats publish-catalog: {e:#}");}break;}
                 }

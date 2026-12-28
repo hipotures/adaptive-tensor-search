@@ -1673,6 +1673,12 @@ pub fn has_rational_header(text: &str) -> bool {
 
 /// Parse a standalone rational witness and check its exact tensor identity.
 pub fn verify_rational_text(text: &str) -> Result<(crate::scheme::Format, usize), String> {
+    let (fmt, terms) = parse_verified_rational(text)?;
+    Ok((fmt, terms.len()))
+}
+
+/// Parse and verify before exposing coefficients for recovery and classification.
+pub fn parse_verified_rational(text: &str) -> Result<(crate::scheme::Format, Vec<[Vec<(i64, i64)>; 3]>), String> {
     use crate::scheme::Format;
     let mut format = None;
     let mut rank = None;
@@ -1720,7 +1726,7 @@ pub fn verify_rational_text(text: &str) -> Result<(crate::scheme::Format, usize)
     if !verify_rational(&target, &terms) {
         return Err("exact rational tensor verification failed".into());
     }
-    Ok((fmt, terms.len()))
+    Ok((fmt, terms))
 }
 
 pub fn format_rational_scheme(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]], name: &str) -> String {

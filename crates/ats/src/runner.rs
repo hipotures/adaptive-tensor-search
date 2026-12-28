@@ -1,4 +1,5 @@
 //! Native CUDA orchestration. Budget accounting uses monotonic wall time.
+use crate::core::{source_revision,binary_digest};
 use crate::{Budget,WalkerState,catalog,duration,paired,core::{self,Arm,Case},policy::{Method,Observation,Policy,GlobalProgress,Dwell},telemetry::{self,Publisher}};
 use anyhow::{bail,Context,Result};
 use fmm::{gpu::{GpuCounters,GpuParams,GpuSearch},scheme::{Format,Ring,Scheme}};
@@ -11,6 +12,8 @@ use std::{collections::BTreeMap,fs,io::{BufRead,BufReader,Write},path::{Path,Pat
 struct Manifest{
     schema:u32,cases:Vec<Case>,methods:Vec<Method>,repeats:u32,budget:Budget,history:Option<PathBuf>,
     created_utc:String,source_revision:String,
+    #[serde(default)] binary_sha256:Option<String>,
+    #[serde(default)] input_hashes:BTreeMap<String,Vec<String>>,
     #[serde(default)] session:Option<Value>,
     #[serde(default)] rank_references:BTreeMap<String,Value>,
     #[serde(default)] plan:Option<crate::session::Plan>,
@@ -18,6 +21,7 @@ struct Manifest{
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Outcome{
     case:Case,method:Method,repeat:u32,seed:u64,start_hash:String,best_hash:String,
+    #[serde(default)] completion_wall_s:Option<f64>,
     best_rank:usize,time_to_target_s:Option<f64>,wall_s:f64,kernel_s:f64,verify_s:f64,train_ms:f64,
     launches:u64,flips:u64,reductions:u64,plus:u64,misses:u64,resets:u64,migrations:u64,reinitializations:u64,
     observations:usize,warm_observations:usize,attempt:PathBuf,training_sources:Vec<Value>,diagnostics:Value,
@@ -82,11 +86,6 @@ impl Pop{
 fn pretty<T:Serialize>(path:&Path,v:&T)->Result<()>{core::atomic_write(path,&serde_json::to_vec_pretty(v)?)}
 fn log<T:Serialize>(f:&mut fs::File,v:&T)->Result<()>{serde_json::to_writer(&mut *f,v)?;f.write_all(b"\n")?;f.flush()?;Ok(())}
 fn scheme_hash(s:&Scheme)->String{core::digest(s.to_text("ats","canonical serialization").as_bytes())}
-fn source_revision(root:&Path)->String{
-    std::process::Command::new("git").args(["rev-parse","HEAD"]).current_dir(root).output().ok().filter(|o|o.status.success())
-        .map(|o|String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_else(||"unknown".into())
-}
-fn family(s:&str)->String{s.chars().take_while(|c|!c.is_ascii_digit()).collect()}
 fn collect_results(dir:&Path,out:&mut Vec<PathBuf>)->Result<()>{
     for item in fs::read_dir(dir)?{let item=item?;let p=item.path();let ty=item.file_type()?;
         if ty.is_dir(){collect_results(&p,out)?;}else if ty.is_file()&&p.file_name().and_then(|n|n.to_str())==Some("result.json"){out.push(p);}
@@ -98,7 +97,7 @@ fn warm_history(path:Option<&Path>,case:&Case,method:Method,b:&Budget)->Result<(
     let mut observations=Vec::new();let mut sources=Vec::new();
     for p in paths{
         let r:Outcome=serde_json::from_slice(&fs::read(&p)?)?;
-        if r.case.ring!=case.ring||r.method!=method||r.case.suite!="training"||family(&r.case.format)==family(&case.format){continue;}
+        if r.case.ring!=case.ring||r.method!=method||r.case.suite!="training"||paired::family(&r.case.format)==paired::family(&case.format){continue;}
         let old=r.diagnostics["walker_state"].as_str().unwrap_or(if method==Method::Population{"population"}else if matches!(method,Method::Static|Method::StaticAdvanced){"continuous"}else{"restart"});
         if old!=effective_state(method,b)||r.diagnostics["reward_mode"].as_str().unwrap_or("local")!=b.reward.name(){continue;}
         if r.diagnostics["joint_mode"].as_str().unwrap_or("off")!="off"||r.diagnostics["migration_gap"].as_u64().unwrap_or(0)!=b.migration_gap as u64{continue;}
@@ -387,8 +386,9 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     publi.emit(d,"running");
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
-    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str,catalog_bound:Option<u64>,lift_reference:Option<u64>)->Result<Outcome>{
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,manifest:&Manifest,lift_reference:Option<u64>)->Result<Outcome>{
     let seed=b.seed.wrapping_add(repeat as u64);
+    let source_revision=&manifest.source_revision;
     let initial=c.load(root)?;
     let mut starts=vec![initial.clone()];
     for path in &b.extra_start{
@@ -396,7 +396,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         extra.seed=Some(path.clone());
         starts.push(extra.load(root)?);
     }
-    let start_hash=scheme_hash(&initial);
+    let seed_hashes=starts.iter().map(scheme_hash).collect::<Vec<_>>();
+    check_inputs(manifest,c,&seed_hashes)?;
+    let start_hash=seed_hashes[0].clone();
     let mut reseed_rank=lift_reference.map_or(initial.rank(),|r| initial.rank().min(r as usize));
     fs::create_dir_all(trial_dir)?;
     let attempt=PathBuf::from(format!("attempt-{}",telemetry::id()));let dir=trial_dir.join(&attempt);fs::create_dir(&dir)?;
@@ -448,22 +450,22 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let prov=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
             "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,
             "start_rank":initial.rank(),"start_hash":start_hash,
-            "seed_hashes":starts.iter().map(scheme_hash).collect::<Vec<_>>(),
+            "seed_hashes":seed_hashes,"binary_sha256":manifest.binary_sha256,
             "walker_state":effective_state(m,b),"budget":catalog::public_budget(json!(b))});
-        Some(crate::harvester::Harvester::start(crate::harvester::Config{
+        Some(crate::harvester::Harvester::start_at(crate::harvester::Config{
             root:root.to_path_buf(),
             out_dir:dir.join("harvest"),
             threads:b.lift_threads,
             f3_quad:b.f3_quad,
             ternary_only:b.ternary_only,
             publish_catalog:b.publish_catalog,
-            catalog_bound,
+            catalog_bound:lift_reference,
             provenance:prov,
             per_rank:crate::harvester::DEFAULT_PER_RANK,
             mod4_watermark:if b.worker_mod4{usize::MAX}else{crate::harvester::DEFAULT_MOD4_WATERMARK},
             ternary_budget:crate::harvester::DEFAULT_TERNARY_BUDGET,
             hensel_attempts:b.hensel_attempts,
-        })?)
+        },t0)?)
     }else{None};
     let mut lift_view=publi.filter(|p|p.harvest_view).map(|_|crate::harvest_view::View::default());
     if let (Some(h),Some(view))=(&harvester,&mut lift_view){
@@ -477,6 +479,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,0);
     loop{
         if campaign.join("STOP").exists()||Path::new(".a2/stop").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
+        if let Some(h)=&harvester{h.check()?;}
         let now=t0.elapsed().as_secs_f64();
         let (keep_search,decision)=time_control.check(now,last_improvement,initial.rank(),&gains);
         if decision{
@@ -592,7 +595,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                     if best.rank()<=c.target&&time_to_target.is_none(){time_to_target=Some(last_improvement);}
                     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","exact Rust verification").as_bytes())?;
                     log(&mut events,&json!({"rank":best.rank(),"wall_s":last_improvement,"kernel_s":kernel,"arm":arm,"sha256":scheme_hash(&best)}))?;
-                    if b.publish_catalog&&best.ring==Ring::ZT&&catalog_bound.is_none_or(|rank|(best.rank() as u64)<rank){
+                    if b.publish_catalog&&best.ring==Ring::ZT&&lift_reference.is_none_or(|rank|(best.rank() as u64)<rank){
                         let provenance=json!({"source_revision":source_revision,"campaign":campaign.file_name().and_then(|n|n.to_str()),
                             "case":c.id,"format":c.format,"policy":m.name(),"repeat":repeat,"seed":seed,"arm_seed":derived_seed,
                             "epoch":epoch,"arm":arm,"start_rank":initial.rank(),"start_hash":start_hash,
@@ -604,13 +607,15 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             }
             if let (Some(hv),Some(hr))=(harvester.as_ref(),b.harvest_rank){
                 if launches%b.harvest_every==0 || improved_pop{
-                    if let Ok(batch)=pop.g.all_schemes_ranked(true,b.harvest_min,hr){
+                    if r.best_rank<=hr {
+                        let batch=pop.g.all_schemes_ranked(true,b.harvest_min,hr)
+                            .map_err(anyhow::Error::msg).context("read best schemes for harvesting")?;
                         if !batch.is_empty(){hv.submit_batch(&batch,t0.elapsed().as_secs_f64());}
                     }
-                    if improved_pop{
-                        if let Ok(cur)=pop.g.all_schemes_ranked(false,b.harvest_min,hr){
-                            if !cur.is_empty(){hv.submit_batch(&cur,t0.elapsed().as_secs_f64());}
-                        }
+                    if improved_pop && r.best_rank<=hr {
+                        let cur=pop.g.all_schemes_ranked(false,b.harvest_min,hr)
+                            .map_err(anyhow::Error::msg).context("read current schemes for harvesting")?;
+                        if !cur.is_empty(){hv.submit_batch(&cur,t0.elapsed().as_secs_f64());}
                     }
                 }
             }
@@ -673,11 +678,14 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     if launches==0{bail!("trial exhausted budget before any GPU launch");}
     let v0=Instant::now();best.verify().map_err(anyhow::Error::msg)?;verify+=v0.elapsed().as_secs_f64();
     let wall=t0.elapsed().as_secs_f64();
+    let mut completion_wall_s=wall;
     let harvest_summary=if let (Some(mut hv),Some(hr))=(harvester.take(),b.harvest_rank){
         if (b.harvest_min..=hr).contains(&best.rank()){hv.submit_batch(std::slice::from_ref(&best),wall);}
-        let snap=hv.finish(hr,b.harvest_drain);
+        let snap=hv.finish(hr,b.harvest_drain)?;
+        let finished_at=Instant::now();
+        completion_wall_s=finished_at.duration_since(t0).as_secs_f64();
         if let Some(view)=&mut lift_view{
-            dashboard.harvest_data=view.sample(&snap,t0,Instant::now(),best.rank(),last_improvement,lift_reference,seed,
+            dashboard.harvest_data=view.sample(&snap,t0,finished_at,best.rank(),last_improvement,lift_reference,seed,
                 reinit.saturating_sub(state.resident_contexts as u64),true);
         }
         dashboard.sync_harvester(m.name(),&snap);
@@ -688,6 +696,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut final_diagnostics=policy.diagnostics();
     if let Some(snap)=&harvest_summary{
         final_diagnostics["harvester"]=json!(snap);
+        final_diagnostics["harvester"]["verified_zt_per_min"]=json!(60.0*snap.lifted_zt as f64/completion_wall_s);
+        final_diagnostics["harvester"]["tests_per_s"]=json!(snap.tested as f64/completion_wall_s);
+        final_diagnostics["harvester"]["best_zt_rank"]=json!(snap.buckets.iter().find(|(_,b)|b[3]>0).map(|(&r,_)|r));
     }
     let budget_row=time_control.row(m,wall,last_improvement,initial.rank(),&gains);
     final_diagnostics["time_budget"]=budget_row.clone();
@@ -716,7 +727,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     final_diagnostics["state"]=json!(state);
     final_diagnostics["estimated_resident_upper_bytes"]=json!(estimated_bytes);
     final_diagnostics["walkers_per_context"]=json!(if m==Method::Population{b.walkers/4}else{b.walkers});
-    let outcome=Outcome{case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
+    let outcome=Outcome{completion_wall_s:Some(completion_wall_s),case:c.clone(),method:m,repeat,seed,start_hash,best_hash:scheme_hash(&best),
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms+time_control.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
@@ -773,18 +784,22 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
     }
     crate::time_budget::pin(&mut budget,&run)?;
     let mut rank_references=BTreeMap::new();
+    let mut input_hashes=BTreeMap::new();
     if let Some(bytes)=&context.catalog{core::atomic_write(&run.join("inputs/rank-catalog.json"),bytes)?;}
     for c in &mut cases{
         let s=c.load(&root)?;
         let mut seen=std::collections::HashSet::from([s.fingerprint()]);
+        let mut hashes=vec![scheme_hash(&s)];
         for (i,path) in budget.extra_start.iter_mut().enumerate(){
             let mut extra=c.clone();
             extra.seed=Some(fs::canonicalize(&path)?);
             let scheme=extra.load(&root)?;
             if !seen.insert(scheme.fingerprint()){bail!("duplicate extra start {}",path.display());}
+            hashes.push(scheme_hash(&scheme));
             *path=run.join("inputs").join(format!("extra-{i:03}.scheme.txt"));
             core::atomic_write(path,scheme.to_text("extra","pinned campaign input").as_bytes())?;
         }
+        input_hashes.insert(c.id.clone(),hashes);
         let naive=Scheme::naive_in(s.fmt,s.ring).rank();
         let mut reference=crate::session::rank_reference(&c.format,c.ring,naive,context.catalog.as_deref())?;
         if budget.harvest_rank.is_some(){
@@ -796,16 +811,42 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
         c.seed=Some(path);
     }
-    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(&root),session:context.session,rank_references,plan:context.plan};
+    let manifest=Manifest{schema:1,cases,methods,repeats,budget,history,created_utc:telemetry::now(),source_revision:source_revision(),input_hashes,binary_sha256:Some(binary_digest()?),session:context.session,rank_references,plan:context.plan};
     pretty(&run.join("run.json"),&manifest)?;
     println!("Campaign directory: {}",run.display());
     execute(&root,&run,&manifest)
 }
+fn check_inputs(manifest:&Manifest,c:&Case,hashes:&[String])->Result<()> {
+    match manifest.input_hashes.get(&c.id) {
+        Some(expected) if expected==hashes => Ok(()),
+        None if hashes.len()==1 && manifest.binary_sha256.is_none() => Ok(()),
+        _ => bail!("campaign input digest mismatch for {}", c.id),
+    }
+}
 pub fn resume(root:&Path,run:&Path)->Result<()>{
     let root=fs::canonicalize(root)?;let run=fs::canonicalize(run)?;
-    let manifest:Manifest=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
+    let mut manifest:Manifest=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
     manifest.budget.validate()?;use_device(manifest.budget.device);
-    if manifest.schema!=1||manifest.source_revision!=source_revision(&root){bail!("resume requires the original source revision");}
+    if manifest.schema!=1||manifest.source_revision!=source_revision(){bail!("resume requires the original source revision");}
+    if let Some(digest)=&manifest.binary_sha256 {
+        if *digest!=binary_digest()?{bail!("resume requires the original ATS executable");}
+    }else if manifest.source_revision=="unknown"{bail!("unidentified legacy build cannot be resumed safely");}
+    for (i,path) in manifest.budget.extra_start.iter_mut().enumerate(){
+        *path=run.join("inputs").join(format!("extra-{i:03}.scheme.txt"));
+    }
+    for case in &mut manifest.cases{
+        if !mv_protocol::valid_id(&case.id){bail!("invalid case ID");}
+        case.seed=Some(run.join("inputs").join(format!("{}.scheme.txt",case.id)));
+    }
+    for case in &manifest.cases{
+        let mut hashes=vec![scheme_hash(&case.load(&root)?)];
+        for path in &manifest.budget.extra_start{
+            let mut extra=case.clone();
+            extra.seed=Some(path.clone());
+            hashes.push(scheme_hash(&extra.load(&root)?));
+        }
+        check_inputs(&manifest,case,&hashes)?;
+    }
     if run.join("STOP").exists(){bail!("remove STOP explicitly before resuming");}
     execute(&root,&run,&manifest)
 }
@@ -846,7 +887,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         "policies":manifest.methods.iter().map(|m|m.name()).collect::<Vec<_>>().join(", "),
                         "joint_mode":b.joint_mode.name(),"seed":b.seed.wrapping_add(repeat as u64).to_string(),
                         "budget_s":b.seconds,"quantum_s":b.quantum,"walkers":b.walkers,
-                        "walker_state":b.walker_state.name(),"reward":b.reward.name(),"repeat":repeat,
+                        "walker_state":if let [method]=manifest.methods.as_slice(){effective_state(*method,b).to_string()}else{format!("requested {}",b.walker_state.name())},"reward":b.reward.name(),"repeat":repeat,
                         "migration_gap":b.migration_gap,"catalog_publication":b.publish_catalog,
                         "campaign":run.file_name().and_then(|n|n.to_str()).unwrap_or("unknown")});
                     let mut def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
@@ -885,8 +926,8 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     if r.start_hash!=seed_hash||r.best_hash!=scheme_hash(&best)||best.rank()!=r.best_rank||best.fmt!=seed.fmt||best.ring!=seed.ring||r.case.ring!=c.ring||r.method!=method||r.repeat!=repeat{bail!("invalid completed result {}",result.display());}
                     if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;dashboard.restore_method(&saved,method.name());}
                     r
-                }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_ring_rank"].as_u64());
-                    match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound,lift_reference){
+                }else{
+                    match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,manifest,lift_reference){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
@@ -930,8 +971,14 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
             }
         }
     }
-    let mut report=String::from("# Adaptive Tensor Search results\n\n| Case | Ring | Repeat | Policy | Start | Best verified | Target | Wall s | Kernel s | Target s |\n|---|---|---:|---|---:|---:|---:|---:|---:|---:|\n");
-    for r in &all{report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.3} | {} |\n",r.case.id,r.case.ring.name(),r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s,r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into())));}
+    let mut report=String::from("# Adaptive Tensor Search results\n\nBest and target time refer to the search ring. Completion includes final harvest processing.\n\n| Case | Ring | Repeat | Policy | Start | Best | Target | Search s | Completion s | Kernel s | Target s | Best harvested Z_T |\n|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    for r in &all {
+        let completion=r.completion_wall_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"—".into());
+        let target=r.time_to_target_s.map(|t|format!("{t:.3}")).unwrap_or_else(||"censored".into());
+        let zt=r.diagnostics["harvester"]["best_zt_rank"].as_u64().map(|rank|rank.to_string()).unwrap_or_else(||"—".into());
+        report.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} | {:.3} | {completion} | {:.3} | {target} | {zt} |\n",
+            r.case.id,r.case.ring.name(),r.repeat,r.method.name(),r.case.start_rank,r.best_rank,r.case.target,r.wall_s,r.kernel_s));
+    }
     core::atomic_write(&run.join("summary.md"),report.as_bytes())?;
     println!("Completed {} trials. Results: {}",all.len(),run.join("summary.md").display());Ok(())
 }
@@ -947,7 +994,7 @@ pub fn collect_paired(root:&Path,config:paired::Collection,formats:Vec<Format>)-
     let _catalog=catalog::LivePublisher::enabled(&root,!config.no_publish_catalog);
     let collection_id=format!("ats-paired-{}",telemetry::id());
     let start=Instant::now();
-    let mut ds=paired::Dataset{schema:1,complete:false,source_revision:source_revision(&root),created_utc:telemetry::now(),
+    let mut ds=paired::Dataset{schema:1,complete:false,source_revision:source_revision(),created_utc:telemetry::now(),
         config:config.clone(),groups:vec![],wall_s:0.0,kernel_s:0.0};
     let publisher=if config.no_telemetry{None}else{match telemetry::configured_spool(){
         Ok(Some(spool))=>match {let mut d=telemetry::paired_definition(&collection_id);if let Some(session)=&config.session{d["session"]=session.clone();}Publisher::open_definition(&spool,d)}{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}},
@@ -1084,4 +1131,43 @@ mod telemetry_tests{
         assert_eq!(resumed.aggregate_lift().tested,1);
         assert_eq!(resumed.aggregate_lift().lifted,1);
     }
+}
+
+#[test]
+#[ignore = "requires an idle CUDA device"]
+fn isolated_gpu_harvest_round_trip() -> Result<()> {
+    use clap::Parser;
+    let root=std::env::temp_dir().join(format!("ats-roundtrip-{}",telemetry::id()));
+    fs::create_dir(&root)?;
+    let args=crate::Cli::try_parse_from(["ats","search","--ring","f2","--format","2x2x2",
+        "--seconds","1","--quantum","0.25","--walkers","128","--no-telemetry",
+        "--harvest-rank","8","--harvest-every","20","--worker-mod4","--ternary-only",
+        "--lift-threads","1","--harvest-drain","1","--no-publish-catalog"])?;
+    let crate::Cmd::Search{mut budget,..}=args.cmd else{unreachable!()};
+    budget.publish_catalog=false;
+    budget.validate()?;
+    let case=Case{id:"custom".into(),suite:"test".into(),ring:core::SearchRing::F2,
+        format:"2x2x2".into(),start_rank:8,target:7,seed:None};
+    let context=crate::session::RunContext{session:None,catalog:None,plan:None};
+    start(&root,vec![case],vec![Method::Static],1,None,budget,context)?;
+    let run=fs::read_dir(root.join("work/runs"))?.next().unwrap()?.path();
+    let result:Vec<Outcome>=serde_json::from_slice(&fs::read(run.join("summary.json"))?)?;
+    let r=&result[0];
+    let completion=r.completion_wall_s.unwrap();
+    assert!(completion>=r.wall_s);
+    let snap=&r.diagnostics["harvester"];
+    assert_eq!(snap["persistence"]["failures"],0);
+    assert!(snap["lifted_zt"].as_u64().unwrap()>0);
+    let per_min=60.0*snap["lifted_zt"].as_f64().unwrap()/completion;
+    assert!((snap["verified_zt_per_min"].as_f64().unwrap()-per_min).abs()<1e-8);
+    assert_eq!(r.diagnostics["walker_state"],"continuous");
+    crate::export::export(&run,&root.join("compact"),false)?;
+    assert!(root.join("compact/trials/custom/r000/static/best-zt.scheme.txt").is_file());
+    resume(&root,&run)?;
+    let mut m:Manifest=serde_json::from_slice(&fs::read(run.join("run.json"))?)?;
+    m.binary_sha256=Some("incorrect".into());
+    pretty(&run.join("run.json"),&m)?;
+    assert!(resume(&root,&run).unwrap_err().to_string().contains("executable"));
+    fs::remove_dir_all(&root)?;
+    Ok(())
 }

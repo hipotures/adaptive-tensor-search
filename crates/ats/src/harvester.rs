@@ -5,7 +5,7 @@
 //! verifies every characteristic-zero lift independently, optionally queues verified witnesses
 //! for catalog publication, and accounts CPU lifting time separately from GPU search budgets.
 
-use crate::{catalog, lifting, telemetry};
+use crate::{catalog, core, lifting::{self, Witness}, telemetry};
 use anyhow::{Context, Result};
 use fmm::{
     f3lift, lift,
@@ -95,6 +95,7 @@ pub struct HarvestQueue {
     seq: u64,
     pop_tick: u64,
     rr_cursor: usize,
+    last_fair_rank: usize,
     closed: bool,
     keep_rank: usize,
     drain_left: usize,
@@ -111,6 +112,7 @@ impl HarvestQueue {
             seq: 0,
             pop_tick: 0,
             rr_cursor: 0,
+            last_fair_rank: 0,
             closed: false,
             keep_rank: 0,
             drain_left: 0,
@@ -187,13 +189,18 @@ impl HarvestQueue {
         }
     }
 
-    /// Anti-starvation picker: lowest rank when draining; otherwise alternates between
-    /// the highest non-empty bucket (frontier protection) and round-robin across buckets
-    /// with mod-4/9/25 passes or fewer than 16 samples.
+    /// Every eighth live pop rotates across all ranks, even after long failure streaks.
+    /// The other turns favor the frontier and ranks with promising samples.
     pub fn pop_next(&mut self, by_rank: &BTreeMap<usize, [u64; 5]>) -> Option<HarvestItem> {
         let min_r = self.buckets.keys().next().copied()?;
         let chosen = if self.closed || self.buckets.len() == 1 {
             min_r
+        } else if self.pop_tick % 8 == 7 {
+            use std::ops::Bound::{Excluded, Unbounded};
+            let next = self.buckets.range((Excluded(self.last_fair_rank), Unbounded))
+                .next().map_or(min_r, |(&r, _)| r);
+            self.last_fair_rank = next;
+            next
         } else if (self.pop_tick & 1) == 0 {
             *self.buckets.keys().next_back().unwrap()
         } else {
@@ -227,6 +234,8 @@ impl HarvestQueue {
 pub struct HarvestSnapshot {
     #[serde(skip)]
     pub details: crate::harvest_view::Summary,
+    #[serde(default)]
+    pub persistence: Persistence,
     pub submitted: u64,
     pub evicted: u64,
     pub rejected_full: u64,
@@ -265,6 +274,7 @@ pub struct Config {
 
 #[derive(Default)]
 struct SharedCounters {
+    persistence: Persistence,
     events: Option<crate::harvest_view::Events>,
     best_zt_seed: Option<Scheme>,
     submitted: u64,
@@ -313,11 +323,17 @@ pub struct Harvester {
     queue: Arc<(Mutex<HarvestQueue>, Condvar)>,
     counters: Arc<Mutex<SharedCounters>>,
     workers: Vec<JoinHandle<()>>,
+    log: Arc<Mutex<fs::File>>,
     finished: bool,
 }
 
 impl Harvester {
+    #[cfg(test)]
     pub fn start(cfg: Config) -> Result<Self> {
+        Self::start_at(cfg, Instant::now())
+    }
+
+    pub fn start_at(cfg: Config, start: Instant) -> Result<Self> {
         fs::create_dir_all(cfg.out_dir.join("lifted"))?;
         fs::create_dir_all(cfg.out_dir.join("mod4"))?;
         let log_file = OpenOptions::new()
@@ -331,27 +347,24 @@ impl Harvester {
             Condvar::new(),
         ));
         let counters = Arc::new(Mutex::new(SharedCounters::default()));
-        let write_state = Arc::new(Mutex::new(HashMap::<(Format, usize), (usize, usize, u64, u32)>::new()));
+        let write_state = Arc::new(Mutex::new(Retention::default()));
         let threads = cfg.threads.max(1);
-        let mut workers = Vec::with_capacity(threads);
+        let mut h = Self {
+            queue, counters, workers:Vec::with_capacity(threads),log,finished:false,
+        };
 
         for _ in 0..threads {
-            let queue = queue.clone();
-            let counters = counters.clone();
-            let log = log.clone();
+            let queue = h.queue.clone();
+            let counters = h.counters.clone();
+            let log = h.log.clone();
             let write_state = write_state.clone();
             let cfg = cfg.clone();
-            workers.push(thread::Builder::new().name("ats-harvester".into()).spawn(move || {
-                worker_loop(cfg, queue, counters, log, write_state);
+            h.workers.push(thread::Builder::new().name("ats-harvester".into()).spawn(move || {
+                worker_loop(cfg, queue, counters, log, write_state, start);
             })?);
         }
 
-        Ok(Self {
-            queue,
-            counters,
-            workers,
-            finished: false,
-        })
+        Ok(h)
     }
 
     #[cfg(test)]
@@ -382,7 +395,7 @@ impl Harvester {
                 dup += 1;
                 continue;
             }
-            candidates.push((s.clone(), fp, scheme_nnz(s)));
+            candidates.push((s, fp, scheme_nnz(s)));
         }
 
         // Phase 1: check active_fps + seen_fps (in-flight/completed) and precheck need under lock,
@@ -405,11 +418,11 @@ impl Harvester {
         let mut ready = Vec::with_capacity(to_precheck.len());
         for (s, fp, nnz, need_mod4) in to_precheck {
             let prechecked = if need_mod4 {
-                Some(lift::general_mod4(&s))
+                Some(lift::general_mod4(s))
             } else {
                 None
             };
-            ready.push((s, fp, nnz, prechecked));
+            ready.push((s.clone(), fp, nnz, prechecked));
         }
 
         // Phase 3: re-lock queue (then counters for seen_fps check) and insert scored items.
@@ -462,6 +475,7 @@ impl Harvester {
         let mut c = self.counters.lock().unwrap();
         HarvestSnapshot {
             details: c.events.as_mut().map(|events| events.snapshot(Instant::now())).unwrap_or_default(),
+            persistence: c.persistence.clone(),
             submitted: c.submitted,
             evicted: c.evicted,
             rejected_full: c.rejected_full,
@@ -483,22 +497,36 @@ impl Harvester {
         }
     }
 
-    pub fn finish(&mut self, keep_rank: usize, max_drain: usize) -> HarvestSnapshot {
+    pub fn check(&self) -> Result<()> {
+        self.counters.lock().map_err(|_|anyhow::anyhow!("lift counter lock poisoned"))?.persistence.check()?;
+        if !self.finished && self.workers.iter().any(JoinHandle::is_finished) {
+            anyhow::bail!("lift worker stopped before shutdown");
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, keep_rank: usize, max_drain: usize) -> Result<HarvestSnapshot> {
         if !self.finished {
             self.finished = true;
             {
                 let (m, cv) = &*self.queue;
-                let mut q = m.lock().unwrap();
+                let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
                 q.closed = true;
                 q.keep_rank = keep_rank;
                 q.drain_left = max_drain;
                 cv.notify_all();
             }
             for w in self.workers.drain(..) {
-                let _ = w.join();
+                if w.join().is_err() {
+                    let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+                    c.persistence.error("lift worker panicked".into());
+                }
             }
         }
-        self.snapshot()
+        self.log.lock().map_err(|_|anyhow::anyhow!("lift journal lock poisoned"))?
+            .sync_all().context("flush lift journal")?;
+        self.check()?;
+        Ok(self.snapshot())
     }
 }
 
@@ -510,68 +538,88 @@ impl Drop for Harvester {
     }
 }
 
-fn allow_mod4(
-    ws: &Mutex<HashMap<(Format, usize), (usize, usize, u64, u32)>>,
-    fmt: Format,
-    rank: usize,
-) -> bool {
-    let mut m = ws.lock().unwrap();
-    let e = m.entry((fmt, rank)).or_insert((0, 0, u64::MAX, u32::MAX));
-    if e.0 < DEFAULT_MAX_MOD4_FILES {
-        e.0 += 1;
-        true
-    } else {
-        false
-    }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Persistence {
+    pub saved: u64,
+    pub enqueued: u64,
+    pub capped: u64,
+    pub failures: u64,
+    pub first_error: Option<String>,
 }
 
-fn allow_lifted(
-    ws: &Mutex<HashMap<(Format, usize), (usize, usize, u64, u32)>>,
-    fmt: Format,
-    rank: usize,
-    den: u64,
-    nnz: u32,
-) -> bool {
-    let mut m = ws.lock().unwrap();
-    let e = m.entry((fmt, rank)).or_insert((0, 0, u64::MAX, u32::MAX));
-    let strict = den < e.2 || nnz < e.3;
-    if den < e.2 {
-        e.2 = den;
-    }
-    if nnz < e.3 {
-        e.3 = nnz;
-    }
-    if strict || e.1 < DEFAULT_MAX_LIFTED_FILES {
-        e.1 += 1;
-        true
-    } else {
-        false
-    }
-}
-
-fn ternary_from_rational(input: &Scheme, terms: &lifting::RationalTerms) -> Option<Scheme> {
-    let mut scheme = Scheme {
-        fmt: input.fmt,
-        ring: Ring::ZT,
-        terms: vec![[0; 3]; terms.len()],
-        neg: vec![[0; 3]; terms.len()],
-        two: Vec::new(),
-    };
-    for (t, term) in terms.iter().enumerate() {
-        for (d, factor) in term.iter().enumerate() {
-            for (i, &(num, den)) in factor.iter().enumerate() {
-                if num == den {
-                    scheme.terms[t][d] |= 1u128 << i;
-                } else if num == -den {
-                    scheme.neg[t][d] |= 1u128 << i;
-                } else if num != 0 {
-                    return None;
-                }
-            }
+impl Persistence {
+    fn error(&mut self, message: String) {
+        self.failures += 1;
+        if self.first_error.is_none() {
+            eprintln!("[harvester] {message}");
+            self.first_error = Some(message);
         }
     }
-    scheme.verify().ok()?;
-    Some(scheme)
+
+    fn check(&self) -> Result<()> {
+        if let Some(message) = &self.first_error {
+            anyhow::bail!("harvest failed ({}) saved={} enqueued={}: {message}",
+                self.failures, self.saved, self.enqueued);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Retention {
+    modular: HashMap<(Format, usize), usize>,
+    exact: HashMap<(Format, usize, &'static str), (usize, u64, u32)>,
+}
+
+impl Retention {
+    /// Hold only the writer lock. A failed durable write consumes no retention slot.
+    fn save(&mut self, fmt: Format, rank: usize, class: &'static str, den: u64, nnz: u32,
+            write: impl FnOnce() -> Result<()>) -> Result<bool> {
+        let e = self.exact.entry((fmt, rank, class)).or_insert((0, u64::MAX, u32::MAX));
+        if e.0 >= DEFAULT_MAX_LIFTED_FILES && den >= e.1 && nnz >= e.2 {
+            return Ok(false);
+        }
+        write()?;
+        e.0 += 1;
+        e.1 = e.1.min(den);
+        e.2 = e.2.min(nnz);
+        Ok(true)
+    }
+}
+
+fn lift_item(cfg: &Config, item: &HarvestItem) -> Result<(bool, bool, Option<Witness>)> {
+    let s = &item.scheme;
+    s.verify().map_err(anyhow::Error::msg).context("invalid finite-field candidate")?;
+    if matches!(s.ring, Ring::F3 | Ring::F5) {
+        let r = f3lift::f3_support_lift_attempts(s, cfg.hensel_attempts, cfg.f3_quad);
+        let witness = r.rational.map(|q| lifting::verified_witness(s, q)).transpose()?;
+        return Ok((r.supp_mod9 || r.full_mod9, r.exact_zt, witness));
+    }
+    anyhow::ensure!(s.ring == Ring::F2, "expected a finite-field candidate");
+    let (gen4, full) = if item.prechecked_gen4 == Some(false) {
+        return Ok((false, false, None));
+    } else if cfg.ternary_only {
+        (item.prechecked_gen4.unwrap_or_else(|| lift::general_mod4(s)), lift::HenselOutcome::NoReconstruction)
+    } else {
+        lift::general_mod4_and_hensel(s, cfg.hensel_attempts, item.fp)
+    };
+    if !gen4 { return Ok((false, false, None)); }
+    let tr = lift::ternary_lift(s, cfg.ternary_budget, item.fp);
+    let mut witness = None;
+    if let Some(zt) = tr.lifted {
+        zt.verify().map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(zt.ring == Ring::ZT && zt.fmt == s.fmt && zt.rank() == s.rank(), "invalid ternary lift");
+        witness = Some(Witness::Ternary(zt));
+    } else if !cfg.ternary_only {
+        let h = match lift::hensel_support_rational(s, cfg.hensel_attempts, item.fp) {
+            ok @ lift::HenselOutcome::Lifted { .. } => ok,
+            _ => full,
+        };
+        if let lift::HenselOutcome::Lifted { terms, .. } = h {
+            witness = Some(lifting::verified_witness(s, lifting::convert_hensel(terms)?)?);
+        }
+    }
+    Ok((true, tr.mod4_consistent, witness))
 }
 
 fn worker_loop(
@@ -579,7 +627,8 @@ fn worker_loop(
     queue: Arc<(Mutex<HarvestQueue>, Condvar)>,
     counters: Arc<Mutex<SharedCounters>>,
     log: Arc<Mutex<fs::File>>,
-    write_state: Arc<Mutex<HashMap<(Format, usize), (usize, usize, u64, u32)>>>,
+    write_state: Arc<Mutex<Retention>>,
+    start: Instant,
 ) {
     loop {
         let item = {
@@ -610,207 +659,101 @@ fn worker_loop(
         let s = &item.scheme;
         let rank = s.rank();
         let name = format!("{}_r{}_{:016x}", s.fmt, rank, item.fp);
-        let mut gen4 = false;
-        let mut tern4 = false;
-        let mut lifted_zt = false;
-        let mut lifted_z_only = false;
-        let mut lifted_q_only = false;
-        let mut lifted_any = false;
-        let mut coeff_class: Option<&'static str> = None;
-        let mut best_den: Option<u64> = None;
-        let mut verified_nnz = None;
-        let mut witness_ring: Option<&'static str> = None;
-
-        if matches!(s.ring, Ring::F3 | Ring::F5) {
-            let r = f3lift::f3_support_lift_attempts(s, cfg.hensel_attempts, cfg.f3_quad);
-            gen4 = r.supp_mod9 || r.full_mod9;
-            tern4 = r.exact_zt;
-            if gen4 && allow_mod4(&write_state, s.fmt, rank) {
-                let _ = fs::write(
-                    cfg.out_dir.join("mod4").join(format!("{name}.scheme.txt")),
-                    s.to_text(&name, "ats harvest mod-p^2"),
-                );
+        let (gen4, tern4, witness) = match lift_item(&cfg, &item) {
+            Ok(result) => result,
+            Err(e) => {
+                counters.lock().unwrap().persistence.error(format!("{name}: {e:#}"));
+                return;
             }
-            if let Some(q) = r.rational {
-                if lifting::verify_rational(s, &q).is_ok() {
-                    let cls = f3lift::classify_rational(&q);
-                    coeff_class = Some(cls.as_str());
-                    if cls == f3lift::RationalClass::Ternary {
-                        if let Some(zt) = ternary_from_rational(s, &q) {
-                            lifted_zt = true;
-                            lifted_any = true;
-                            best_den = Some(1);
-                            witness_ring = Some("ZT");
-                            let zt_nnz = scheme_nnz(&zt);
-                            verified_nnz = Some(zt_nnz);
-                            if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
-                                let _ = fs::write(
-                                    cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
-                                    zt.to_text(&format!("{name}_zt"), "ats verified harvest lift"),
-                                );
-                            }
-                            if cfg.publish_catalog
-                                && cfg.catalog_bound.is_none_or(|b| (rank as u64) < b)
-                            {
-                                let mut prov = cfg.provenance.clone();
-                                prov["source"] = json!("harvester");
-                                prov["lift_input_ring"] = json!(s.ring.name());
-                                prov["harvest_wall_s"] = json!(item.wall_s);
-                                let _ = catalog::enqueue(&cfg.root, &zt, prov);
-                            }
-                        }
-                    } else {
-                        let is_int = cls == f3lift::RationalClass::Integer;
-                        let den = if is_int { 1 } else { r.max_den.unsigned_abs().max(1) };
-                        lifted_z_only = is_int;
-                        lifted_q_only = !is_int;
-                        lifted_any = true;
-                        best_den = Some(den);
-                        witness_ring = Some(if is_int { "Z" } else { "Q" });
-                        let q_nnz = q
-                            .iter()
-                            .map(|t| {
-                                t[0].iter()
-                                    .chain(&t[1])
-                                    .chain(&t[2])
-                                    .filter(|&&(p, _)| p != 0)
-                                    .count()
-                            })
-                            .sum::<usize>() as u32;
-                        verified_nnz = Some(q_nnz);
-                        if allow_lifted(&write_state, s.fmt, rank, den, q_nnz) {
-                            let _ = fs::write(
-                                cfg.out_dir.join("lifted").join(format!("{name}_q.scheme.txt")),
-                                lifting::rational_text(s, &q, &format!("{name}_q")),
-                            );
-                        }
-                        if cfg.publish_catalog {
-                            let mut prov = cfg.provenance.clone();
-                            prov["source"] = json!("harvester");
-                            prov["lift_input_ring"] = json!(s.ring.name());
-                            prov["harvest_wall_s"] = json!(item.wall_s);
-                            let _ = catalog::enqueue_rational(&cfg.root, s, &q, prov);
-                        }
-                    }
-                }
-            }
-        } else if s.ring == Ring::F2 {
-            let (g4, full_opt) = if item.prechecked_gen4 == Some(false) {
-                (false, None)
-            } else if cfg.ternary_only {
-                (item.prechecked_gen4.unwrap_or_else(|| lift::general_mod4(s)), None)
-            } else {
-                let (g, h) = lift::general_mod4_and_hensel(s, cfg.hensel_attempts, item.fp);
-                (g, Some(h))
-            };
-            gen4 = g4;
-            if gen4 && allow_mod4(&write_state, s.fmt, rank) {
-                let _ = fs::write(
-                    cfg.out_dir.join("mod4").join(format!("{name}.scheme.txt")),
-                    s.to_text(&name, "ats harvest mod-4"),
-                );
-            }
-            if gen4 {
-                let tr = lift::ternary_lift(s, cfg.ternary_budget, item.fp);
-                tern4 = tr.mod4_consistent;
-                if let Some(zt) = tr.lifted {
-                    if zt.verify().is_ok() && zt.ring == Ring::ZT && zt.fmt == s.fmt && zt.rank() == rank {
-                        lifted_zt = true;
-                        lifted_any = true;
-                        coeff_class = Some(f3lift::RationalClass::Ternary.as_str());
-                        best_den = Some(1);
-                        witness_ring = Some("ZT");
-                        let zt_nnz = scheme_nnz(&zt);
-                        verified_nnz = Some(zt_nnz);
-                        if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
-                            let _ = fs::write(
-                                cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
-                                zt.to_text(&format!("{name}_zt"), "ats verified harvest lift"),
-                            );
-                        }
-                        if cfg.publish_catalog
-                            && cfg.catalog_bound.is_none_or(|b| (rank as u64) < b)
-                        {
-                            let mut prov = cfg.provenance.clone();
-                            prov["source"] = json!("harvester");
-                            prov["lift_input_ring"] = json!("F2");
-                            prov["harvest_wall_s"] = json!(item.wall_s);
-                            let _ = catalog::enqueue(&cfg.root, &zt, prov);
-                        }
-                    }
-                } else if !cfg.ternary_only {
-                    let h = match lift::hensel_support_rational(s, cfg.hensel_attempts, item.fp) {
-                        ok @ lift::HenselOutcome::Lifted { .. } => ok,
-                        _ => full_opt.unwrap_or(lift::HenselOutcome::NoReconstruction),
-                    };
-                    if let lift::HenselOutcome::Lifted { den, terms } = h {
-                        let converted: Result<lifting::RationalTerms> = terms
-                            .into_iter()
-                            .map(|term| {
-                                let mut out: [Vec<(i64, i64)>; 3] = Default::default();
-                                for (dst, src) in out.iter_mut().zip(term) {
-                                    for (n, d) in src {
-                                        dst.push((n, i64::try_from(d)?));
-                                    }
-                                }
-                                Ok(out)
-                            })
-                            .collect();
-                        if let Ok(q) = converted {
-                            if lifting::verify_rational(s, &q).is_ok() {
-                                let cls = f3lift::classify_rational(&q);
-                                coeff_class = Some(cls.as_str());
-                                match cls {
-                                    f3lift::RationalClass::Ternary => {
-                                        lifted_zt = true;
-                                        witness_ring = Some("ZT");
-                                    }
-                                    f3lift::RationalClass::Integer => {
-                                        lifted_z_only = true;
-                                        witness_ring = Some("Z");
-                                    }
-                                    f3lift::RationalClass::Rational => {
-                                        lifted_q_only = true;
-                                        witness_ring = Some("Q");
-                                    }
-                                }
-                                lifted_any = true;
-                                best_den = Some(den);
-                                let q_nnz = q
-                                    .iter()
-                                    .map(|t| {
-                                        t[0].iter()
-                                            .chain(&t[1])
-                                            .chain(&t[2])
-                                            .filter(|&&(p, _)| p != 0)
-                                            .count()
-                                    })
-                                    .sum::<usize>() as u32;
-                                verified_nnz = Some(q_nnz);
-                                if allow_lifted(&write_state, s.fmt, rank, den, q_nnz) {
-                                    let _ = fs::write(
-                                        cfg.out_dir.join("lifted").join(format!("{name}_q.scheme.txt")),
-                                        lifting::rational_text(s, &q, &format!("{name}_q")),
-                                    );
-                                }
-                                if cfg.publish_catalog {
-                                    let mut prov = cfg.provenance.clone();
-                                    prov["source"] = json!("harvester");
-                                    prov["lift_input_ring"] = json!("F2");
-                                    prov["harvest_wall_s"] = json!(item.wall_s);
-                                    let _ = catalog::enqueue_rational(&cfg.root, s, &q, prov);
-                                }
-                            }
-                        }
-                    }
+        };
+        let mut errors = Vec::new();
+        let mut saved = false;
+        let mut enqueued = false;
+        let mut capped = false;
+        if gen4 {
+            let mut state = write_state.lock().unwrap();
+            let count = state.modular.entry((s.fmt, rank)).or_default();
+            if *count < DEFAULT_MAX_MOD4_FILES {
+                let path = cfg.out_dir.join("mod4").join(format!("{name}.scheme.txt"));
+                match core::atomic_write(&path, s.to_text(&name, "ats harvest mod-p^2").as_bytes()) {
+                    Ok(()) => *count += 1,
+                    Err(e) => errors.push(format!("save {}: {e:#}", path.display())),
                 }
             }
         }
 
+        let mut verified_nnz = None;
+        let mut witness_ring = None;
+        let mut best_den = None;
+        let mut coeff_class = None;
+        let mut witness_sha256 = None;
+        if let Some(w) = &witness {
+            use f3lift::RationalClass;
+            let (class, den, nnz, suffix) = match w {
+                Witness::Ternary(z) => (RationalClass::Ternary, 1, scheme_nnz(z), "zt"),
+                Witness::Rational(q) => {
+                    let den = q.iter().flatten().flatten().map(|&(_, d)|d as u64).max().unwrap_or(1);
+                    let nnz = q.iter().flatten().flatten().filter(|&&(n, _)| n != 0).count() as u32;
+                    (f3lift::classify_rational(q), den, nnz, "q")
+                }
+            };
+            let ring = match class {
+                RationalClass::Ternary => "ZT",
+                RationalClass::Integer => "Z",
+                RationalClass::Rational => "Q",
+            };
+            witness_ring = Some(ring);
+            coeff_class = Some(class.as_str());
+            best_den = Some(den);
+            verified_nnz = Some(nnz);
+            let result = write_state.lock().unwrap().save(s.fmt, rank, ring, den, nnz, || {
+                let label = format!("{name}_{suffix}");
+                let path = cfg.out_dir.join("lifted").join(format!("{label}.scheme.txt"));
+                let text = match w {
+                    Witness::Ternary(z) => z.to_text(&label, "ats verified harvest lift"),
+                    Witness::Rational(q) => lifting::rational_text(s, q, &label),
+                };
+                core::atomic_write(&path, text.as_bytes()).with_context(||path.display().to_string())?;
+                witness_sha256 = Some(core::digest(text.as_bytes()));
+                if matches!(w, Witness::Rational(_)) {
+                    let input = cfg.out_dir.join("mod4").join(format!("{name}.scheme.txt"));
+                    if !input.is_file() {
+                        core::atomic_write(&input, s.to_text(&name, "ats rational lift input").as_bytes())?;
+                    }
+                }
+                Ok(())
+            });
+            match result {
+                Ok(written) => { saved = written; capped = !written; }
+                Err(e) => errors.push(format!("save {name}: {e:#}")),
+            }
+            // Always attempt both independent copies, even on a failed local write.
+            if cfg.publish_catalog && (ring != "ZT" || cfg.catalog_bound.is_none_or(|b| (rank as u64) < b)) {
+                let mut prov = cfg.provenance.clone();
+                prov["source"] = json!("harvester");
+                prov["lift_input_ring"] = json!(s.ring.name());
+                prov["harvest_wall_s"] = json!(item.wall_s);
+                let result = match w {
+                    Witness::Ternary(z) => catalog::enqueue(&cfg.root, z, prov),
+                    Witness::Rational(q) => catalog::enqueue_rational(&cfg.root, s, q, prov),
+                };
+                match result {
+                    Ok(new) => enqueued = new,
+                    Err(e) => errors.push(format!("enqueue {name}: {e:#}")),
+                }
+            }
+        }
+        let lifted_zt = witness_ring == Some("ZT");
+        let lifted_z_only = witness_ring == Some("Z");
+        let lifted_q_only = witness_ring == Some("Q");
+        let lifted_any = witness.is_some();
         let elapsed = t0.elapsed().as_secs_f64();
         let entry = json!({
             "time": telemetry::now(),
             "wall_s": item.wall_s,
+            "completed_wall_s": start.elapsed().as_secs_f64(),
+            "saved": saved, "capped": capped, "enqueued": enqueued, "errors": errors,
+            "witness_sha256": witness_sha256,
             "ring": s.ring.name(),
             "format": s.fmt.to_string(),
             "rank": rank,
@@ -827,15 +770,19 @@ fn worker_loop(
             "max_den": best_den,
             "lift_ms": elapsed * 1e3,
         });
-        if let Ok(mut f) = log.lock() {
-            let _ = writeln!(f, "{entry}");
+        if let Err(e) = writeln!(log.lock().unwrap(), "{entry}") {
+            errors.push(format!("write lift.jsonl: {e}"));
         }
 
         let mut c = counters.lock().unwrap();
+        c.persistence.saved += saved as u64;
+        c.persistence.capped += capped as u64;
+        c.persistence.enqueued += enqueued as u64;
+        for error in errors { c.persistence.error(error); }
         if let Some(events) = &mut c.events {
             events.record(Instant::now(), rank, witness_ring, verified_nnz);
         }
-        if lifted_zt && s.ring == Ring::F2 && c.best_zt_seed.as_ref().is_none_or(|old| rank < old.rank()) {
+        if lifted_zt && (saved || enqueued) && s.ring == Ring::F2 && c.best_zt_seed.as_ref().is_none_or(|old| rank < old.rank()) {
             c.best_zt_seed = Some(s.clone());
         }
         c.tested += 1;
@@ -913,7 +860,7 @@ mod tests {
         // Duplicate f3 should be deduplicated.
         let (ins, skp) = h.submit_batch(&[f3.clone(), f3, f5], 1.25);
         assert_eq!((ins, skp), (2, 0));
-        let snap = h.finish(10, 10);
+        let snap = h.finish(10, 10).unwrap();
         assert_eq!(snap.submitted, 2);
         assert_eq!(snap.duplicates, 1);
         assert_eq!(snap.tested, 2);
@@ -955,10 +902,11 @@ mod tests {
             let seed = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F2);
             assert!(h.better_zt_seed(9).is_none());
             h.submit_batch(std::slice::from_ref(&seed), 0.1);
-            let snap = h.finish(8, 1);
+            let snap = h.finish(8, 1).unwrap();
             assert_eq!(snap.lifted_zt, 1);
             assert_eq!(h.better_zt_seed(9).unwrap().fingerprint(), seed.fingerprint());
             assert!(h.better_zt_seed(8).is_none());
+            assert_eq!(h.seen_count(), 1);
             fs::remove_dir_all(root).unwrap();
         }
     }
@@ -1014,3 +962,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod regression;

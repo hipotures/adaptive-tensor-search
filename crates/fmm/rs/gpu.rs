@@ -305,6 +305,25 @@ impl GpuSearch {
     /// Schemes of walks whose rank lies in `min_rank..=max_rank`, filtering `ranks[w]`
     /// before allocating or decoding `Scheme`s.
     pub fn all_schemes_ranked(&self, best: bool, min_rank: usize, max_rank: usize) -> Result<Vec<Scheme>, String> {
+        if min_rank > max_rank { return Ok(Vec::new()); }
+        // One rank per walk is much smaller than every lane of every slot.
+        // For sparse hits use the existing single-walk ABI. Keep the bulk path
+        // for dense populations to avoid thousands of synchronous copies.
+        if best && (min_rank != 0 || max_rank != usize::MAX) {
+            let ranks = self.best_ranks()?;
+            let hits: Vec<_> = ranks.iter().enumerate()
+                .filter(|&(_, &r)| r >= 0 && (min_rank..=max_rank).contains(&(r as usize)))
+                .collect();
+            if hits.len() <= (self.walks / 16).clamp(1, 128) {
+                return hits.into_iter().map(|(i, &rank)| {
+                    let s = self.best_scheme(i as i32)?;
+                    if s.rank() != rank as usize {
+                        return Err(format!("CUDA walk {i} rank {rank} disagrees with {} terms", s.rank()));
+                    }
+                    Ok(s)
+                }).collect();
+            }
+        }
         let per = self.slots * 3 * 32;
         let cells = self.walks * per;
         let mut ranks = vec![0i32; self.walks];
@@ -362,7 +381,9 @@ impl GpuSearch {
                     }
                 }
             }
-            debug_assert_eq!(scheme.rank(), r);
+            if scheme.rank() != r {
+                return Err(format!("CUDA walk {w} rank {r} disagrees with {} terms", scheme.rank()));
+            }
             out.push(scheme);
         }
         Ok(out)
@@ -546,6 +567,23 @@ mod tests {
                 assert_eq!(s.rank(), r.best_rank);
             }
         }
+    }
+
+    #[test]
+    fn gpu_sparse_rank_filter_matches_bulk() {
+        let seed=Scheme::naive_in(Format::parse("3x3x3").unwrap(),Ring::F3);
+        let mut g=GpuSearch::new(&seed,GpuParams{flags:11,..params(0,500,4)}).unwrap();
+        let best=g.step(20_000).unwrap().best_walk;
+        let s=g.best_scheme(best).unwrap();
+        assert!(s.rank()<seed.rank());
+        let mut inputs=vec![seed;64];
+        inputs[23]=s.clone();
+        let g=GpuSearch::new_multi(&inputs,GpuParams{flags:11,..params(0,500,4)}).unwrap();
+        assert!(g.all_schemes_ranked(true,0,s.rank()-1).unwrap().is_empty());
+        let sparse=g.all_schemes_ranked(true,s.rank(),s.rank()).unwrap();
+        assert_eq!(sparse.len(),1);
+        sparse[0].verify().unwrap();
+        assert_eq!(sparse[0].fingerprint(),g.all_schemes(true).unwrap()[23].fingerprint());
     }
 
     #[test]

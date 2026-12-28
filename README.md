@@ -184,13 +184,14 @@ git commit -m "Record ATS benchmark results"
 git push origin main
 ```
 
-The exporter independently verifies every input and final witness; it refuses to overwrite a destination or export files over 1 MiB.
+The exporter verifies the ordered pinned inputs and completed trial witnesses. It retains relative paths for all starts and the lowest-rank, sparsest retained lift in each of Z_T, Z-only and Q-only. Each trial's `verified_lifts` lists the files and digests. The exporter refuses to overwrite a destination or export files over 1 MiB. For older campaigns without recorded extra-seed hashes, export can verify the available inputs and record their current hashes. It cannot establish their original order independently.
+
+New run manifests include the build revision, executable SHA-256 and ordered input digests. Resume checks the executable and pinned seeds, including their order. Legacy runs reporting an unknown revision without an executable digest cannot resume. See [harvest timing and recovery](docs/HARVEST.md).
 
 ## Publish mathematical records to the live RaD catalog
 
 Publication is enabled by default for benchmark, search and collect-paired. The legacy `--publish-catalog` flag remains accepted on benchmark/search. Each newly verified incumbent
-is saved in a durable local queue; a Rust worker checks the queue every 30
-seconds and once at campaign exit. Only strict improvements over the current
+is saved in a durable local queue. A Rust worker checks every 30 seconds, backs off after failures and retries at campaign exit. A2 compute sandboxes retain the queue locally. The supervisor must run `ats --root STEP_DIR publish-catalog` on the host after each step. Only strict improvements over the current
 archived ternary rank (or first archived ternary witnesses strictly below the naive bound) are sent to RaD.
 The worker checks the fresh catalog and authoritative tracked scheme files,
 derives and verifies uu/ut and ug/gt twins, runs the existing independent
@@ -217,7 +218,7 @@ without GPU:
 
 ```bash
 target/release/ats publish-catalog
-# Recover completed archived trials (repeat --run for multiple campaigns):
+# Recover completed trials and their best retained lifts (repeat --run for multiple campaigns)
 target/release/ats publish-catalog --run work/runs/ats-EXAMPLE
 ```
 
