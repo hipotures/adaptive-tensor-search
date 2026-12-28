@@ -248,7 +248,7 @@ pub fn extend(d: &mut Value, ring: &str, reference: Option<u64>) {
     d["layout"].as_array_mut().unwrap().insert(0,json!({"title":"Verified lifts","panels":[
         {"title":"Ternary objective","columns":4,"widgets":["lift-zt","lift-delta","lift-per_min","lift-backlog"]},
         {"title":"Trial context","columns":4,"widgets":["lift-seed","lift-reseeds","lift-reference","lift-undrained"]},
-        {"title":"Search progress","columns":2,"widgets":["lift-rank","lift-age","lift-rate","lift-success","lift-by-rank","lift-cloud"]}
+        {"title":"Search progress","columns":3,"widgets":["lift-rank","lift-age","lift-rate","lift-success","lift-by-rank","lift-cloud"]}
     ]}));
 }
 
@@ -293,6 +293,9 @@ mod tests {
         let id = format!("ats-test-{}", telemetry::id());
         let mut d = telemetry::definition(&id, "Test sk10", &[Method::Static]);
         extend(&mut d, "F2", Some(418));
+        let panel = &d["layout"][0]["panels"][2];
+        assert_eq!(panel["columns"], 3);
+        assert_eq!(panel["widgets"].as_array().unwrap().len(), 6);
         let p = telemetry::Publisher::open_definition(spool, d).unwrap();
         let mut v = View::default();
         let start = Instant::now();

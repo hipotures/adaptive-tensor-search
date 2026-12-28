@@ -199,18 +199,18 @@ pub fn definition(id:&str,title:&str,methods:&[Method])->Value{
         "datasets":datasets,"widgets":widgets,"layout":[
         {"title":"Scientific objective","panels":[
             {"title":"Latest state","columns":4,"widgets":["kpi-best-rank","kpi-lifted-rank","kpi-throughput","kpi-verified-lifts"]},
-            {"title":"Rank vs cost","columns":2,"widgets":["rank-wall","rank-kernel","target-time","rank-time"]},
+            {"title":"Rank vs cost","columns":3,"widgets":["rank-wall","rank-kernel","target-time"]},
             {"title":"Trial outcomes","columns":1,"widgets":["summary"]}
         ]},
         {"title":"Search dynamics","panels":[
-            {"title":"Progress","columns":2,"widgets":["throughput","interval-throughput","plateau","dynamics-chart"]},
-            {"title":"Walker and GPU allocation","columns":2,"widgets":["distribution","allocation"]}
+            {"title":"Progress","columns":3,"widgets":["rank-time","plateau","dynamics-chart"]},
+            {"title":"Throughput and GPU allocation","columns":3,"widgets":["throughput","interval-throughput","allocation"]}
         ]},
         {"title":"Lifting & counters","panels":[
-            {"title":"Lifting funnel & rank yield","columns":2,"widgets":["lift-funnel-chart","rank-buckets-chart"]},
+            {"title":"Walker ranks and lift yield","columns":3,"widgets":["distribution","lift-funnel-chart","rank-buckets-chart"]},
             {"title":"Exact counters","columns":1,"widgets":["run-kpis-table"]}
         ]},
-        {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":2,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
+        {"title":"Adaptive controller","panels":[{"title":"Learning data","columns":3,"widgets":["observations","positive-labels","fits"]},{"title":"Model quality and cost","columns":3,"widgets":["auc","brier","training"]},{"title":"Feature importance","columns":3,"widgets":["importance-context","importance-action"]},{"title":"Diagnostics","columns":2,"widgets":["model-state","arms"]}]}
         ]})
 }
 /// Keep tensor identity first, even in a narrow experiment selector.
@@ -369,7 +369,7 @@ mod tests{
             for panel in section["panels"].as_array().unwrap(){
                 for id in panel["widgets"].as_array().unwrap(){
                     let widget=d["widgets"].as_array().unwrap().iter().find(|w|w["id"]==*id).unwrap();
-                    if widget["kind"]=="chart"{assert!(panel["columns"].as_u64().unwrap()>=2,"full-width chart {id}");}
+                    if widget["kind"]=="chart"{assert_eq!(panel["columns"],3,"desktop chart grid for {id}");}
                 }
             }
         }
