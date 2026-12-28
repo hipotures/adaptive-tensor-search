@@ -24,3 +24,4 @@ Use the [smoke build](../../docs/HARVEST.md) with Rust 1.99.1, CUDA 13.5.79 and 
 ## Step results
 
 - [01 · sk10 Hensel](results/01-sk10-hensel.md) reached verified ternary rank 416.
+- [02 · sk9 Hensel](results/02-sk9-hensel.md) reached verified ternary rank 306.
