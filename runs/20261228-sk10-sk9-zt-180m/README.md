@@ -25,3 +25,4 @@ Use the [smoke build](../../docs/HARVEST.md) with Rust 1.99.1, CUDA 13.5.79 and 
 
 - [01 · sk10 Hensel](results/01-sk10-hensel.md) reached verified ternary rank 416.
 - [02 · sk9 Hensel](results/02-sk9-hensel.md) reached verified ternary rank 306.
+- [03 · sk10 ternary only](results/03-sk10-ternary.md) tied rank 416 with 5,142 nonzeros. Step 05 will use ternary-only lifting and 335 [distinct rank-416 starts](seeds/sk10-r416.tar.gz).
