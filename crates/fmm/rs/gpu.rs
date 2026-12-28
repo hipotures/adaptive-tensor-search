@@ -58,6 +58,15 @@ unsafe extern "C" {
     fn fg_best_scores(h: *mut c_void, out: *mut i32) -> i32;
     fn fg_word_bytes(h: *mut c_void) -> i32;
     fn fg_get_all(h: *mut c_void, which: i32, out: *mut c_void, ranks: *mut i32) -> i32;
+    fn fg_take_returns(
+        h: *mut c_void,
+        out_terms: *mut c_void,
+        out_walks: *mut i32,
+        out_ranks: *mut i32,
+        cap: i32,
+        total_events: *mut i32,
+        captured: *mut i32,
+    ) -> i32;
     fn fg_copy_walks(h: *mut c_void, pairs: *const i32, n: i32) -> i32;
     fn fg_destroy(h: *mut c_void);
 }
@@ -378,6 +387,101 @@ impl GpuSearch {
             self.append_term(&mut scheme, [&c[..words], &c[words..2 * words], &c[2 * words..]]);
         }
         Ok(scheme)
+    }
+
+    /// Retrieve passive return-to-best samples captured during the previous `step()`.
+    /// Returns `(total_events, Vec<(walk_id, scheme)>)`.
+    pub fn take_returns(&self) -> Result<(usize, Vec<(i32, Scheme)>), String> {
+        const RET_CAP: usize = 1024;
+        let per = self.slots * 3 * 32;
+        let lanes = self.layout.words();
+        let wb = unsafe { fg_word_bytes(self.h) };
+        let mut out_walks = vec![0i32; RET_CAP];
+        let mut out_ranks = vec![0i32; RET_CAP];
+        let mut total_events = 0i32;
+        let mut captured = 0i32;
+        enum RawRet {
+            U32(Vec<u32>),
+            U64(Vec<u64>),
+        }
+        let raw = if wb == 4 {
+            debug_assert_eq!(lanes, 1);
+            let mut v = vec![0u32; RET_CAP * per];
+            if unsafe {
+                fg_take_returns(
+                    self.h,
+                    v.as_mut_ptr().cast(),
+                    out_walks.as_mut_ptr(),
+                    out_ranks.as_mut_ptr(),
+                    RET_CAP as i32,
+                    &mut total_events,
+                    &mut captured,
+                )
+            } != 0
+            {
+                return Err(err());
+            }
+            RawRet::U32(v)
+        } else {
+            let mut v = vec![0u64; RET_CAP * per * lanes];
+            if unsafe {
+                fg_take_returns(
+                    self.h,
+                    v.as_mut_ptr().cast(),
+                    out_walks.as_mut_ptr(),
+                    out_ranks.as_mut_ptr(),
+                    RET_CAP as i32,
+                    &mut total_events,
+                    &mut captured,
+                )
+            } != 0
+            {
+                return Err(err());
+            }
+            RawRet::U64(v)
+        };
+        let n = captured.max(0) as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let r = out_ranks[i];
+            if r < 0 {
+                return Err(format!("return sample entry {i} has negative rank {r}"));
+            }
+            let r_usize = r as usize;
+            let mut scheme = self.empty_scheme(r_usize);
+            for slot in 0..self.slots {
+                for lane in 0..32 {
+                    match &raw {
+                        RawRet::U32(v) => {
+                            let base = &v[i * per..(i + 1) * per];
+                            let a = [u64::from(base[(slot * 3) * 32 + lane])];
+                            let b = [u64::from(base[(slot * 3 + 1) * 32 + lane])];
+                            let c = [u64::from(base[(slot * 3 + 2) * 32 + lane])];
+                            self.append_term(&mut scheme, [&a, &b, &c]);
+                        }
+                        RawRet::U64(v) => {
+                            let base = &v[i * per * lanes..(i + 1) * per * lanes];
+                            self.append_term(
+                                &mut scheme,
+                                [0, 1, 2].map(|c| {
+                                    let idx = ((slot * 3 + c) * 32 + lane) * lanes;
+                                    &base[idx..idx + lanes]
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+            if scheme.rank() != r_usize {
+                return Err(format!(
+                    "return sample entry {i} (walk {}) decoded {} terms, expected rank {r_usize}",
+                    out_walks[i],
+                    scheme.rank()
+                ));
+            }
+            out.push((out_walks[i], scheme));
+        }
+        Ok((total_events.max(0) as usize, out))
     }
 }
 
@@ -858,5 +962,36 @@ mod tests {
         assert!(info_f5[0] > 0 && info_f5[0] <= 128, "expected F5V32 regs <= 128, got {:?}", info_f5);
         assert!(info_f5[1] >= 4, "expected F5V32 >= 4 blocks/SM, got {:?}", info_f5);
         assert_eq!(info_f5[4], 12288);
+    }
+
+    #[test]
+    fn gpu_priority1_and_return_sample_are_valid() {
+        let p1_flags = 199791u32 | 16u32 | (1u32 << 22) | (1u32 << 23) | (1u32 << 24) | (1u32 << 25);
+        for (fmt_str, slack) in [("4x4x4", 4u32), ("kw5", 6u32)] {
+            let start = Scheme::naive_in(Format::parse(fmt_str).unwrap(), Ring::F2);
+            let mut g = GpuSearch::new(
+                &start,
+                GpuParams {
+                    walks: 128,
+                    flags: p1_flags,
+                    slack,
+                    ..params(0, 200, 0)
+                },
+            )
+            .unwrap();
+            let r = g.step(20_000).unwrap();
+            assert!(r.counters.flips > 0, "{fmt_str}");
+            let best = g.best_scheme(r.best_walk).unwrap();
+            assert_eq!(best.rank(), r.best_rank);
+            best.verify().unwrap_or_else(|e| panic!("{fmt_str} best invalid: {e}"));
+            let (ev, returns) = g.take_returns().unwrap();
+            assert!(ev >= returns.len());
+            for (wi, sch) in &returns {
+                sch.verify().unwrap_or_else(|e| panic!("{fmt_str} return walk {wi} invalid: {e}"));
+            }
+            for s in g.all_schemes(false).unwrap() {
+                s.verify().unwrap_or_else(|e| panic!("{fmt_str} live invalid: {e}"));
+            }
+        }
     }
 }

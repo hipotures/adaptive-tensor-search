@@ -60,6 +60,11 @@ constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLa
                    kMinModeOverlap = 8192u, kDualOrient = 16384u, kTrueSplit = 32768u, kBigBurst = 65536u,
                    kAnchorDrift = 131072u, kTabu = 262144u, kDupBest = 524288u, kDelayedReduce = 1048576u,
                    kDupProtect = 2097152u;
+constexpr uint32_t kSeededPlace = 1u << 22;     // 4194304
+constexpr uint32_t kAllSlotGroup = 1u << 23;    // 8388608
+constexpr uint32_t kExtWitnessPlus = 1u << 24;  // 16777216
+constexpr uint32_t kReturnSample = 1u << 25;    // 33554432
+constexpr int kRetCap = 1024;
 
 constexpr int kSlots128 = 32;
 
@@ -79,6 +84,11 @@ struct DevState {
   unsigned long long* warp_rng;  // [walk]
   Counters* counters;            // [walk]
   int* found;
+  F* ret_terms;    // [ret_cap][S][3][32] or nullptr
+  int* ret_walks;  // [ret_cap] or nullptr
+  int* ret_ranks;  // [ret_cap] or nullptr
+  int* ret_count;  // [1] atomic counter or nullptr
+  int ret_cap;
 };
 
 struct Handle {
@@ -90,6 +100,9 @@ struct Handle {
   int *rank, *best_rank, *best_nnz, *found;
   unsigned long long *since, *lane_rng, *warp_rng;
   Counters* counters;
+  void* ret_terms;
+  int *ret_walks, *ret_ranks, *ret_count;
+  int ret_cap;
   // occupancy of the kernel actually launched (filled on the first launch)
   mutable int regs, blocks_per_sm, sms, smem_per_block;
 };
@@ -97,7 +110,8 @@ struct Handle {
 template <typename F>
 inline DevState<F> dev_state(const Handle* h) {
   return DevState<F>{static_cast<F*>(h->terms), static_cast<F*>(h->best_terms), h->rank, h->best_rank,
-                     h->best_nnz, h->since, h->lane_rng, h->warp_rng, h->counters, h->found};
+                     h->best_nnz, h->since, h->lane_rng, h->warp_rng, h->counters, h->found,
+                     static_cast<F*>(h->ret_terms), h->ret_walks, h->ret_ranks, h->ret_count, h->ret_cap};
 }
 
 // 128-bit signed factor (up to 64 entries per mode: separate pos and neg bitmasks).

@@ -135,9 +135,16 @@ pub struct LiftReport {
     pub lifted: Option<Scheme>,
 }
 
-/// Search for a ternary lift of an F2 scheme. `budget` bounds the work: exhaustive enumeration is
-/// used when 2^dim <= budget, otherwise local search with about `budget` flip evaluations.
-pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
+#[allow(clippy::type_complexity)]
+fn ternary_sign_system(
+    s: &Scheme,
+) -> (
+    usize,
+    HashMap<(usize, usize, usize), usize>,
+    HashMap<(usize, usize, usize), Vec<usize>>,
+    Vec<(Vec<usize>, bool)>,
+    Vec<((usize, usize, usize), i32)>,
+) {
     assert_eq!(s.ring, Ring::F2);
     let fmt = s.fmt;
     let dims = fmt.dims();
@@ -192,6 +199,250 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
             hard.push(((a, b, c), tgt));
         }
     }
+    (n, var, cover, rows, hard)
+}
+
+/// Fast necessary check for a ternary lift of an F2 scheme: returns whether the mod-4 linear sign
+/// system (matching [`ternary_lift`]) is consistent. Uses flat CSR storage (zero `HashMap` / per-cell
+/// `Vec` allocations) for high-throughput return sampling.
+pub fn ternary_mod4_consistent(s: &Scheme) -> bool {
+    assert_eq!(s.ring, Ring::F2);
+    let fmt = s.fmt;
+    let [da, db, dc] = fmt.dims();
+    let r = s.rank();
+    let width = da + db + dc;
+    let off = [0usize, da, da + db];
+    let mut var_id = vec![u32::MAX; r * width];
+    let mut n = 0usize;
+    for (t, term) in s.terms.iter().enumerate() {
+        let base = t * width;
+        for d in 0..3 {
+            let mut first = d < 2;
+            let m = term[d];
+            for e in bits(m) {
+                if first {
+                    first = false;
+                    continue;
+                }
+                var_id[base + off[d] + e] = n as u32;
+                n += 1;
+            }
+        }
+    }
+    let positions = da * db * dc;
+    let mut cover_cnt = vec![0u16; positions];
+    let mut var_deg = vec![0u16; positions];
+    for (t, term) in s.terms.iter().enumerate() {
+        let base = t * width;
+        for a in bits(term[0]) {
+            let va = u16::from(var_id[base + a] != u32::MAX);
+            let a_off = a * db;
+            for b in bits(term[1]) {
+                let vab = va + u16::from(var_id[base + da + b] != u32::MAX);
+                let ab = (a_off + b) * dc;
+                for c in bits(term[2]) {
+                    let pos = ab + c;
+                    cover_cnt[pos] += 1;
+                    var_deg[pos] += vab + u16::from(var_id[base + da + db + c] != u32::MAX);
+                }
+            }
+        }
+    }
+    let mut pos_to_row = vec![u32::MAX; positions];
+    let mut row_rhs: Vec<bool> = Vec::new();
+    let mut offsets: Vec<u32> = Vec::new();
+    offsets.push(0);
+    let mut total_entries = 0u32;
+    for a in 0..da {
+        let a_off = a * db;
+        for b in 0..db {
+            let ab = (a_off + b) * dc;
+            for c in 0..dc {
+                let pos = ab + c;
+                let k = cover_cnt[pos] as i32;
+                if k == 0 {
+                    continue;
+                }
+                let tgt = target(fmt, a, b, c);
+                let rhs = ((k - tgt) / 2) & 1 == 1;
+                let deg = var_deg[pos] as u32;
+                if deg == 0 {
+                    if rhs {
+                        return false;
+                    }
+                    continue;
+                }
+                pos_to_row[pos] = row_rhs.len() as u32;
+                row_rhs.push(rhs);
+                total_entries += deg;
+                offsets.push(total_entries);
+            }
+        }
+    }
+    let nrows = row_rhs.len();
+    if nrows == 0 {
+        return true;
+    }
+    let mut flat_vars = vec![0u32; total_entries as usize];
+    let mut cursor = offsets[..nrows].to_vec();
+    for (t, term) in s.terms.iter().enumerate() {
+        let base = t * width;
+        for a in bits(term[0]) {
+            let va = var_id[base + a];
+            let a_off = a * db;
+            for b in bits(term[1]) {
+                let vb = var_id[base + da + b];
+                let ab = (a_off + b) * dc;
+                for c in bits(term[2]) {
+                    let row = pos_to_row[ab + c];
+                    if row == u32::MAX {
+                        continue;
+                    }
+                    let vc = var_id[base + da + db + c];
+                    let ri = row as usize;
+                    let mut cur = cursor[ri] as usize;
+                    if va != u32::MAX {
+                        flat_vars[cur] = va;
+                        cur += 1;
+                    }
+                    if vb != u32::MAX {
+                        flat_vars[cur] = vb;
+                        cur += 1;
+                    }
+                    if vc != u32::MAX {
+                        flat_vars[cur] = vc;
+                        cur += 1;
+                    }
+                    cursor[ri] = cur as u32;
+                }
+            }
+        }
+    }
+    // Order rows lightest-first by degree to minimize fill-in.
+    let mut order: Vec<u32> = (0..nrows as u32).collect();
+    order.sort_unstable_by_key(|&ri| offsets[ri as usize + 1] - offsets[ri as usize]);
+    let words = n.div_ceil(64).max(1);
+    let mut pivots: Vec<Option<PivotRow>> = (0..n).map(|_| None).collect();
+    let mut buf = vec![0u64; words];
+    let mut touched: Vec<usize> = Vec::with_capacity(64);
+    for ri in order {
+        let r_idx = ri as usize;
+        let vars = &flat_vars[offsets[r_idx] as usize..offsets[r_idx + 1] as usize];
+        let mut rhs = row_rhs[r_idx];
+        let mut min_w = words;
+        let mut max_w = 0usize;
+        for &v32 in vars {
+            let v = v32 as usize;
+            let w = v >> 6;
+            if buf[w] == 0 {
+                touched.push(w);
+            }
+            buf[w] ^= 1u64 << (v & 63);
+            if w < min_w {
+                min_w = w;
+            }
+            if w > max_w {
+                max_w = w;
+            }
+        }
+        let mut w = min_w;
+        let mut pivot_col = None;
+        while w <= max_w {
+            let word = buf[w];
+            if word == 0 {
+                w += 1;
+                continue;
+            }
+            let col = (w << 6) + word.trailing_zeros() as usize;
+            if let Some(piv) = &pivots[col] {
+                match piv {
+                    PivotRow::Sparse(sp, prhs) => {
+                        for &c in sp {
+                            let cw = c >> 6;
+                            if buf[cw] == 0 {
+                                touched.push(cw);
+                            }
+                            buf[cw] ^= 1u64 << (c & 63);
+                            if cw > max_w {
+                                max_w = cw;
+                            }
+                        }
+                        rhs ^= *prhs;
+                    }
+                    PivotRow::Dense(fw, pw, prhs) => {
+                        let base = *fw;
+                        for (i, &val) in pw.iter().enumerate() {
+                            if val != 0 {
+                                let cw = base + i;
+                                if buf[cw] == 0 {
+                                    touched.push(cw);
+                                }
+                                buf[cw] ^= val;
+                                if cw > max_w {
+                                    max_w = cw;
+                                }
+                            }
+                        }
+                        rhs ^= *prhs;
+                    }
+                }
+            } else {
+                pivot_col = Some(col);
+                break;
+            }
+        }
+        if let Some(col) = pivot_col {
+            let fw = col >> 6;
+            touched.sort_unstable();
+            touched.dedup();
+            let mut nnz = 0usize;
+            for &tw in &touched {
+                nnz += buf[tw].count_ones() as usize;
+            }
+            if nnz <= 48 {
+                let mut sp = Vec::with_capacity(nnz);
+                for &tw in &touched {
+                    let mut m = buf[tw];
+                    buf[tw] = 0;
+                    while m != 0 {
+                        let b = m.trailing_zeros() as usize;
+                        sp.push((tw << 6) + b);
+                        m &= m - 1;
+                    }
+                }
+                pivots[col] = Some(PivotRow::Sparse(sp, rhs));
+            } else {
+                let mut last_w = fw;
+                for &tw in &touched {
+                    if buf[tw] != 0 && tw > last_w {
+                        last_w = tw;
+                    }
+                }
+                let dense = buf[fw..=last_w].to_vec();
+                for &tw in &touched {
+                    buf[tw] = 0;
+                }
+                pivots[col] = Some(PivotRow::Dense(fw, dense, rhs));
+            }
+            touched.clear();
+        } else {
+            for &tw in &touched {
+                buf[tw] = 0;
+            }
+            touched.clear();
+            if rhs {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Search for a ternary lift of an F2 scheme. `budget` bounds the work: exhaustive enumeration is
+/// used when 2^dim <= budget, otherwise local search with about `budget` flip evaluations.
+pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
+    let fmt = s.fmt;
+    let (n, var, cover, rows, hard) = ternary_sign_system(s);
     let equations = rows.len();
     if !fast_f2_consistent(n, rows.clone()) {
         return LiftReport {
@@ -3414,5 +3665,36 @@ mod tests {
             }
         }
         assert!(found, "expected a deterministic (seed, budget=2) pair where eval 2 improves eval 1 to 0");
+    }
+
+    #[test]
+    fn ternary_mod4_consistent_matches_ternary_lift() {
+        use crate::walk::{WalkParams, Walker};
+        for (m, n, p) in [(2, 2, 2), (3, 3, 3), (4, 4, 4)] {
+            let fmt = Format::new(m, n, p).unwrap();
+            let naive = Scheme::naive(fmt);
+            assert_eq!(ternary_mod4_consistent(&naive), ternary_lift(&naive, 1, 1).mod4_consistent);
+            assert!(ternary_mod4_consistent(&naive));
+            let mut w = Walker::new(&naive, 12345);
+            let mut best = w.terms.clone();
+            let wp = WalkParams { probes: 16, plateau: 200, slack: 2, ..WalkParams::default() };
+            let mut saw_false = false;
+            let mut saw_true = false;
+            for _ in 0..200 {
+                w.run(50, &wp, &mut best, 0, |_| {});
+                let s = w.scheme(fmt);
+                let fast = ternary_mod4_consistent(&s);
+                let full = ternary_lift(&s, 1, 1).mod4_consistent;
+                assert_eq!(fast, full);
+                if fast { saw_true = true; } else { saw_false = true; }
+                if m == 4 && saw_true && saw_false {
+                    break;
+                }
+            }
+            if m == 4 {
+                assert!(saw_true, "expected at least one consistent 4x4x4 scheme");
+                assert!(saw_false, "expected at least one inconsistent 4x4x4 scheme");
+            }
+        }
     }
 }

@@ -64,6 +64,18 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       0, 0, 0, 0, 0, 0};
   const int target = static_cast<int>(p.target);
   const int slack = static_cast<int>(p.slack);
+  [[maybe_unused]] const bool all_slot_group = !kZT && kUseGroups && ((p.flags & kAllSlotGroup) != 0);
+  [[maybe_unused]] const bool ext_witness_plus = !kZT && ((p.flags & kExtWitnessPlus) != 0);
+  [[maybe_unused]] const bool ext_plus_active = ext_witness_plus && ((walk_id & 3) != 0);
+  const bool ret_sample = (p.flags & kReturnSample) != 0;
+  const bool is_sampled_walk = ((walk_id & 63) == ((walk_id >> 6) & 63));
+  // Packed Priority-1 state (4 uint32_t registers instead of 16 ints):
+  // p1_patch_id: -1 or (L << 5) | s
+  // p1_dir: bit 31 valid, bits 0..9 id0, bits 10..19 id1, bits 20..21 dir_d
+  // p1_inv: bit 31 valid, bits 0..9 id0, bits 10..19 id1, bits 20..21 d, bits 22..23 e
+  // p1_inv_patch: bit 31 valid, bits 0..9 p0, bits 10..19 p1, bits 20..29 p2
+  [[maybe_unused]] int p1_patch_id = -1;
+  [[maybe_unused]] uint32_t p1_dir = 0u, p1_inv = 0u, p1_inv_patch = 0u;
 
   auto warp_nnz = [&]() -> int {
     int n = 0;
@@ -190,6 +202,114 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   auto touch = [&](int L, int s) {
     if constexpr (kFullSettle) settle(L, s);
     else zero_fix(L, s);
+  };
+
+  [[maybe_unused]] auto all_slot_group_probe = [&]() -> bool {
+    if constexpr (kZT || !kUseGroups) {
+      return false;
+    } else {
+      const uint32_t nonempty = __ballot_sync(kFull, live != 0);
+      if (!nonempty) return false;
+      const int d = static_cast<int>(below(ws, 3));
+      const int L0 = pick(nonempty, ws);
+      const uint32_t m0 = __shfl_sync(kFull, live, L0);
+      const int s0 = nth_bit(m0, static_cast<int>(below(ws, __popc(m0))));
+      const F anchor_f = shfl_f(kFull, t.get(s0, d), L0);
+      if (is_zero(anchor_f)) return false;
+      int mID[5] = {(L0 << 5) | s0, 0, 0, 0, 0};
+      int g = 1;
+      const uint32_t lane_rot = xs(ws) & 31u;
+      if constexpr (kSm) {
+#pragma unroll 1
+        for (int si = 0; si < S && g < 5; ++si) {
+          const bool hit = (((live >> si) & 1u) != 0) && !(lane == L0 && si == s0) && (t.col(si, d) == anchor_f);
+          uint32_t bm = __ballot_sync(kFull, hit);
+          uint32_t rbm = __funnelshift_r(bm, bm, lane_rot);
+          while (rbm && g < 5) {
+            const int rl = __ffs(rbm) - 1;
+            rbm &= rbm - 1;
+            const int id = (((rl + static_cast<int>(lane_rot)) & 31) << 5) | si;
+#pragma unroll
+            for (int k = 1; k < 5; ++k) {
+              if (k == g) mID[k] = id;
+            }
+            ++g;
+          }
+        }
+      } else {
+#pragma unroll
+        for (int si = 0; si < S; ++si) {
+          if (g < 5) {
+            const bool hit = (((live >> si) & 1u) != 0) && !(lane == L0 && si == s0) && (t.col(si, d) == anchor_f);
+            uint32_t bm = __ballot_sync(kFull, hit);
+            uint32_t rbm = __funnelshift_r(bm, bm, lane_rot);
+            while (rbm && g < 5) {
+              const int rl = __ffs(rbm) - 1;
+              rbm &= rbm - 1;
+              const int id = (((rl + static_cast<int>(lane_rot)) & 31) << 5) | si;
+#pragma unroll
+              for (int k = 1; k < 5; ++k) {
+                if (k == g) mID[k] = id;
+              }
+              ++g;
+            }
+          }
+        }
+      }
+      if (g < (kFullSettle ? 3 : 2)) return false;
+      const int axis0 = static_cast<int>(xs(ws) & 1u);
+#pragma unroll
+      for (int ax = 0; ax < 2; ++ax) {
+        const int axis = axis0 ^ ax;
+        const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
+        F acc = zero_f<F>();
+#pragma unroll
+        for (int k = 0; k < 5; ++k) {
+          if (k < g) {
+            const int kl = mID[k] >> 5, ks = mID[k] & 31;
+            const F vk = shfl_f(kFull, (lane == kl) ? t.get(ks, e) : zero_f<F>(), kl);
+            if ((lane >> k) & 1) acc ^= vk;
+          }
+        }
+        const uint32_t zb = __ballot_sync(kFull, lane > 0 && lane < (1 << g) && is_zero(acc));
+        if (zb) {
+          const uint32_t dep = static_cast<uint32_t>(__ffs(zb) - 1);
+          const int kdep = 31 - __clz(static_cast<int>(dep));
+          int id_k = 0;
+#pragma unroll
+          for (int k = 0; k < 5; ++k) {
+            if (k == kdep) id_k = mID[k];
+          }
+          const int lk = id_k >> 5, sk = id_k & 31;
+          const F wk = shfl_f(kFull, (lane == lk) ? t.get(sk, f) : zero_f<F>(), lk);
+#pragma unroll
+          for (int k = 0; k < 5; ++k) {
+            if (k < g && k != kdep && ((dep >> k) & 1) && lane == (mID[k] >> 5)) {
+              t.xr(mID[k] & 31, f, wk);
+            }
+          }
+          if (lane == lk) {
+            t.put_term(sk, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()});
+            live &= ~(1u << sk);
+          }
+          --rank;
+          ++cnt.groups;
+          uint32_t todo_k = dep & ~(1u << kdep);
+          while (todo_k) {
+            const int kk = __ffs(todo_k) - 1;
+            todo_k &= todo_k - 1;
+            int tk_id = 0;
+#pragma unroll
+            for (int k = 0; k < 5; ++k) {
+              if (k == kk) tk_id = mID[k];
+            }
+            touch(tk_id >> 5, tk_id & 31);
+          }
+          return true;
+        }
+      }
+      return false;
+    }
   };
 
   auto group_reduce = [&](uint32_t G, int s_own, int d, int sg_own) -> bool {
@@ -651,6 +771,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     live = live_mask<F, S>(t);
     rank = best;
     stag = 0;
+    if constexpr (!kZT) {
+      p1_patch_id = -1;
+      p1_dir = 0u;
+      p1_inv = 0u;
+      p1_inv_patch = 0u;
+    }
     ++cnt.resets;
   };
 
@@ -941,6 +1067,183 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     return false;
   };
 
+  [[maybe_unused]] auto do_plus_ext = [&](int forced_L1, int forced_s1) -> bool {
+    if constexpr (kZT) {
+      return false;
+    } else {
+      if (rank + 1 > best + slack) return false;
+      const int nl = __popc(live);
+      const uint32_t has_empty = __ballot_sync(kFull, nl < S);
+      const uint32_t nonempty = __ballot_sync(kFull, nl > 0);
+      if (!has_empty || !nonempty) return false;
+      bool use_forced = false;
+      if (forced_L1 >= 0) {
+        const uint32_t mf = __shfl_sync(kFull, live, forced_L1);
+        use_forced = ((mf >> forced_s1) & 1u) != 0;
+      }
+      bool have_best = false;
+      int best_imm = -1, best_two = -1, best_n1 = -1, best_ng = -1000000;
+      uint32_t ties = 0;
+      int best_L1 = -1, best_s1 = 0, best_L2 = -1, best_s2 = 0, best_P = 0, best_Q = 1, best_R = 2;
+      int best_ext_L = -1, best_ext_s = 0, best_ext_which = -1;
+      for (int prop = 0; prop < 4; ++prop) {
+        bool got_pair = false;
+        int L1 = 0, s1 = 0, L2 = 0, s2 = 0;
+        Tri<F> x{}, y{};
+        for (int dr = 0; dr < 4; ++dr) {
+          if (use_forced) {
+            L1 = forced_L1;
+            s1 = forced_s1;
+            L2 = pick(nonempty, ws);
+            const uint32_t m2 = __shfl_sync(kFull, live, L2);
+            s2 = kCompact ? static_cast<int>(below(ws, __popc(m2)))
+                          : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
+            if (L1 == L2 && s1 == s2) continue;
+            x = bcast_term<F>(t, s1, L1);
+            y = bcast_term<F>(t, s2, L2);
+            if ((xs(ws) & 1u) != 0) {
+              const Tri<F> tmp = x; x = y; y = tmp;
+              const int tL = L1, tS = s1; L1 = L2; s1 = s2; L2 = tL; s2 = tS;
+            }
+          } else {
+            L1 = pick(nonempty, ws);
+            const uint32_t m1 = __shfl_sync(kFull, live, L1);
+            s1 = kCompact ? static_cast<int>(below(ws, __popc(m1)))
+                          : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
+            L2 = pick(nonempty, ws);
+            const uint32_t m2 = __shfl_sync(kFull, live, L2);
+            s2 = kCompact ? static_cast<int>(below(ws, __popc(m2)))
+                          : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
+            if (L1 == L2 && s1 == s2) continue;
+            x = bcast_term<F>(t, s1, L1);
+            y = bcast_term<F>(t, s2, L2);
+          }
+          if (x.a != y.a && x.b != y.b && x.c != y.c) { got_pair = true; break; }
+        }
+        if (!got_pair) continue;
+        const uint32_t pr = xs(ws);
+        const int P = static_cast<int>(below(ws, 3));
+        const bool odd = (pr & 1u) != 0;
+        const int Q = odd ? (P + 2) % 3 : (P + 1) % 3;
+        const int R = odd ? (P + 1) % 3 : (P + 2) % 3;
+        const F xP = x.get(P), xQ = x.get(Q), xR = x.get(R);
+        const F yP = y.get(P), yQ = y.get(Q), yR = y.get(R);
+        const F nP = xP ^ yP, nQ = xQ ^ yQ, nR = xR ^ yR;
+        const int neg_growth = -(znnz(nP) + znnz(nQ) + znnz(nR) + znnz(yP) + znnz(xR) - znnz(xP) - znnz(yR));
+        bool c3_1 = false, c2_1 = false, c3_2 = false, c2_2 = false, c3_3 = false, c2_3 = false;
+        int my_two_mode = 0, my_new_1links = 0;
+        int my_link_slot = 0, my_link_which = -1;
+#pragma unroll (kSm ? 1 : 32)
+        for (int si = 0; si < S; ++si) {
+          if (((live >> si) & 1u) == 0) continue;
+          if ((lane == L1 && si == s1) || (lane == L2 && si == s2)) continue;
+          const F zP = t.col(si, P), zQ = t.col(si, Q), zR = t.col(si, R);
+          const int m1 = int(zP == nP) + int(zQ == xQ) + int(zR == xR);
+          const int m2 = int(zP == yP) + int(zQ == nQ) + int(zR == xR);
+          const int m3 = int(zP == yP) + int(zQ == yQ) + int(zR == nR);
+          c3_1 |= (m1 == 3); c2_1 |= (m1 >= 2);
+          c3_2 |= (m2 == 3); c2_2 |= (m2 >= 2);
+          c3_3 |= (m3 == 3); c2_3 |= (m3 >= 2);
+          my_two_mode += int(m1 >= 2 || m2 >= 2 || m3 >= 2);
+          const bool l0 = (zP == nP), l1 = (zQ == nQ), l2 = (zR == nR);
+          my_new_1links += int(l0) + int(l1) + int(l2);
+          if (my_link_which < 0 && (l0 || l1 || l2)) {
+            my_link_slot = si;
+            my_link_which = l0 ? 0 : (l1 ? 1 : 2);
+          }
+        }
+        const int two_mode_ext = __reduce_add_sync(kFull, my_two_mode);
+        const int new_1links = __reduce_add_sync(kFull, my_new_1links);
+        const int raw_merges = int(__any_sync(kFull, c2_1)) + int(__any_sync(kFull, c2_2)) + int(__any_sync(kFull, c2_3));
+        const int cap_merges = raw_merges < two_mode_ext ? raw_merges : two_mode_ext;
+        const int exact_bonus = int(__any_sync(kFull, c3_1)) + int(__any_sync(kFull, c3_2)) + int(__any_sync(kFull, c3_3));
+        const int imm_gain = cap_merges + (exact_bonus < cap_merges ? exact_bonus : cap_merges);
+        bool take = false;
+        if (!have_best || imm_gain > best_imm ||
+            (imm_gain == best_imm && two_mode_ext > best_two) ||
+            (imm_gain == best_imm && two_mode_ext == best_two && new_1links > best_n1) ||
+            (imm_gain == best_imm && two_mode_ext == best_two && new_1links == best_n1 && neg_growth > best_ng)) {
+          take = true;
+          ties = 1;
+        } else if (imm_gain == best_imm && two_mode_ext == best_two && new_1links == best_n1 && neg_growth == best_ng) {
+          ++ties;
+          if (below(ws, ties) == 0) take = true;
+        }
+        const uint32_t lb = __ballot_sync(kFull, my_link_which >= 0);
+        if (take) {
+          have_best = true;
+          best_imm = imm_gain; best_two = two_mode_ext; best_n1 = new_1links; best_ng = neg_growth;
+          best_L1 = L1; best_s1 = s1; best_L2 = L2; best_s2 = s2;
+          best_P = P; best_Q = Q; best_R = R;
+          if (lb) {
+            best_ext_L = pick(lb, ws);
+            best_ext_s = __shfl_sync(kFull, my_link_slot, best_ext_L);
+            best_ext_which = __shfl_sync(kFull, my_link_which, best_ext_L);
+          } else {
+            best_ext_L = -1;
+          }
+        }
+      }
+      if (!have_best) return false;
+      uint32_t cand = has_empty & ~((1u << best_L1) | (1u << best_L2));
+      if (!cand) cand = has_empty;
+      const int load = ((cand >> lane) & 1u) ? nl : 99;
+      const int min_load = __reduce_min_sync(kFull, load);
+      const int E = pick(__ballot_sync(kFull, load == min_load), ws);
+      const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
+      const Tri<F> x = bcast_term<F>(t, best_s1, best_L1);
+      const Tri<F> y = bcast_term<F>(t, best_s2, best_L2);
+      auto midc = [&](int c) { return c == best_P ? y.get(c) : (c == best_Q ? (x.get(c) ^ y.get(c)) : x.get(c)); };
+      const Tri<F> mid{midc(0), midc(1), midc(2)};
+      if (lane == best_L1) t.xr(best_s1, best_P, y.get(best_P));
+      if (lane == best_L2) t.xr(best_s2, best_R, x.get(best_R));
+      if (lane == E) { t.put_term(hE, mid); live |= 1u << hE; }
+      ++rank;
+      ++cnt.plus;
+      wL0 = best_L2; wS0 = best_s2; wL1 = E; wS1 = hE;
+      touch(best_L1, best_s1);
+      touch(best_L2, wS0);
+      touch(E, wS1);
+      const int fL2_s = wS0, fE_s = wS1;
+      wL0 = wL1 = -1;
+      const int cL[3] = {E, best_L1, best_L2};
+      const int cS[3] = {fE_s, best_s1, fL2_s};
+      p1_patch_id = -1;
+#pragma unroll
+      for (int i = 0; i < 3; ++i) {
+        if (p1_patch_id < 0) {
+          const uint32_t ml = __shfl_sync(kFull, live, cL[i]);
+          if ((ml >> cS[i]) & 1u) p1_patch_id = (cL[i] << 5) | cS[i];
+        }
+      }
+      const uint32_t pp0 = static_cast<uint32_t>((best_L1 << 5) | best_s1);
+      const uint32_t pp1 = static_cast<uint32_t>((best_L2 << 5) | fL2_s);
+      const uint32_t pp2 = static_cast<uint32_t>((E << 5) | fE_s);
+      p1_inv_patch = (1u << 31) | pp0 | (pp1 << 10) | (pp2 << 20);
+      p1_inv = 0u;
+      p1_dir = 0u;
+      if (best_ext_L >= 0) {
+        const int pL = (best_ext_which == 0) ? best_L1 : ((best_ext_which == 1) ? E : best_L2);
+        const int ps = (best_ext_which == 0) ? best_s1 : ((best_ext_which == 1) ? fE_s : fL2_s);
+        const int pd = (best_ext_which == 0) ? best_P : ((best_ext_which == 1) ? best_Q : best_R);
+        if (!(pL == best_ext_L && ps == best_ext_s)) {
+          const uint32_t mp = __shfl_sync(kFull, live, pL);
+          const uint32_t me = __shfl_sync(kFull, live, best_ext_L);
+          if (((mp >> ps) & 1u) && ((me >> best_ext_s) & 1u)) {
+            const F dp = shfl_f(kFull, (lane == pL) ? t.get(ps, pd) : zero_f<F>(), pL);
+            const F de = shfl_f(kFull, (lane == best_ext_L) ? t.get(best_ext_s, pd) : zero_f<F>(), best_ext_L);
+            if (!is_zero(dp) && dp == de) {
+              const uint32_t d0_id = static_cast<uint32_t>((pL << 5) | ps);
+              const uint32_t d1_id = static_cast<uint32_t>((best_ext_L << 5) | best_ext_s);
+              p1_dir = (1u << 31) | d0_id | (d1_id << 10) | (static_cast<uint32_t>(pd) << 20);
+            }
+          }
+        }
+      }
+      return true;
+    }
+  };
+
   const bool check_found = target > 0;
   const bool cyclic = (p.flags & kCyclic) != 0;
   const bool shuffle = (p.flags & kShuffle) != 0;
@@ -987,8 +1290,19 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
       if (__shfl_sync(kFull, f, 0)) break;
     }
+    [[maybe_unused]] uint32_t cur_inv = 0u, cur_inv_patch = 0u;
+    if constexpr (!kZT) {
+      if (ext_plus_active) {
+        cur_inv = p1_inv;
+        cur_inv_patch = p1_inv_patch;
+        p1_inv = 0u;
+        p1_inv_patch = 0u;
+      }
+    }
     constexpr uint32_t kShufMask = (S >= 6) ? 127u : 1023u;
-    if (shuffle && (step & kShufMask) == kShufMask) {
+    if (shuffle && (step & kShufMask) == kShufMask && !(ext_plus_active && (p1_dir & (1u << 31)))) {
+      cur_inv = 0u;
+      cur_inv_patch = 0u;
       const uint32_t r = xs(ws);
       const int m = 1 + static_cast<int>(((r >> 16) * 31u) >> 16);
       const int nl = __popc(live);
@@ -999,6 +1313,16 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const Tri<F> v = mn > 0 ? t.term(ss) : Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()};
         const Tri<F> u{shfl_xor_f(kFull, v.a, m), shfl_xor_f(kFull, v.b, m), shfl_xor_f(kFull, v.c, m)};
         if (mn > 0) t.put_term(ss, u);
+        if constexpr (!kZT) {
+          if (ext_plus_active && p1_patch_id >= 0) {
+            const int pL = p1_patch_id >> 5, pS = p1_patch_id & 31;
+            const int p_mn = __shfl_sync(kFull, mn, pL);
+            const int p_ss = __shfl_sync(kFull, ss, pL);
+            if (p_mn > 0 && p_ss == pS) {
+              p1_patch_id = ((pL ^ m) << 5) | pS;
+            }
+          }
+        }
       } else {
         const uint32_t rl = ((r & 0xffffu) ^ (static_cast<uint32_t>(lane) * 0x45d9u)) & 0xffffu;
         const int ks = nl > 0 ? static_cast<int>((static_cast<unsigned long long>(rl) * nl) >> 16) : 0;
@@ -1009,11 +1333,67 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           t.put_term(ss, u);
           live = (live & ~(1u << ss)) | (static_cast<uint32_t>(any_nz(u.a, u.b, u.c)) << ss);
         }
+        if constexpr (!kZT) {
+          if (ext_plus_active && p1_patch_id >= 0) {
+            const int pL = p1_patch_id >> 5, pS = p1_patch_id & 31;
+            const int p_nl = __shfl_sync(kFull, nl, pL);
+            const int p_ss = __shfl_sync(kFull, ss, pL);
+            if (p_nl > 0 && p_ss == pS) {
+              const int partner = pL ^ m;
+              const int new_s = __shfl_sync(kFull, ss, partner);
+              p1_patch_id = (partner << 5) | new_s;
+            }
+          }
+        }
       }
     }
     bool flipped = false;
+    if constexpr (!kZT) {
+      if (ext_plus_active && (p1_dir & (1u << 31))) {
+        const uint32_t pd_pack = p1_dir;
+        p1_dir = 0u;
+        const int L0 = static_cast<int>((pd_pack >> 5) & 31u);
+        const int s0 = static_cast<int>(pd_pack & 31u);
+        const int L1 = static_cast<int>((pd_pack >> 15) & 31u);
+        const int s1 = static_cast<int>((pd_pack >> 10) & 31u);
+        const int d = static_cast<int>((pd_pack >> 20) & 3u);
+        if (!(L0 == L1 && s0 == s1)) {
+          const uint32_t m0 = __shfl_sync(kFull, live, L0);
+          const uint32_t m1 = __shfl_sync(kFull, live, L1);
+          if (((m0 >> s0) & 1u) && ((m1 >> s1) & 1u)) {
+            const F d0 = shfl_f(kFull, (lane == L0) ? t.get(s0, d) : zero_f<F>(), L0);
+            const F d1 = shfl_f(kFull, (lane == L1) ? t.get(s1, d) : zero_f<F>(), L1);
+            if (!is_zero(d0) && d0 == d1) {
+              const int o = static_cast<int>(xs(ws) & 1u);
+              const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
+              const F f_e1 = shfl_f(kFull, (lane == L1) ? t.get(s1, e) : zero_f<F>(), L1);
+              const F f_f0 = shfl_f(kFull, (lane == L0) ? t.get(s0, f) : zero_f<F>(), L0);
+              if (lane == L0) t.xr(s0, e, f_e1);
+              if (lane == L1) t.xr(s1, f, f_f0);
+              ++cnt.flips;
+              const int before = rank;
+              wL0 = L1; wS0 = s1;
+              touch(L0, s0);
+              touch(L1, wS0);
+              wL0 = -1;
+              if (rank < before) since = 0; else ++since;
+              p1_inv = (1u << 31) | (pd_pack & 0x3fffffu) | (static_cast<uint32_t>(e) << 22);
+              flipped = true;
+            }
+          }
+        }
+      }
+      if constexpr (kUseGroups) {
+        if (all_slot_group && !flipped && (step & 15u) == 0u) {
+          if (all_slot_group_probe()) {
+            if (rank < step_rank0) since = 0;
+            flipped = true;
+          }
+        }
+      }
+    }
     int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
-    for (uint32_t k = 0; k < eff_probes; ++k) {
+    for (uint32_t k = 0; !flipped && k < eff_probes; ++k) {
       if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
       const int d = cyclic ? dc : static_cast<int>(below(ws, 3));
       const int nl = __popc(live);
@@ -1249,6 +1629,21 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         flipped = true;
         break;
       } else {
+      if (ext_plus_active && k + 1 < eff_probes) {
+        const uint32_t id_x = static_cast<uint32_t>((x << 5) | sx);
+        const uint32_t id_y = static_cast<uint32_t>((y << 5) | sy);
+        const uint32_t cand_inv = (1u << 31) | id_x | (id_y << 10) | (static_cast<uint32_t>(d) << 20) |
+                                  (static_cast<uint32_t>(e) << 22);
+        const bool is_exact_inv = (cur_inv == cand_inv);
+        bool both_in_patch = false;
+        if (cur_inv_patch & (1u << 31)) {
+          const uint32_t p0 = cur_inv_patch & 1023u;
+          const uint32_t p1 = (cur_inv_patch >> 10) & 1023u;
+          const uint32_t p2 = (cur_inv_patch >> 20) & 1023u;
+          both_in_patch = (id_x == p0 || id_x == p1 || id_x == p2) && (id_y == p0 || id_y == p1 || id_y == p2);
+        }
+        if (is_exact_inv || both_in_patch) continue;
+      }
       const bool is_x = lane == x, is_y = lane == y;
       const F got = shfl_f(kFull, t.get(s, is_x ? f : e), is_x ? y : x);
       if constexpr (kUseTabu) {
@@ -1346,6 +1741,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (rank < before) since = 0;
         else ++since;
       }
+      if (ext_plus_active) {
+        p1_inv = (1u << 31) | static_cast<uint32_t>((x << 5) | sx) |
+                 (static_cast<uint32_t>((y << 5) | sy) << 10) |
+                 (static_cast<uint32_t>(d) << 20) | (static_cast<uint32_t>(e) << 22);
+      }
       flipped = true;
       break;
       }  // F2
@@ -1382,12 +1782,25 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           reload_on_fail = true;
         }
       }
+      if constexpr (kUseGroups) {
+        if (all_slot_group && plus_burst > 0) {
+          if (all_slot_group_probe()) {
+            if (rank < step_rank0) since = 0;
+            plus_burst = 0;
+            reload_on_fail = false;
+          }
+        }
+      }
       if (plus_burst > 0 || reload_on_fail) {
         bool ok = false;
         if (plus_burst > 0) {
           maybe_drift();
           for (int b = 0; b < plus_burst && rank + 1 <= best + slack; ++b) {
-            if (do_plus()) {
+            const bool did_p = ext_plus_active
+                                   ? do_plus_ext((b > 0 && p1_patch_id >= 0) ? (p1_patch_id >> 5) : -1,
+                                                 (p1_patch_id >= 0) ? (p1_patch_id & 31) : 0)
+                                   : do_plus();
+            if (did_p) {
               ok = true;
               if constexpr (kUseTabu) step_changed = true;
               if (rank < best) break;
@@ -1460,8 +1873,31 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
     if (rank < best) improve();
     else if (!reloaded_this_step && step_rank0 > rank && rank == best) {
+      ++cnt.red_best;
+      if (ret_sample && is_sampled_walk && st.ret_cap > 0) {
+        int slot_out = 0;
+        if (lane == 0) slot_out = atomicAdd(st.ret_count, 1);
+        slot_out = __shfl_sync(kFull, slot_out, 0);
+        if (slot_out < st.ret_cap) {
+          if (lane == 0) {
+            st.ret_walks[slot_out] = walk_id;
+            st.ret_ranks[slot_out] = rank;
+          }
+          const size_t rbase = static_cast<size_t>(slot_out) * S * 3 * 32;
+          if constexpr (kSm) {
+#pragma unroll 1
+            for (int s = 0; s < S; ++s)
+#pragma unroll
+              for (int c = 0; c < 3; ++c) st.ret_terms[rbase + (s * 3 + c) * 32 + lane] = t.at(s, c);
+          } else {
+#pragma unroll
+            for (int s = 0; s < S; ++s)
+#pragma unroll
+              for (int c = 0; c < 3; ++c) st.ret_terms[rbase + (s * 3 + c) * 32 + lane] = t.at(s, c);
+          }
+        }
+      }
       if constexpr (kZT) {
-        ++cnt.red_best;
         int d0, d1, d2;
         dup_profile(d0, d1, d2);
         const uint32_t total_dups = static_cast<uint32_t>(d0 + d1 + d2);

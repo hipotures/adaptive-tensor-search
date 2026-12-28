@@ -969,6 +969,7 @@ struct Opts {
     launch_ramp: u64,
     max_launches: u64,
     flags: u32,
+    return_sample: bool,
     pool_delta: usize,
     pool_every: u64,
     islands: usize,
@@ -1021,6 +1022,7 @@ fn parse_opts(args: &[String]) -> Opts {
         launch_ramp: 0,
         max_launches: 0,
         flags: 1,
+        return_sample: false,
         pool_delta: 0,
         pool_every: 1,
         islands: 1,
@@ -1081,6 +1083,14 @@ fn parse_opts(args: &[String]) -> Opts {
             "--launch-ramp" => o.launch_ramp = num(val()),
             "--launches" => o.max_launches = num(val()),
             "--flags" => o.flags = num(val()) as u32,
+            "--seeded-place" => o.flags |= 1u32 << 22,
+            "--all-slot-group" => o.flags |= 1u32 << 23,
+            "--ext-witness-plus" => o.flags |= 1u32 << 24,
+            "--priority1" => o.flags |= 16 | (1u32 << 22) | (1u32 << 23) | (1u32 << 24),
+            "--return-sample" => {
+                o.return_sample = true;
+                o.flags |= 1u32 << 25;
+            }
             "--pool-delta" => o.pool_delta = num(val()) as usize,
             "--pool-every" => o.pool_every = num(val()),
             "--islands" => o.islands = num(val()).max(1) as usize,
@@ -1615,7 +1625,202 @@ fn main() {
     }
 }
 
-/// Factor rows of a scheme in the scheme-file notation, joined by ';' (for --trace).
+/// Deterministic 128-bit FNV-1a hash of canonical sorted F2 terms (for fast cross-block dedup logs).
+#[cfg(feature = "gpu")]
+fn canon_hash128(canon: &[[u128; 3]]) -> (u64, u64) {
+    const P: u64 = 0x0000_0100_0000_01b3;
+    let mut h0 = 0xcbf2_9ce4_8422_2325u64;
+    let mut h1 = 0x8422_2325_cbf2_9ce4u64;
+    for t in canon {
+        for &w in t {
+            for b in w.to_le_bytes() {
+                h0 ^= b as u64;
+                h0 = h0.wrapping_mul(P);
+                h1 ^= (b as u64).wrapping_add(0x9e);
+                h1 = h1.wrapping_mul(P);
+                h1 = h1.rotate_left(7);
+            }
+        }
+    }
+    (h0, h1)
+}
+
+#[cfg(feature = "gpu")]
+struct ReturnSamplerState {
+    queue: std::collections::VecDeque<(i32, Scheme, f64)>,
+    closed: bool,
+    start_canon: std::collections::HashSet<Vec<[u128; 3]>>,
+    seen_canon: std::collections::HashSet<Vec<[u128; 3]>>,
+    invalid: u64,
+    invalid_msg: Option<String>,
+    same_as_start: u64,
+    novel_unique: u64,
+    sign_consistent_unique: u64,
+    verify_cpu_s: f64,
+    unfinished_queued: u64,
+    writer: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+#[cfg(feature = "gpu")]
+struct ReturnSampler {
+    shared: Arc<(Mutex<ReturnSamplerState>, std::sync::Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "gpu")]
+impl ReturnSampler {
+    fn new(
+        threads: usize,
+        start_canon: std::collections::HashSet<Vec<[u128; 3]>>,
+        out_dir: Option<&std::path::Path>,
+    ) -> Self {
+        let writer = out_dir.map(|d| {
+            let p = d.join("returns.jsonl");
+            let f = std::fs::File::create(&p).unwrap_or_else(|e| die(format!("{}: {e}", p.display())));
+            std::io::BufWriter::new(f)
+        });
+        let shared = Arc::new((
+            Mutex::new(ReturnSamplerState {
+                queue: std::collections::VecDeque::new(),
+                closed: false,
+                start_canon,
+                seen_canon: std::collections::HashSet::new(),
+                invalid: 0,
+                invalid_msg: None,
+                same_as_start: 0,
+                novel_unique: 0,
+                sign_consistent_unique: 0,
+                verify_cpu_s: 0.0,
+                unfinished_queued: 0,
+                writer,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let n_workers = threads.clamp(1, 2);
+        let mut workers = Vec::with_capacity(n_workers);
+        for _ in 0..n_workers {
+            let sh = shared.clone();
+            workers.push(std::thread::spawn(move || {
+                loop {
+                    let item = {
+                        let (m, cv) = &*sh;
+                        let mut st = m.lock().unwrap();
+                        loop {
+                            if let Some(it) = st.queue.pop_front() {
+                                break Some(it);
+                            }
+                            if st.closed {
+                                break None;
+                            }
+                            st = cv.wait(st).unwrap();
+                        }
+                    };
+                    let Some((walk, sch, el_ret)) = item else {
+                        break;
+                    };
+                    let tv = Instant::now();
+                    if let Err(e) = sch.verify() {
+                        let mut st = sh.0.lock().unwrap();
+                        st.invalid += 1;
+                        st.invalid_msg.get_or_insert_with(|| format!("walk {walk}: {e}"));
+                        continue;
+                    }
+                    let canon = canonical_f2_terms(&sch);
+                    let (ch0, ch1) = canon_hash128(&canon);
+                    let is_novel = {
+                        let mut st = sh.0.lock().unwrap();
+                        if st.start_canon.contains(&canon) {
+                            st.same_as_start += 1;
+                            false
+                        } else {
+                            st.seen_canon.insert(canon)
+                        }
+                    };
+                    if !is_novel {
+                        continue;
+                    }
+                    let sc = if sch.ring == Ring::F2 {
+                        fmm::lift::ternary_mod4_consistent(&sch)
+                    } else {
+                        false
+                    };
+                    let dt = tv.elapsed().as_secs_f64();
+                    let mut st = sh.0.lock().unwrap();
+                    st.novel_unique += 1;
+                    if sc {
+                        st.sign_consistent_unique += 1;
+                    }
+                    st.verify_cpu_s += dt;
+                    if let Some(ref mut rw) = st.writer {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            rw,
+                            "{{\"t\":{el_ret:.3},\"walk\":{walk},\"rank\":{},\"fp\":\"{:016x}\",\"canon128\":\"{ch0:016x}{ch1:016x}\",\"nnz\":{},\"sign_consistent\":{sc}}}",
+                            sch.rank(),
+                            sch.fingerprint(),
+                            scheme_nnz(&sch)
+                        );
+                    }
+                }
+            }));
+        }
+        Self { shared, workers }
+    }
+
+    fn push_batch(&self, batch: Vec<(i32, Scheme)>, el_ret: f64) {
+        if batch.is_empty() {
+            return;
+        }
+        let (m, cv) = &*self.shared;
+        let mut st = m.lock().unwrap();
+        if let Some(ref msg) = st.invalid_msg {
+            die(format!("BUG: return sample invalid ({msg})"));
+        }
+        for (walk, sch) in batch {
+            st.queue.push_back((walk, sch, el_ret));
+        }
+        cv.notify_all();
+    }
+
+    fn finish_at_cutoff(mut self) -> (u64, u64, u64, u64, f64, u64) {
+        {
+            let (m, cv) = &*self.shared;
+            let mut st = m.lock().unwrap();
+            st.unfinished_queued = st.queue.len() as u64;
+            st.queue.clear();
+            st.closed = true;
+            cv.notify_all();
+        }
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+        let mut st = self.shared.0.lock().unwrap();
+        if let Some(ref mut rw) = st.writer {
+            use std::io::Write;
+            let _ = rw.flush();
+        }
+        if let Some(ref msg) = st.invalid_msg {
+            die(format!("BUG: return sample invalid ({msg})"));
+        }
+        (
+            st.invalid,
+            st.same_as_start,
+            st.novel_unique,
+            st.sign_consistent_unique,
+            st.verify_cpu_s,
+            st.unfinished_queued,
+        )
+    }
+}
+
+/// Canonical normalized term list for F2 schemes (sorted lexicographically).
+#[cfg(feature = "gpu")]
+fn canonical_f2_terms(s: &Scheme) -> Vec<[u128; 3]> {
+    let mut v = s.terms.clone();
+    v.sort_unstable();
+    v
+}
+
 #[cfg(feature = "gpu")]
 fn scheme_rows(s: &Scheme) -> String {
     let text = s.to_text("trace", "trace");
@@ -1731,6 +1936,14 @@ fn gpu_main(args: &[String]) {
     let mut time_to_target = None;
     let mut pool_rng = fmm::rng::Rng::new(o.seed ^ 0x9001);
     let mut pool_copies = 0u64;
+    let mut ret_events = 0u64;
+    let mut ret_captured = 0u64;
+    let mut ret_overflow = 0u64;
+    let ret_sampler = o.return_sample.then(|| {
+        let start_canon: std::collections::HashSet<Vec<[u128; 3]>> =
+            starts.iter().map(canonical_f2_terms).collect();
+        ReturnSampler::new(o.lift_threads, start_canon, o.out.as_deref())
+    });
     let mv_pub = mv::resolve_spool(o.no_mv, o.mv_spool.as_deref(), o.seconds).and_then(|spool| {
         let exp_id = o
             .mv_id
@@ -1829,6 +2042,13 @@ fn gpu_main(args: &[String]) {
         let steps = if o.launch_ramp > 0 { ((o.launch_ramp as f64) * 1.25f64.powi(launches.min(200) as i32)).min(o.launch_steps as f64) as u64 } else { o.launch_steps };
         let r = g.step(steps).unwrap_or_else(|e| die(format!("gpu step: {e}")));
         launches += 1;
+        if let Some(ref rs) = ret_sampler {
+            let (ev, caps) = g.take_returns().unwrap_or_else(|e| die(format!("take_returns: {e}")));
+            ret_events += ev as u64;
+            ret_captured += caps.len() as u64;
+            ret_overflow += ev.saturating_sub(caps.len()) as u64;
+            rs.push_batch(caps, t0.elapsed().as_secs_f64());
+        }
         if let Some(tr) = trace.as_mut() {
             let el = t0.elapsed().as_secs_f64();
             let br = g.best_ranks().unwrap_or_else(|e| die(e));
@@ -2070,6 +2290,7 @@ fn gpu_main(args: &[String]) {
         tr.line(format!(r#"{{"k":"end","t":{:.3},"l":{launches},"best":{best}}}"#, t0.elapsed().as_secs_f64()));
         tr.w.flush().unwrap_or_else(|e| die(format!("trace: {e}")));
     }
+    let ret_stats = ret_sampler.map(|rs| rs.finish_at_cutoff());
     if o.save_best {
         let ranks = g.best_ranks().unwrap_or_else(|e| die(e));
         let (walk, _) = ranks.iter().enumerate().min_by_key(|(_, rank)| **rank).unwrap();
@@ -2113,11 +2334,20 @@ fn gpu_main(args: &[String]) {
         ph.finish();
     }
     let ki = g.kernel_info();
+    let return_json = if let Some((ret_invalid, ret_same_as_start, ret_novel_unique, ret_sign_consistent_unique, ret_verify_s, ret_unfinished_queued)) = ret_stats {
+        let novel_ps = if el > 0.0 { ret_novel_unique as f64 / el } else { 0.0 };
+        let sc_ps = if el > 0.0 { ret_sign_consistent_unique as f64 / el } else { 0.0 };
+        format!(
+            ",\"ret_events\":{ret_events},\"ret_captured\":{ret_captured},\"ret_overflow\":{ret_overflow},\"ret_unfinished_queued\":{ret_unfinished_queued},\"ret_invalid\":{ret_invalid},\"ret_same_as_start\":{ret_same_as_start},\"ret_novel_unique\":{ret_novel_unique},\"ret_sign_consistent_unique\":{ret_sign_consistent_unique},\"ret_novel_per_s\":{novel_ps:.3},\"ret_sign_consistent_per_s\":{sc_ps:.3},\"ret_verify_s\":{ret_verify_s:.6}"
+        )
+    } else {
+        String::new()
+    };
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
 \"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"islands\":{},\"pool_copies\":{},\"seed\":{},\
 \"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"dup_hits\":{},\"dup_max\":{},\"red_best\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped},\
-\"regs\":{},\"blocks_per_sm\":{},\"warps_per_block\":{},\"sms\":{},\"smem_per_block\":{},\"waves\":{:.3}{harvest_json}}}",
+\"regs\":{},\"blocks_per_sm\":{},\"warps_per_block\":{},\"sms\":{},\"smem_per_block\":{},\"waves\":{:.3}{harvest_json}{return_json}}}",
         start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
         el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, o.islands, pool_copies, o.seed,
@@ -2223,6 +2453,37 @@ mod tests {
         ]);
         assert!(guided.params.lns && guided.params.lahc && guided.params.tabu);
         assert!(guided.f3_quad);
+    }
+
+    #[test]
+    fn parse_opts_handles_priority1_and_return_sample_flags() {
+        let base = parse_opts(&["--start".into(), "3x3x3".into()]);
+        assert_eq!(base.flags, 1);
+        assert!(!base.return_sample);
+
+        let sp = parse_opts(&["--start".into(), "3x3x3".into(), "--seeded-place".into()]);
+        assert_eq!(sp.flags, 1 | 4_194_304);
+        assert!(!sp.return_sample);
+
+        let ag = parse_opts(&["--start".into(), "3x3x3".into(), "--all-slot-group".into()]);
+        assert_eq!(ag.flags, 1 | 8_388_608);
+        assert!(!ag.return_sample);
+
+        let ew = parse_opts(&["--start".into(), "3x3x3".into(), "--ext-witness-plus".into()]);
+        assert_eq!(ew.flags, 1 | 16_777_216);
+        assert!(!ew.return_sample);
+
+        let p1 = parse_opts(&["--start".into(), "3x3x3".into(), "--priority1".into()]);
+        assert_eq!(p1.flags, 1 | 16 | 4_194_304 | 8_388_608 | 16_777_216);
+        assert!(!p1.return_sample);
+
+        let rs = parse_opts(&["--start".into(), "3x3x3".into(), "--return-sample".into()]);
+        assert_eq!(rs.flags, 1 | 33_554_432);
+        assert!(rs.return_sample);
+
+        let both = parse_opts(&["--start".into(), "3x3x3".into(), "--flags".into(), "199791".into(), "--return-sample".into()]);
+        assert_eq!(both.flags, 199_791 | 33_554_432);
+        assert!(both.return_sample);
     }
 
     #[test]

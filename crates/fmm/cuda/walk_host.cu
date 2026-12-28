@@ -149,6 +149,20 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
   CK(cudaMalloc(&h->lane_rng, W * 32 * 8));
   CK(cudaMalloc(&h->warp_rng, W * 8));
   CK(cudaMalloc(&h->counters, W * sizeof(Counters)));
+  if ((h->p.flags & kReturnSample) != 0) {
+    CK(cudaMalloc(&h->ret_terms, static_cast<size_t>(kRetCap) * S * 3 * 32 * word));
+    CK(cudaMalloc(&h->ret_walks, static_cast<size_t>(kRetCap) * sizeof(int)));
+    CK(cudaMalloc(&h->ret_ranks, static_cast<size_t>(kRetCap) * sizeof(int)));
+    CK(cudaMalloc(&h->ret_count, sizeof(int)));
+    CK(cudaMemset(h->ret_count, 0, sizeof(int)));
+    h->ret_cap = kRetCap;
+  } else {
+    h->ret_terms = nullptr;
+    h->ret_walks = nullptr;
+    h->ret_ranks = nullptr;
+    h->ret_count = nullptr;
+    h->ret_cap = 0;
+  }
 
   unsigned char* host = new unsigned char[h->cells * word]();
   const size_t limbs = word >= 8 ? (word / 8) : 1;
@@ -165,21 +179,38 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
     for (size_t k = 0; k < words_cnt; ++k) nnz += pop64(start[k]);
     start_nnz[si] = nnz;
   }
+  const bool seeded_place = (h->p.flags & kSeededPlace) != 0;
+  uint32_t* perm = seeded_place ? new uint32_t[max_rank ? max_rank : 1] : nullptr;
   for (size_t w = 0; w < W; ++w) {
     const uint32_t si = static_cast<uint32_t>(w % n_starts);
     const uint32_t sr = start_ranks[si];
     const uint64_t* start = starts + start_offsets[si];
-    for (uint32_t i = 0; i < sr; ++i)
+    if (seeded_place) {
+      for (uint32_t i = 0; i < sr; ++i) perm[i] = i;
+      unsigned long long ps =
+          splitmix(h->p.seed ^ (static_cast<unsigned long long>(w) * 0x9E3779B97F4A7C15ULL) ^ 0x5EED1234ULL);
+      for (uint32_t i = sr; i > 1; --i) {
+        ps = splitmix(ps);
+        const uint32_t j = static_cast<uint32_t>(ps % i);
+        const uint32_t tmp = perm[i - 1];
+        perm[i - 1] = perm[j];
+        perm[j] = tmp;
+      }
+    }
+    for (uint32_t i = 0; i < sr; ++i) {
+      const uint32_t src_i = seeded_place ? perm[i] : i;
       for (int c = 0; c < 3; ++c) {
         const size_t lane = i % 32, slot = i / 32;
         const size_t idx = w * S * 3 * 32 + (slot * 3 + c) * 32 + lane;
         if (word >= 8) {
-          std::memcpy(host + idx * word, start + limbs * (3 * i + c), word);
+          std::memcpy(host + idx * word, start + limbs * (3 * src_i + c), word);
         } else {
-          reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(start[3 * i + c]);
+          reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(start[3 * src_i + c]);
         }
       }
+    }
   }
+  delete[] perm;
   CK(cudaMemcpy(h->terms, host, h->cells * word, cudaMemcpyHostToDevice));
   CK(cudaMemcpy(h->best_terms, host, h->cells * word, cudaMemcpyHostToDevice));
   delete[] host;
@@ -249,6 +280,9 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
   if (steps >= (1ULL << 31)) {
     snprintf(g_err, sizeof g_err, "steps per launch must be < 2^31 (32-bit in-kernel counters)");
     return 1;
+  }
+  if (h->ret_count != nullptr) {
+    CK(cudaMemset(h->ret_count, 0, sizeof(int)));
   }
   cudaEvent_t a, b;
   CK(cudaEventCreate(&a));
@@ -373,6 +407,31 @@ int fg_copy_walks(void* handle, const int* pairs, int n) {
   return 0;
 }
 
+int fg_take_returns(void* handle, void* out_terms, int* out_walks, int* out_ranks, int cap,
+                    int* total_events, int* captured) {
+  Handle* h = static_cast<Handle*>(handle);
+  if (!h->ret_count || h->ret_cap <= 0) {
+    *total_events = 0;
+    *captured = 0;
+    return 0;
+  }
+  int ev = 0;
+  CK(cudaMemcpy(&ev, h->ret_count, sizeof(int), cudaMemcpyDeviceToHost));
+  *total_events = ev;
+  int n = ev < h->ret_cap ? ev : h->ret_cap;
+  if (n > cap) n = cap;
+  if (n < 0) n = 0;
+  *captured = n;
+  if (n > 0) {
+    const size_t word = word_bytes(h->p);
+    const size_t per = static_cast<size_t>(h->S) * 3 * 32;
+    CK(cudaMemcpy(out_terms, h->ret_terms, static_cast<size_t>(n) * per * word, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(out_walks, h->ret_walks, static_cast<size_t>(n) * sizeof(int), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(out_ranks, h->ret_ranks, static_cast<size_t>(n) * sizeof(int), cudaMemcpyDeviceToHost));
+  }
+  return 0;
+}
+
 void fg_destroy(void* handle) {
   Handle* h = static_cast<Handle*>(handle);
   if (!h) return;
@@ -386,6 +445,10 @@ void fg_destroy(void* handle) {
   cudaFree(h->lane_rng);
   cudaFree(h->warp_rng);
   cudaFree(h->counters);
+  if (h->ret_terms) cudaFree(h->ret_terms);
+  if (h->ret_walks) cudaFree(h->ret_walks);
+  if (h->ret_ranks) cudaFree(h->ret_ranks);
+  if (h->ret_count) cudaFree(h->ret_count);
   delete h;
 }
 
