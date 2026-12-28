@@ -267,21 +267,30 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
         let mut evals = 0u64;
         'outer: while evals < budget {
             let mut f: Vec<bool> = (0..dim).map(|_| rng.next_u64() & 1 == 1).collect();
-            let mut cur = violations(&sol.solution(&f));
+            let x0 = sol.solution(&f);
+            let mut cur = violations(&x0);
             evals += 1;
+            if cur < rep.best_violations {
+                rep.best_violations = cur;
+                best = Some(x0);
+                if cur == 0 {
+                    break 'outer;
+                }
+            }
             let mut stall = 0;
             while evals < budget && stall < 4 * dim + 64 {
-                if cur < rep.best_violations {
-                    rep.best_violations = cur;
-                    best = Some(sol.solution(&f));
-                    if cur == 0 {
+                let i = (rng.next_u64() % dim.max(1) as u64) as usize;
+                f[i] = !f[i];
+                let x = sol.solution(&f);
+                let v = violations(&x);
+                evals += 1;
+                if v < rep.best_violations {
+                    rep.best_violations = v;
+                    best = Some(x);
+                    if v == 0 {
                         break 'outer;
                     }
                 }
-                let i = (rng.next_u64() % dim.max(1) as u64) as usize;
-                f[i] = !f[i];
-                let v = violations(&sol.solution(&f));
-                evals += 1;
                 if v <= cur || rng.next_u64() % 16 == 0 {
                     stall = if v < cur { 0 } else { stall + 1 };
                     cur = v;
@@ -512,27 +521,49 @@ pub enum HenselOutcome {
     Lifted { den: u64, terms: Vec<[Vec<(i64, u64)>; 3]> },
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct HenselDiag {
+    pub support_only: bool,
+    pub branches_tried: u32,
+    pub first_failure_step: Option<u32>,
+    pub deepest_precision: u32,
+    pub early_exit_reason: &'static str,
+}
+
 /// Hensel lifting of an F2 scheme to the 2-adic integers with all free variables set to zero at
 /// every step (Kauers-Moosbauer style), then rational reconstruction of every coefficient and an
 /// exact check over Q. All entries of all factors are unknowns.
 pub fn hensel_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOutcome {
-    hensel_lift_core(s, false, attempts, seed)
+    hensel_rational_diag(s, attempts, seed).0
+}
+
+pub fn hensel_rational_diag(s: &Scheme, attempts: u32, seed: u64) -> (HenselOutcome, HenselDiag) {
+    hensel_lift_core_diag(s, false, attempts, seed)
 }
 
 /// Support-preserving 2-adic Hensel lift: only entries nonzero over F2 are unknowns (n = nnz).
 /// Runs in milliseconds even at n=7..8 and lifts any F2 scheme admitting a Z or odd-denominator Q
 /// lift on the exact same support.
 pub fn hensel_support_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOutcome {
-    hensel_lift_core(s, true, attempts, seed)
+    hensel_support_rational_diag(s, attempts, seed).0
+}
+
+pub fn hensel_support_rational_diag(s: &Scheme, attempts: u32, seed: u64) -> (HenselOutcome, HenselDiag) {
+    hensel_lift_core_diag(s, true, attempts, seed)
 }
 
 /// v18 single pass: one gauged full-Jacobian factorization gives both the general mod-4 verdict (the
 /// step-1 system of the Hensel lift is exactly the mod-4 test) and `attempts` Hensel lifts on it.
 /// Returns `(general_mod4, outcome)`.
 pub fn general_mod4_and_hensel(s: &Scheme, attempts: u32, seed: u64) -> (bool, HenselOutcome) {
-    let out = hensel_lift_core(s, false, attempts, seed);
-    let gen4 = !matches!(out, HenselOutcome::Stuck { step: 1, .. });
+    let (gen4, out, _) = general_mod4_and_hensel_diag(s, attempts, seed);
     (gen4, out)
+}
+
+pub fn general_mod4_and_hensel_diag(s: &Scheme, attempts: u32, seed: u64) -> (bool, HenselOutcome, HenselDiag) {
+    let (out, diag) = hensel_lift_core_diag(s, false, attempts, seed);
+    let gen4 = !matches!(out, HenselOutcome::Stuck { step: 1, .. });
+    (gen4, out, diag)
 }
 
 enum PivotMask {
@@ -696,7 +727,14 @@ const HENSEL_ESCALATE_ATTEMPTS: u32 = 32;
 /// Small denominators checked at intermediate Hensel steps (`k >= 4`) for immediate early-exit.
 const EARLY_DENS: &[u64] = &[1, 2, 3, 4, 5, 6, 8, 10, 12, 16];
 
-fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) -> HenselOutcome {
+fn hensel_lift_core_diag(s: &Scheme, support_only: bool, attempts: u32, seed: u64) -> (HenselOutcome, HenselDiag) {
+    let mut diag = HenselDiag {
+        support_only,
+        branches_tried: 0,
+        first_failure_step: None,
+        deepest_precision: 1,
+        early_exit_reason: "none",
+    };
     let fmt = s.fmt;
     let dims = fmt.dims();
     let [da, db, dc] = dims;
@@ -802,7 +840,9 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         let rhs1 = ((targets[pos] as i64 as u64).wrapping_sub(count[pos] as u64) >> 1) & 1 == 1;
         if vars.is_empty() {
             if rhs1 {
-                return HenselOutcome::Stuck { step: 1, obs: 1 };
+                diag.first_failure_step = Some(1);
+                diag.early_exit_reason = "step1_inconsistent";
+                return (HenselOutcome::Stuck { step: 1, obs: 1 }, diag);
             }
             zero_pos.push(pos);
             continue;
@@ -824,7 +864,9 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
         if deduped.is_empty() {
             if rhs1 {
-                return HenselOutcome::Stuck { step: 1, obs: 1 };
+                diag.first_failure_step = Some(1);
+                diag.early_exit_reason = "step1_inconsistent";
+                return (HenselOutcome::Stuck { step: 1, obs: 1 }, diag);
             }
             zero_pos.push(pos);
         } else {
@@ -842,7 +884,9 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
     }
     let nrows = active_pos.len();
     let Ok((pivots, pivot_order, free, check_rows, ops)) = build_sparse_echelon(n, active_vars, Some(step1_rhs)) else {
-        return HenselOutcome::Stuck { step: 1, obs: 1 };
+        diag.first_failure_step = Some(1);
+        diag.early_exit_reason = "step1_inconsistent";
+        return (HenselOutcome::Stuck { step: 1, obs: 1 }, diag);
     };
 
     let mut rng = Rng::new(seed);
@@ -850,6 +894,8 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
     let mut budget = attempts.max(1);
     let mut attempt = 0;
     while attempt < budget {
+        diag.branches_tried += 1;
+        let mut attempt_prec = 1u32;
         let out = hensel_attempt(
             s,
             &col_of,
@@ -866,13 +912,24 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             nrows,
             attempt,
             &mut rng,
+            &mut attempt_prec,
         );
+        diag.deepest_precision = diag.deepest_precision.max(attempt_prec);
         if matches!(out, HenselOutcome::Lifted { .. }) {
-            return out;
+            diag.early_exit_reason = "lifted";
+            return (out, diag);
+        }
+        if let HenselOutcome::Stuck { step, .. } = out {
+            if diag.first_failure_step.is_none() {
+                diag.first_failure_step = Some(step);
+            }
         }
         if attempt == 0 {
             match out {
-                HenselOutcome::Stuck { step, .. } if step <= HENSEL_EARLY_STUCK => return out,
+                HenselOutcome::Stuck { step, .. } if step <= HENSEL_EARLY_STUCK => {
+                    diag.early_exit_reason = "early_stuck";
+                    return (out, diag);
+                }
                 HenselOutcome::NoReconstruction | HenselOutcome::NotExact => {
                     budget = budget.max(HENSEL_ESCALATE_ATTEMPTS)
                 }
@@ -882,7 +939,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         first.get_or_insert(out);
         attempt += 1;
     }
-    first.unwrap()
+    (first.unwrap(), diag)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -902,6 +959,7 @@ fn hensel_attempt(
     nrows: usize,
     attempt: u32,
     rng: &mut Rng,
+    max_prec: &mut u32,
 ) -> HenselOutcome {
     // v18 small-integer targets for the free variables (2-adic values, x[f] is driven to them bit by bit):
     // attempt 0 keeps the F2 values (0/1), attempt 1 puts -1 on every free support entry, attempt >= 2
@@ -953,11 +1011,12 @@ fn hensel_attempt(
             }
         }
     }
-    hensel_attempt_with_targets(
-        s, col_of, init_one, active_pos, zero_pos, targets, pivots, pivot_order, free, check_rows, ops, nrows, attempt, &free_target,
+    hensel_attempt_with_targets_diag(
+        s, col_of, init_one, active_pos, zero_pos, targets, pivots, pivot_order, free, check_rows, ops, nrows, attempt, &free_target, max_prec,
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn hensel_attempt_with_targets(
     s: &Scheme,
@@ -974,6 +1033,30 @@ fn hensel_attempt_with_targets(
     nrows: usize,
     attempt: u32,
     free_target: &[u64],
+) -> HenselOutcome {
+    let mut max_prec = 1u32;
+    hensel_attempt_with_targets_diag(
+        s, col_of, init_one, active_pos, zero_pos, targets, pivots, pivot_order, free, check_rows, ops, nrows, attempt, free_target, &mut max_prec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hensel_attempt_with_targets_diag(
+    s: &Scheme,
+    col_of: &[usize],
+    init_one: &[bool],
+    active_pos: &[usize],
+    zero_pos: &[usize],
+    targets: &[i32],
+    pivots: &[Option<(usize, PivotMask)>],
+    pivot_order: &[(usize, usize)],
+    free: &[usize],
+    check_rows: &[usize],
+    ops: &[(u32, u32)],
+    nrows: usize,
+    attempt: u32,
+    free_target: &[u64],
+    max_prec: &mut u32,
 ) -> HenselOutcome {
     let fmt = s.fmt;
     let dims = fmt.dims();
@@ -1126,10 +1209,12 @@ fn hensel_attempt_with_targets(
     let mut prec = 1u32;
     let mut doubling_failed = false;
     while prec < 64 {
+        *max_prec = (*max_prec).max(prec);
         if prec >= 7 && !doubling_failed {
             let next_prec = (prec * 2).min(64);
             let step_bits = next_prec - prec;
             if eval_residual(&x, &mut sum, &mut ia, &mut ib, &mut ic) {
+                *max_prec = (*max_prec).max(64);
                 break;
             }
             let mask_cur = (1u64 << prec) - 1;
@@ -1287,7 +1372,9 @@ fn hensel_attempt_with_targets(
                 if exact_mod {
                     x.copy_from_slice(&x_cand);
                     prec = next_prec;
+                    *max_prec = (*max_prec).max(prec);
                     if all_z {
+                        *max_prec = (*max_prec).max(64);
                         break;
                     }
                     if prec < 64 {
@@ -1313,6 +1400,7 @@ fn hensel_attempt_with_targets(
 
         let k = prec;
         if eval_residual(&x, &mut sum, &mut ia, &mut ib, &mut ic) {
+            *max_prec = (*max_prec).max(64);
             break;
         }
         if let Some(obs) = solve_step_d(k, &sum, k, &x, &mut rhs, &mut d, &mut d_bits) {
@@ -1330,6 +1418,7 @@ fn hensel_attempt_with_targets(
             }
         }
         prec += 1;
+        *max_prec = (*max_prec).max(prec);
         if matches!(prec, 5 | 7 | 11 | 15 | 21 | 32) {
             if let Some(out) = hensel_try_fixed_den_early_exit(
                 fmt,
@@ -3280,5 +3369,50 @@ mod tests {
             };
             assert_eq!(check_z_orbit_trace_obstruction(fmt, &terms), None);
         }
+    }
+
+    #[test]
+    fn ternary_lift_budget_one_records_initial_sample() {
+        let fmt = Format::new(2, 2, 2).unwrap();
+        let mut s = Scheme::naive(fmt);
+        // Add a redundant pair so there are free sign variables (dim >= 1, 1 << dim > 1).
+        let t = s.terms[0];
+        s.terms.push(t);
+        s.terms.push(t);
+        s.verify().unwrap();
+        let rep = ternary_lift(&s, 1, 42);
+        assert!(rep.mod4_consistent);
+        assert!(rep.dim >= 1);
+        assert!(!rep.exhaustive);
+        assert!(rep.best_violations < usize::MAX, "budget=1 must record initial sample");
+    }
+
+    #[test]
+    fn ternary_lift_records_final_evaluation_improvement() {
+        // Construct a 1x1x1 scheme over F2 with 5 identical terms (K=5, T=1, 1 hard position):
+        // signs must have 3 positives and 2 negatives. Wait: with 5 terms, 1 is fixed in A and B,
+        // wait all entries in 1x1x1 have first-bit gauge fixed in A and B, leaving C[0] free per term (dim=4).
+        // Search seeds/budgets where the initial sample has violations > 0 and the VERY LAST eval hits 0.
+        let s = Scheme {
+            fmt: Format::new(1, 1, 1).unwrap(),
+            ring: Ring::F2,
+            terms: vec![[1, 1, 1]; 5],
+            neg: Vec::new(),
+            two: Vec::new(),
+        };
+        s.verify().unwrap();
+        let mut found = false;
+        for seed in 0..256u64 {
+            let r1 = ternary_lift(&s, 1, seed);
+            let r2 = ternary_lift(&s, 2, seed);
+            assert!(r1.mod4_consistent && r2.mod4_consistent);
+            assert!(!r1.exhaustive && !r2.exhaustive);
+            if r1.best_violations > r2.best_violations && r2.best_violations == 0 {
+                assert!(r2.lifted.is_some(), "last evaluation reaching 0 violations must return lifted scheme");
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "expected a deterministic (seed, budget=2) pair where eval 2 improves eval 1 to 0");
     }
 }

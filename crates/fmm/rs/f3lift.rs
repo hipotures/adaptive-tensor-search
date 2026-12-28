@@ -13,9 +13,66 @@
 use crate::rng::Rng;
 use crate::scheme::{Ring, Scheme, zt};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RationalClass {
+    Ternary,
+    Integer,
+    Rational,
+}
+
+impl RationalClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RationalClass::Ternary => "ternary",
+            RationalClass::Integer => "integer",
+            RationalClass::Rational => "rational",
+        }
+    }
+}
+
+/// Classify a rational decomposition by its reduced entries (with `den > 0`).
+/// - `Ternary`: every entry reduces to `den == 1 && |num| <= 1`.
+/// - `Integer`: every entry reduces to `den == 1`, with at least one `|num| > 1`.
+/// - `Rational`: at least one entry has reduced `den != 1` (or invalid `den == 0`).
+pub fn classify_rational(q: &[[Vec<(i64, i64)>; 3]]) -> RationalClass {
+    let mut has_non_ternary_int = false;
+    for term in q {
+        for factor in term {
+            for &(n, d) in factor {
+                if d == 0 {
+                    return RationalClass::Rational;
+                }
+                let (mut num, mut den) = (n as i128, d as i128);
+                if den < 0 {
+                    num = -num;
+                    den = -den;
+                }
+                if num == 0 {
+                    continue;
+                }
+                let g = gcd_i128(num, den);
+                num /= g;
+                den /= g;
+                if den != 1 {
+                    return RationalClass::Rational;
+                }
+                if num.abs() > 1 {
+                    has_non_ternary_int = true;
+                }
+            }
+        }
+    }
+    if has_non_ternary_int {
+        RationalClass::Integer
+    } else {
+        RationalClass::Ternary
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct F3LiftResult {
     pub exact_zt: bool,
+    pub exact_z: bool,
     pub supp_mod9: bool,
     pub full_mod9: bool,
     pub lifted_steps: u32,
@@ -31,6 +88,7 @@ impl Default for F3LiftResult {
     fn default() -> Self {
         Self {
             exact_zt: false,
+            exact_z: false,
             supp_mod9: false,
             full_mod9: false,
             lifted_steps: 0,
@@ -596,6 +654,26 @@ fn ring_prime(s: &Scheme) -> u8 {
     if s.ring == Ring::F5 { 5 } else { 3 }
 }
 
+fn finalize_f3_lift(
+    s: &Scheme,
+    out: &mut F3LiftResult,
+    q_terms: Vec<[Vec<(i64, i64)>; 3]>,
+    max_den: i64,
+) -> bool {
+    if verify_rational(s, &q_terms) {
+        let cls = classify_rational(&q_terms);
+        out.exact_zt = cls == RationalClass::Ternary;
+        out.exact_z = matches!(cls, RationalClass::Ternary | RationalClass::Integer);
+        out.recon_fails = 0;
+        out.max_den = max_den;
+        out.rational = Some(q_terms);
+        true
+    } else {
+        out.verify_failed = true;
+        false
+    }
+}
+
 fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32, quad_search: bool) -> F3LiftResult {
     debug_assert!(matches!(s.ring, Ring::F3 | Ring::F5));
     // D003: the same p-adic machinery for p = 3 (F3) and p = 5 (F5). For p = 3 every step below is
@@ -605,12 +683,6 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let pi = pr as i128;
     let mut out = F3LiftResult::default();
     if s.residual_z() == 0 {
-        out.exact_zt = true;
-        out.supp_mod9 = true;
-        out.full_mod9 = true;
-        out.lifted_steps = 20;
-        out.step2_obs = 0;
-        out.max_den = 1;
         let dims = s.fmt.dims();
         let mut q = Vec::with_capacity(s.rank());
         for (k, (&[pa, pb, pc], &[na, nb, nc])) in s.terms.iter().zip(&s.neg).enumerate() {
@@ -620,7 +692,12 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             let vc = (0..dims[2]).map(|i| (zt::coef5(pc, nc, tc, i) as i64, 1)).collect();
             q.push([va, vb, vc]);
         }
-        out.rational = Some(q);
+        if finalize_f3_lift(s, &mut out, q, 1) {
+            out.supp_mod9 = true;
+            out.full_mod9 = true;
+            out.lifted_steps = 20;
+            out.step2_obs = 0;
+        }
         return out;
     }
 
@@ -1468,10 +1545,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                             if let Some((q_terms, max_den)) = f3_try_fixed_den_early_exit(
                                 r, da, db, dc, pi, &a, &b, &c, &targets, modulus,
                                 &mut a_num, &mut b_num, &mut c_num, &mut exact_buf, &mut ia, &mut ib, &mut ic,
-                            ) {
-                                out.recon_fails = 0;
-                                out.max_den = max_den;
-                                out.rational = Some(q_terms);
+                            ) && finalize_f3_lift(s, &mut out, q_terms, max_den) {
                                 return out;
                             }
                         }
@@ -1531,10 +1605,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 if let Some((q_terms, max_den)) = f3_try_fixed_den_early_exit(
                     r, da, db, dc, pi, &a, &b, &c, &targets, modulus,
                     &mut a_num, &mut b_num, &mut c_num, &mut exact_buf, &mut ia, &mut ib, &mut ic,
-                ) {
-                    out.recon_fails = 0;
-                    out.max_den = max_den;
-                    out.rational = Some(q_terms);
+                ) && finalize_f3_lift(s, &mut out, q_terms, max_den) {
                     return out;
                 }
             }
@@ -1581,13 +1652,8 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 );
             }
             if recon_fails == 0 {
-                if verify_rational(s, &q_terms) {
-                    out.recon_fails = 0;
-                    out.max_den = max_den;
-                    out.rational = Some(q_terms);
+                if finalize_f3_lift(s, &mut out, q_terms, max_den) {
                     return out;
-                } else {
-                    out.verify_failed = true;
                 }
             }
             recon_mod /= pi * pi;
@@ -1704,9 +1770,35 @@ mod tests {
         let r = f3_support_lift_attempts(&s, 4, false);
         let q = r.rational.expect("F5 scheme should lift to an exact rational scheme");
         assert!(verify_rational(&s, &q));
-        // The plain Strassen scheme over F5 is exact over Z already.
+        // Also test naive F5 lifts: plain Strassen is ternary.
         let plain = Scheme { ring: Ring::F5, two: vec![[0; 3]; zt.rank()], ..zt };
-        assert!(f3_support_lift(&plain).exact_zt);
+        let pr = f3_support_lift(&plain);
+        assert!(pr.exact_zt);
+        assert!(pr.exact_z);
+    }
+
+    #[test]
+    fn f5_integer_non_ternary_not_labeled_exact_zt() {
+        // 1x1x1 rank-2 identity over Z (and F5): (2)*1*1 + (-1)*1*1 = 1.
+        let s = Scheme {
+            fmt: Format::new(1, 1, 1).unwrap(),
+            ring: Ring::F5,
+            terms: vec![[1, 1, 1], [0, 1, 1]],
+            neg: vec![[0, 0, 0], [1, 0, 0]],
+            two: vec![[1, 0, 0], [0, 0, 0]],
+        };
+        s.verify().unwrap();
+        assert_eq!(s.residual_z(), 0);
+        let r = f3_support_lift(&s);
+        let q = r.rational.expect("expected exact integer lift");
+        assert!(!r.exact_zt, "F5 scheme with +-2 must NOT be labeled exact_zt");
+        assert!(r.exact_z, "F5 scheme with +-2 and residual_z==0 must be labeled exact_z");
+        assert_eq!(classify_rational(&q), RationalClass::Integer);
+        assert!(verify_rational(&s, &q));
+        assert_eq!(classify_rational(&[[vec![(0, 3)], vec![(1, 1)], vec![(-1, 1)]]]), RationalClass::Ternary);
+        assert_eq!(classify_rational(&[[vec![(2, 2)], vec![(-3, 3)], vec![(1, 1)]]]), RationalClass::Ternary);
+        assert_eq!(classify_rational(&[[vec![(4, 2)], vec![(1, 1)], vec![(1, 1)]]]), RationalClass::Integer);
+        assert_eq!(classify_rational(&[[vec![(1, 2)], vec![(1, 1)], vec![(1, 1)]]]), RationalClass::Rational);
     }
 
     const STRASSEN_ZT: &str = "field=ZT\nshape=2x2x2\n0: +00+ +00+ +00+\n1: 00++ +000 00+-\n2: +000 0+0- 0+0+\n3: 000+ -0+0 +0+0\n4: ++00 000+ -+00\n5: -0+0 ++00 000+\n6: 0+0- 00++ +000\n";

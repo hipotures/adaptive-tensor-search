@@ -634,7 +634,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
   };
 
+  bool reloaded_this_step = false;
   auto reload = [&]() {
+    reloaded_this_step = true;
     if constexpr (kSm) {
 #pragma unroll 1
       for (int s = 0; s < S; ++s)
@@ -976,6 +978,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     return false;
   };
   for (unsigned long long step = 0; step < steps; ++step) {
+    reloaded_this_step = false;
     const int step_rank0 = rank;
     const int step_best0 = anchor_drift ? best : 0;
     bool step_changed = false;
@@ -1456,7 +1459,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
     }
     if (rank < best) improve();
-    else if (step_rank0 > rank && rank == best) {
+    else if (!reloaded_this_step && step_rank0 > rank && rank == best) {
       if constexpr (kZT) {
         ++cnt.red_best;
         int d0, d1, d2;

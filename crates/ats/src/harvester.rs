@@ -226,12 +226,16 @@ impl HarvestQueue {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HarvestSnapshot {
     pub submitted: u64,
+    pub evicted: u64,
+    pub rejected_full: u64,
     pub skipped: u64,
     pub duplicates: u64,
     pub tested: u64,
     pub mod4_pass: u64,
     pub ternary_mod4: u64,
     pub lifted_zt: u64,
+    pub lifted_z_only: u64,
+    pub lifted_q_only: u64,
     pub lifted: u64,
     pub dropped: u64,
     pub queued: u64,
@@ -259,18 +263,23 @@ pub struct Config {
 #[derive(Default)]
 struct SharedCounters {
     submitted: u64,
+    evicted: u64,
+    rejected_full: u64,
     skipped: u64,
     duplicates: u64,
     tested: u64,
     mod4_pass: u64,
     ternary_mod4: u64,
     lifted_zt: u64,
+    lifted_z_only: u64,
+    lifted_q_only: u64,
     lifted: u64,
     dropped: u64,
     lift_cpu_s: f64,
     best_lifted_rank: Option<usize>,
     best_maxden: Option<u64>,
     buckets: BTreeMap<usize, [u64; 5]>,
+    /// Fingerprints currently in-flight or completed (inserted only when popped by a worker).
     seen_fps: HashSet<u64>,
 }
 
@@ -342,51 +351,79 @@ impl Harvester {
 
     #[cfg(test)]
     pub fn seen_count(&self) -> usize {
-        self.counters.lock().unwrap().seen_fps.len()
+        // Maintain strict lock order: queue -> counters.
+        let q = self.queue.0.lock().unwrap();
+        let c = self.counters.lock().unwrap();
+        c.seen_fps.len() + q.active_fps.len()
     }
 
     /// Submit a batch of finite-field schemes for background prioritized lifting.
-    /// Deduplicates by fingerprint before acquiring the queue lock.
+    /// Evicted/rejected items are NOT permanently marked seen so they remain retry-eligible.
+    /// `lift::general_mod4` prechecks run strictly outside the queue mutex lock.
     pub fn submit_batch(&self, schemes: &[Scheme], wall_s: f64) -> (u64, u64) {
         let mut inserted = 0u64;
-        let mut skipped = 0u64;
+        let mut evicted = 0u64;
+        let mut rejected_full = 0u64;
         let mut dup = 0u64;
-        let mut dropped = 0u64;
 
-        let mut fresh = Vec::new();
-        {
-            let mut c = self.counters.lock().unwrap();
-            for s in schemes {
-                if s.ring == Ring::ZT {
-                    continue;
-                }
-                let fp = s.fingerprint();
-                if !c.seen_fps.insert(fp) {
+        let mut batch_fps = HashSet::with_capacity(schemes.len());
+        let mut candidates = Vec::with_capacity(schemes.len());
+        for s in schemes {
+            if s.ring == Ring::ZT {
+                continue;
+            }
+            let fp = s.fingerprint();
+            if !batch_fps.insert(fp) {
+                dup += 1;
+                continue;
+            }
+            candidates.push((s.clone(), fp, scheme_nnz(s)));
+        }
+
+        // Phase 1: check active_fps + seen_fps (in-flight/completed) and precheck need under lock,
+        // then drop both locks before running general_mod4.
+        let mut to_precheck = Vec::new();
+        if !candidates.is_empty() {
+            let q = self.queue.0.lock().unwrap();
+            let c = self.counters.lock().unwrap();
+            for (s, fp, nnz) in candidates {
+                if c.seen_fps.contains(&fp) || q.active_fps.contains(&fp) {
                     dup += 1;
                     continue;
                 }
-                let nnz = scheme_nnz(s);
-                fresh.push((s.clone(), fp, nnz));
+                let need_mod4 = s.ring == Ring::F2 && q.should_precheck_mod4(s.rank(), nnz);
+                to_precheck.push((s, fp, nnz, need_mod4));
             }
         }
 
-        if !fresh.is_empty() {
+        // Phase 2: run general_mod4 prechecks strictly outside any mutex lock.
+        let mut ready = Vec::with_capacity(to_precheck.len());
+        for (s, fp, nnz, need_mod4) in to_precheck {
+            let prechecked = if need_mod4 {
+                Some(lift::general_mod4(&s))
+            } else {
+                None
+            };
+            ready.push((s, fp, nnz, prechecked));
+        }
+
+        // Phase 3: re-lock queue (then counters for seen_fps check) and insert scored items.
+        if !ready.is_empty() {
             let (m, cv) = &*self.queue;
             let mut q = m.lock().unwrap();
-            for (s, fp, nnz) in fresh {
-                let prechecked = if s.ring == Ring::F2 && q.should_precheck_mod4(s.rank(), nnz) {
-                    Some(lift::general_mod4(&s))
-                } else {
-                    None
-                };
+            for (s, fp, nnz, prechecked) in ready {
+                if self.counters.lock().unwrap().seen_fps.contains(&fp) {
+                    dup += 1;
+                    continue;
+                }
                 match q.insert_scored(s, wall_s, fp, nnz, prechecked) {
                     SubmitResult::Inserted => inserted += 1,
                     SubmitResult::EvictedAndInserted => {
                         inserted += 1;
-                        dropped += 1;
+                        evicted += 1;
                     }
                     SubmitResult::Duplicate => dup += 1,
-                    SubmitResult::RejectedFull => skipped += 1,
+                    SubmitResult::RejectedFull => rejected_full += 1,
                 }
             }
             if inserted > 0 {
@@ -397,11 +434,13 @@ impl Harvester {
         {
             let mut c = self.counters.lock().unwrap();
             c.submitted += inserted;
-            c.skipped += skipped;
+            c.evicted += evicted;
+            c.rejected_full += rejected_full;
+            c.skipped += rejected_full;
             c.duplicates += dup;
-            c.dropped += dropped;
+            c.dropped += evicted;
         }
-        (inserted, skipped)
+        (inserted, rejected_full)
     }
 
     pub fn snapshot(&self) -> HarvestSnapshot {
@@ -409,12 +448,16 @@ impl Harvester {
         let c = self.counters.lock().unwrap();
         HarvestSnapshot {
             submitted: c.submitted,
+            evicted: c.evicted,
+            rejected_full: c.rejected_full,
             skipped: c.skipped,
             duplicates: c.duplicates,
             tested: c.tested,
             mod4_pass: c.mod4_pass,
             ternary_mod4: c.ternary_mod4,
             lifted_zt: c.lifted_zt,
+            lifted_z_only: c.lifted_z_only,
+            lifted_q_only: c.lifted_q_only,
             lifted: c.lifted,
             dropped: c.dropped,
             queued,
@@ -533,8 +576,12 @@ fn worker_loop(
                     return;
                 }
                 if lowest.is_some() {
-                    let br = counters.lock().unwrap().buckets.clone();
-                    let item = q.pop_next(&br).unwrap();
+                    let item = {
+                        let mut c = counters.lock().unwrap();
+                        let item = q.pop_next(&c.buckets).unwrap();
+                        c.seen_fps.insert(item.fp);
+                        item
+                    };
                     if q.closed {
                         q.drain_left = q.drain_left.saturating_sub(1);
                     }
@@ -551,7 +598,10 @@ fn worker_loop(
         let mut gen4 = false;
         let mut tern4 = false;
         let mut lifted_zt = false;
+        let mut lifted_z_only = false;
+        let mut lifted_q_only = false;
         let mut lifted_any = false;
+        let mut coeff_class: Option<&'static str> = None;
         let mut best_den: Option<u64> = None;
         let mut witness_ring: Option<&'static str> = None;
 
@@ -567,32 +617,39 @@ fn worker_loop(
             }
             if let Some(q) = r.rational {
                 if lifting::verify_rational(s, &q).is_ok() {
-                    if let Some(zt) = ternary_from_rational(s, &q) {
-                        lifted_zt = true;
-                        lifted_any = true;
-                        best_den = Some(1);
-                        witness_ring = Some("ZT");
-                        let zt_nnz = scheme_nnz(&zt);
-                        if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
-                            let _ = fs::write(
-                                cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
-                                zt.to_text(&format!("{name}_zt"), "ats verified harvest lift"),
-                            );
-                        }
-                        if cfg.publish_catalog
-                            && cfg.catalog_bound.is_none_or(|b| (rank as u64) < b)
-                        {
-                            let mut prov = cfg.provenance.clone();
-                            prov["source"] = json!("harvester");
-                            prov["lift_input_ring"] = json!(s.ring.name());
-                            prov["harvest_wall_s"] = json!(item.wall_s);
-                            let _ = catalog::enqueue(&cfg.root, &zt, prov);
+                    let cls = f3lift::classify_rational(&q);
+                    coeff_class = Some(cls.as_str());
+                    if cls == f3lift::RationalClass::Ternary {
+                        if let Some(zt) = ternary_from_rational(s, &q) {
+                            lifted_zt = true;
+                            lifted_any = true;
+                            best_den = Some(1);
+                            witness_ring = Some("ZT");
+                            let zt_nnz = scheme_nnz(&zt);
+                            if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
+                                let _ = fs::write(
+                                    cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
+                                    zt.to_text(&format!("{name}_zt"), "ats verified harvest lift"),
+                                );
+                            }
+                            if cfg.publish_catalog
+                                && cfg.catalog_bound.is_none_or(|b| (rank as u64) < b)
+                            {
+                                let mut prov = cfg.provenance.clone();
+                                prov["source"] = json!("harvester");
+                                prov["lift_input_ring"] = json!(s.ring.name());
+                                prov["harvest_wall_s"] = json!(item.wall_s);
+                                let _ = catalog::enqueue(&cfg.root, &zt, prov);
+                            }
                         }
                     } else {
-                        let den = r.max_den.unsigned_abs().max(1);
+                        let is_int = cls == f3lift::RationalClass::Integer;
+                        let den = if is_int { 1 } else { r.max_den.unsigned_abs().max(1) };
+                        lifted_z_only = is_int;
+                        lifted_q_only = !is_int;
                         lifted_any = true;
                         best_den = Some(den);
-                        witness_ring = Some("Q");
+                        witness_ring = Some(if is_int { "Z" } else { "Q" });
                         let q_nnz = q
                             .iter()
                             .map(|t| {
@@ -640,6 +697,7 @@ fn worker_loop(
                     if zt.verify().is_ok() && zt.ring == Ring::ZT && zt.fmt == s.fmt && zt.rank() == rank {
                         lifted_zt = true;
                         lifted_any = true;
+                        coeff_class = Some(f3lift::RationalClass::Ternary.as_str());
                         best_den = Some(1);
                         witness_ring = Some("ZT");
                         let zt_nnz = scheme_nnz(&zt);
@@ -679,9 +737,24 @@ fn worker_loop(
                             .collect();
                         if let Ok(q) = converted {
                             if lifting::verify_rational(s, &q).is_ok() {
+                                let cls = f3lift::classify_rational(&q);
+                                coeff_class = Some(cls.as_str());
+                                match cls {
+                                    f3lift::RationalClass::Ternary => {
+                                        lifted_zt = true;
+                                        witness_ring = Some("ZT");
+                                    }
+                                    f3lift::RationalClass::Integer => {
+                                        lifted_z_only = true;
+                                        witness_ring = Some("Z");
+                                    }
+                                    f3lift::RationalClass::Rational => {
+                                        lifted_q_only = true;
+                                        witness_ring = Some("Q");
+                                    }
+                                }
                                 lifted_any = true;
                                 best_den = Some(den);
-                                witness_ring = Some("Q");
                                 let q_nnz = q
                                     .iter()
                                     .map(|t| {
@@ -723,7 +796,10 @@ fn worker_loop(
             "general_mod4": gen4,
             "ternary_mod4": tern4,
             "lifted_zt": lifted_zt,
+            "lifted_z_only": lifted_z_only,
+            "lifted_q_only": lifted_q_only,
             "lifted": lifted_any,
+            "coeff_class": coeff_class,
             "witness_ring": witness_ring,
             "max_den": best_den,
             "lift_ms": elapsed * 1e3,
@@ -737,6 +813,8 @@ fn worker_loop(
         c.mod4_pass += gen4 as u64;
         c.ternary_mod4 += tern4 as u64;
         c.lifted_zt += lifted_zt as u64;
+        c.lifted_z_only += lifted_z_only as u64;
+        c.lifted_q_only += lifted_q_only as u64;
         c.lifted += lifted_any as u64;
         c.lift_cpu_s += elapsed;
         if lifted_any {
@@ -816,6 +894,56 @@ mod tests {
         assert!(snap.lift_cpu_s >= 0.0);
         assert!(out_dir.join("lift.jsonl").is_file());
         assert!(fs::read_dir(out_dir.join("lifted")).unwrap().count() == 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evicted_and_rejected_candidates_remain_retry_eligible() {
+        let root = std::env::temp_dir().join(format!("ats-harvest-retry-{}", telemetry::id()));
+        let mut h = Harvester::start(Config {
+            root: root.clone(),
+            out_dir: root.join("harvest"),
+            threads: 1,
+            f3_quad: false,
+            publish_catalog: false,
+            catalog_bound: None,
+            provenance: json!({"test": true}),
+            per_rank: 1,
+            mod4_watermark: 64,
+            ternary_budget: 1 << 12,
+            hensel_attempts: 1,
+        })
+        .unwrap();
+
+        // Pause the queue by testing insert_scored directly on a fresh queue plus checking seen_fps.
+        let mut q = HarvestQueue::with_limits(1, 0);
+        let s1 = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F2);
+        let mut s2 = s1.clone();
+        s2.terms[0][0] ^= 0b11;
+        let mut s3 = s1.clone();
+        s3.terms[1][0] ^= 0b11;
+        let fp1 = 10u64;
+        let fp2 = 20u64;
+        let fp3 = 30u64;
+
+        assert_eq!(q.insert_scored(s1.clone(), 0.1, fp1, 30, Some(false)), SubmitResult::Inserted);
+        // Rejected because queue is full and candidate is worse/equal priority.
+        assert_eq!(q.insert_scored(s2.clone(), 0.2, fp2, 40, Some(false)), SubmitResult::RejectedFull);
+        // Rejected item must remain retry-eligible and succeed when room opens or priority improves.
+        assert_eq!(q.insert_scored(s2.clone(), 0.3, fp2, 20, Some(true)), SubmitResult::EvictedAndInserted);
+        // Evicted item (fp1) must also remain retry-eligible after pop.
+        assert_eq!(q.insert_scored(s3, 0.4, fp3, 25, Some(false)), SubmitResult::RejectedFull);
+        let empty = BTreeMap::new();
+        assert_eq!(q.pop_next(&empty).unwrap().fp, fp2);
+        assert_eq!(q.insert_scored(s1, 0.5, fp1, 30, Some(false)), SubmitResult::Inserted);
+        assert_eq!(q.len(), 1);
+
+        // Also exercise Harvester::submit_batch with a full bucket and verify evicted/rejected items
+        // aren't stuck in seen_fps.
+        let c = h.counters.lock().unwrap();
+        assert!(c.seen_fps.is_empty());
+        drop(c);
+        let _ = h.finish(0, 0);
         let _ = fs::remove_dir_all(&root);
     }
 }

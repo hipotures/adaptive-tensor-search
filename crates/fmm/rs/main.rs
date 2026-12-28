@@ -173,13 +173,48 @@ enum SubmitResult {
     RejectedFull,
 }
 
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, Debug, Default)]
+struct HarvesterStats {
+    sampled: u64,
+    in_window: u64,
+    admitted: u64,
+    evicted: u64,
+    rejected_full: u64,
+    duplicate: u64,
+    dropped_at_stop: u64,
+    tested: u64,
+    general_mod4: u64,
+    ternary_mod4: u64,
+    lifted_zt: u64,
+    lifted_z_only: u64,
+    lifted_q_only: u64,
+    lifted: u64,
+}
+
+#[cfg(feature = "gpu")]
+impl HarvesterStats {
+    fn as_mv_array(&self) -> [u64; 8] {
+        [
+            self.admitted,
+            self.rejected_full + self.duplicate,
+            self.tested,
+            self.general_mod4,
+            self.ternary_mod4,
+            self.lifted_zt,
+            self.dropped_at_stop,
+            self.lifted,
+        ]
+    }
+}
+
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
 /// holds at most `PER_RANK` queued schemes (with liftability-prioritized ordering and eviction).
 #[cfg(feature = "gpu")]
 struct Harvester {
     shared: Arc<(Mutex<HarvestQueue>, std::sync::Condvar)>,
     workers: Vec<std::thread::JoinHandle<()>>,
-    stats: Arc<Mutex<[u64; 8]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted_zt, dropped, lifted_any
+    stats: Arc<Mutex<HarvesterStats>>,
     tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 5]>>>, // tested, gen4, tern4, lifted_zt, lifted_any
     best_lifted: Arc<Mutex<Option<(usize, u64)>>>, // (min_rank, min_max_den)
     targets: Arc<Vec<(Format, usize)>>,
@@ -191,7 +226,12 @@ struct HarvestQueue {
     /// `pop_last` serves the most liftable candidate, `first` identifies the worst for eviction.
     buckets: std::collections::BTreeMap<usize, std::collections::BTreeSet<(HarvestPriority, u64)>>,
     items: std::collections::HashMap<u64, HarvestItem>,
+    /// Fingerprints currently queued (removed on eviction or pop).
     active_fps: std::collections::HashSet<u64>,
+    /// Fingerprints actually popped by workers for testing (never inserted on eviction/rejection).
+    completed_fps: std::collections::HashSet<u64>,
+    /// Cumulative unique fingerprints ever observed in submissions.
+    observed_fps: std::collections::HashSet<u64>,
     per_rank: usize,
     mod4_watermark: usize,
     seq: u64,
@@ -216,6 +256,8 @@ impl HarvestQueue {
             buckets: std::collections::BTreeMap::new(),
             items: std::collections::HashMap::new(),
             active_fps: std::collections::HashSet::new(),
+            completed_fps: std::collections::HashSet::new(),
+            observed_fps: std::collections::HashSet::new(),
             per_rank: per_rank.max(1),
             mod4_watermark,
             seq: 0,
@@ -245,6 +287,7 @@ impl HarvestQueue {
         true
     }
 
+    #[cfg(test)]
     fn insert_scored(
         &mut self,
         scheme: Scheme,
@@ -253,14 +296,27 @@ impl HarvestQueue {
         nnz: u32,
         prechecked_gen4: Option<bool>,
     ) -> SubmitResult {
-        if !self.active_fps.insert(fp) {
+        self.insert_scored_mode(scheme, t, fp, nnz, prechecked_gen4, false)
+    }
+
+    fn insert_scored_mode(
+        &mut self,
+        scheme: Scheme,
+        t: f64,
+        fp: u64,
+        nnz: u32,
+        prechecked_gen4: Option<bool>,
+        allow_bypass_full: bool,
+    ) -> SubmitResult {
+        self.observed_fps.insert(fp);
+        if self.completed_fps.contains(&fp) || !self.active_fps.insert(fp) {
             return SubmitResult::Duplicate;
         }
         let rank = scheme.rank();
         let next_seq = self.seq + 1;
         let prio = HarvestPriority::new(prechecked_gen4, nnz, next_seq);
         let cur_len = self.buckets.get(&rank).map_or(0, |b| b.len());
-        let evicted = if cur_len >= self.per_rank {
+        let evicted = if !allow_bypass_full && cur_len >= self.per_rank {
             let bucket = self.buckets.get_mut(&rank).unwrap();
             let &(worst_prio, worst_id) = bucket.first().unwrap();
             if prio.quality_key() <= worst_prio.quality_key() {
@@ -290,6 +346,7 @@ impl HarvestQueue {
         }
         let item = self.items.remove(&id)?;
         self.active_fps.remove(&item.fp);
+        self.completed_fps.insert(item.fp);
         Some(item)
     }
 
@@ -297,7 +354,8 @@ impl HarvestQueue {
     fn submit_scored_f2(&mut self, scheme: Scheme, t: f64) -> SubmitResult {
         let fp = scheme.fingerprint();
         let nnz = scheme_nnz(&scheme);
-        if self.active_fps.contains(&fp) {
+        self.observed_fps.insert(fp);
+        if self.completed_fps.contains(&fp) || self.active_fps.contains(&fp) {
             return SubmitResult::Duplicate;
         }
         let prechecked = if scheme.ring == Ring::F2 && self.should_precheck_mod4(scheme.rank(), nnz) {
@@ -333,7 +391,7 @@ impl Harvester {
             std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lift.jsonl")).unwrap_or_else(|e| die(e.to_string())),
         ));
         let shared = Arc::new((Mutex::new(HarvestQueue::with_limits(Self::PER_RANK, 64)), std::sync::Condvar::new()));
-        let stats = Arc::new(Mutex::new([0u64; 8]));
+        let stats = Arc::new(Mutex::new(HarvesterStats::default()));
         let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 5]>::new()));
         let best_lifted = Arc::new(Mutex::new(None::<(usize, u64)>));
         // Per-(format, rank) quadratic step-2 rescue tracker: (tried, lifted).
@@ -437,16 +495,35 @@ impl Harvester {
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if matches!(s.ring, Ring::F3 | Ring::F5) {
                             let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts, f3_quad);
-                            let any_mod9 = r.supp_mod9 || r.full_mod9;
-                            if any_mod9 && allow_mod4(s.fmt, s.rank()) {
+                            let any_mod_p2 = r.supp_mod9 || r.full_mod9;
+                            if any_mod_p2 && allow_mod4(s.fmt, s.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
-                            if let Some(q) = &r.rational {
-                                Harvester::record_best_lift(&best_lifted, s.rank(), r.max_den.unsigned_abs().max(1));
+                            let cls_opt = r.rational.as_ref().and_then(|q| {
+                                fmm::f3lift::verify_rational(&s, q).then(|| fmm::f3lift::classify_rational(q))
+                            });
+                            let is_zt = cls_opt == Some(fmm::f3lift::RationalClass::Ternary);
+                            let is_z_only = cls_opt == Some(fmm::f3lift::RationalClass::Integer);
+                            let is_q_only = cls_opt == Some(fmm::f3lift::RationalClass::Rational);
+                            let is_z = is_zt || is_z_only;
+                            let is_lifted = cls_opt.is_some();
+                            let coeff_class_json = match cls_opt {
+                                Some(cls) => format!("\"{}\"", cls.as_str()),
+                                None => "null".to_string(),
+                            };
+                            if let (Some(q), Some(cls)) = (&r.rational, cls_opt) {
+                                let eff_den = if is_z { 1 } else { r.max_den.unsigned_abs().max(1) };
+                                Harvester::record_best_lift(&best_lifted, s.rank(), eff_den);
                                 let q_nnz = q.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
-                                if allow_lifted(s.fmt, s.rank(), r.max_den.unsigned_abs(), q_nnz) {
-                                    let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
+                                if allow_lifted(s.fmt, s.rank(), eff_den, q_nnz) {
+                                    let kind = match cls {
+                                        fmm::f3lift::RationalClass::Ternary => "EXACT ZT",
+                                        fmm::f3lift::RationalClass::Integer => "EXACT Z",
+                                        fmm::f3lift::RationalClass::Rational => {
+                                            if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" }
+                                        }
+                                    };
                                     eprintln!("[{t:9.3}s] {kind} LIFT ({}): {name} max_den={}", s.ring.name(), r.max_den);
                                     std::fs::write(
                                         dir.join("lifted").join(format!("{name}_q.txt")),
@@ -457,8 +534,8 @@ impl Harvester {
                             }
                             let obs_i64 = if r.step2_obs == usize::MAX { -1 } else { r.step2_obs as i64 };
                             let line = format!(
-                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
-                                s.ring.name(), s.rank(), r.supp_mod9, r.full_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
+                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"{}\",\"rank\":{},\"mod_p2\":{any_mod_p2},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{is_zt},\"exact_z\":{is_z},\"coeff_class\":{coeff_class_json},\"lifted\":{is_lifted},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
+                                s.ring.name(), s.rank(), r.supp_mod9, r.full_mod9, r.lifted_steps, r.max_den,
                                 t1.elapsed().as_secs_f64() * 1e3
                             );
                             {
@@ -466,18 +543,20 @@ impl Harvester {
                                 log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
                             }
                             let mut st = stats.lock().unwrap();
-                            st[2] += 1;
-                            st[3] += any_mod9 as u64;
-                            st[4] += r.exact_zt as u64;
-                            st[5] += r.rational.is_some() as u64;
-                            st[7] += r.rational.is_some() as u64;
+                            st.tested += 1;
+                            st.general_mod4 += any_mod_p2 as u64;
+                            st.ternary_mod4 += is_zt as u64;
+                            st.lifted_zt += is_zt as u64;
+                            st.lifted_z_only += is_z_only as u64;
+                            st.lifted_q_only += is_q_only as u64;
+                            st.lifted += is_lifted as u64;
                             let mut br = by_rank.lock().unwrap();
                             let e = br.entry(s.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
-                            e[1] += any_mod9 as u64;
-                            e[2] += r.exact_zt as u64;
-                            e[3] += r.rational.is_some() as u64;
-                            e[4] += r.rational.is_some() as u64;
+                            e[1] += any_mod_p2 as u64;
+                            e[2] += is_zt as u64;
+                            e[3] += is_zt as u64;
+                            e[4] += is_lifted as u64;
                             continue;
                         }
                         for &(tgt_fmt, max_r) in targets.iter() {
@@ -488,17 +567,17 @@ impl Harvester {
                             let mut s2 = s.clone();
                             s2.fmt = tgt_fmt;
                             let name2 = format!("{tgt_fmt}_r{}_{fp:016x}", s2.rank());
-                            let (gen4, r, hj, obs_i64, hensel_den) = if ternary_only {
+                            let (gen4, r, hj, obs_i64, hensel_den, hensel_cls, hdiag) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
-                                let (hj, obs_i64, hensel_den) = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
-                                    let out = fmm::lift::hensel_support_rational(&s2, hensel_attempts, fp);
+                                let (hj, obs_i64, hensel_den, hensel_cls, hdiag) = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
+                                    let (out, diag) = fmm::lift::hensel_support_rational_diag(&s2, hensel_attempts, fp);
                                     let obs = match &out {
                                         fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                         _ => 0,
                                     };
-                                    let hensel_den = match &out {
-                                        fmm::lift::HenselOutcome::Lifted { den, .. } => Some(*den),
-                                        _ => None,
+                                    let (hensel_den, hensel_cls) = match &out {
+                                        fmm::lift::HenselOutcome::Lifted { den, terms } => (Some(*den), Some(classify_f2_terms(terms))),
+                                        _ => (None, None),
                                     };
                                     let lift_dir = match &out {
                                         fmm::lift::HenselOutcome::Lifted { den, terms } => {
@@ -511,34 +590,38 @@ impl Harvester {
                                     if h.starts_with("\"lifted") && lift_dir.is_some() {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
-                                    (h, obs, hensel_den)
+                                    (h, obs, hensel_den, hensel_cls, Some(diag))
                                 } else {
-                                    ("null".into(), -1, None)
+                                    ("null".into(), -1, None, None, None)
                                 };
-                                (r.mod4_consistent, r, hj, obs_i64, hensel_den)
+                                (r.mod4_consistent, r, hj, obs_i64, hensel_den, hensel_cls, hdiag)
                             } else {
                                 // v22: single-pass general_mod4_and_hensel (early-exits on step-1 mod4
                                 // failure) avoids factorizing the full Jacobian twice when rank <=
                                 // hensel_rank; schemes above hensel_rank use the fast mod-4 test only.
-                                let (gen4, full) = if prechecked_gen4 == Some(false) {
-                                    (false, None)
+                                let (gen4, full, full_diag) = if prechecked_gen4 == Some(false) {
+                                    (false, None, None)
                                 } else if s2.rank() <= hensel_rank {
-                                    let (g, h) = fmm::lift::general_mod4_and_hensel(&s2, hensel_attempts, fp);
-                                    (g, Some(h))
+                                    let (g, h, hd) = fmm::lift::general_mod4_and_hensel_diag(&s2, hensel_attempts, fp);
+                                    (g, Some(h), Some(hd))
                                 } else {
-                                    (fmm::lift::general_mod4(&s2), None)
+                                    (fmm::lift::general_mod4(&s2), None, None)
                                 };
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
-                                let (hj, obs_i64, hensel_den) = match full {
+                                let (hj, obs_i64, hensel_den, hensel_cls, hdiag) = match full {
                                     Some(h) if gen4 => {
+                                        let mut chosen_diag = full_diag;
                                         // The support-preserving lift (small denominators) is only tried when the
                                         // support mod-4 test passed; otherwise the full-Jacobian outcome stands.
                                         let h = if !matches!(h, fmm::lift::HenselOutcome::Lifted { .. }) && r.mod4_consistent {
-                                            match fmm::lift::hensel_support_rational(&s2, hensel_attempts, fp) {
-                                                ok @ fmm::lift::HenselOutcome::Lifted { .. } => ok,
-                                                _ => h,
+                                            let (sh, sd) = fmm::lift::hensel_support_rational_diag(&s2, hensel_attempts, fp);
+                                            if matches!(sh, fmm::lift::HenselOutcome::Lifted { .. }) {
+                                                chosen_diag = Some(sd);
+                                                sh
+                                            } else {
+                                                h
                                             }
                                         } else {
                                             h
@@ -577,9 +660,9 @@ impl Harvester {
                                             fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                             _ => 0,
                                         };
-                                        let hensel_den = match &h {
-                                            fmm::lift::HenselOutcome::Lifted { den, .. } => Some(*den),
-                                            _ => None,
+                                        let (hensel_den, hensel_cls) = match &h {
+                                            fmm::lift::HenselOutcome::Lifted { den, terms } => (Some(*den), Some(classify_f2_terms(terms))),
+                                            _ => (None, None),
                                         };
                                         let lift_dir = match &h {
                                             fmm::lift::HenselOutcome::Lifted { den, terms } => {
@@ -593,11 +676,11 @@ impl Harvester {
                                             let tag = if quad_rescued { " (quad)" } else { "" };
                                             eprintln!("[{t:9.3}s] RATIONAL LIFT{tag}: {name2} {h}");
                                         }
-                                        (h, obs, hensel_den)
+                                        (h, obs, hensel_den, hensel_cls, chosen_diag)
                                     }
-                                    _ => ("null".into(), -1, None),
+                                    _ => ("null".into(), -1, None, None, full_diag),
                                 };
-                                (gen4, r, hj, obs_i64, hensel_den)
+                                (gen4, r, hj, obs_i64, hensel_den, hensel_cls, hdiag)
                             };
                             if let Some(den) = hensel_den {
                                 Harvester::record_best_lift(&best_lifted, s2.rank(), den);
@@ -614,29 +697,44 @@ impl Harvester {
                                         .unwrap_or_else(|e| die(e.to_string()));
                                 }
                             }
+                            let eff_cls = if r.lifted.is_some() {
+                                Some(fmm::f3lift::RationalClass::Ternary)
+                            } else {
+                                hensel_cls
+                            };
+                            let is_zt = eff_cls == Some(fmm::f3lift::RationalClass::Ternary);
+                            let is_z_only = eff_cls == Some(fmm::f3lift::RationalClass::Integer);
+                            let is_q_only = eff_cls == Some(fmm::f3lift::RationalClass::Rational);
+                            let lifted_any = eff_cls.is_some();
+                            let coeff_class_json = match eff_cls {
+                                Some(cls) => format!("\"{}\"", cls.as_str()),
+                                None => "null".to_string(),
+                            };
+                            let (h_mode, h_branches, h_fail_step, h_deepest, h_exit) = hensel_diag_fields(hdiag.as_ref());
                             let line = format!(
-                                "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"obs\":{obs_i64},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
+                                "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"hensel_mode\":\"{h_mode}\",\"hensel_branches\":{h_branches},\"hensel_first_fail_step\":{h_fail_step},\"hensel_deepest_prec\":{h_deepest},\"hensel_early_exit\":\"{h_exit}\",\"obs\":{obs_i64},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"coeff_class\":{coeff_class_json},\"lifted_zt\":{is_zt},\"lifted\":{lifted_any},\"lift_ms\":{:.1}}}\n",
                                 s2.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
-                                if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
+                                if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive,
                                 t_tgt.elapsed().as_secs_f64() * 1e3
                             );
                             {
                                 use std::io::Write;
                                 log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
                             }
-                            let lifted_any = r.lifted.is_some() || hensel_den.is_some();
                             let mut st = stats.lock().unwrap();
-                            st[2] += 1;
-                            st[3] += gen4 as u64;
-                            st[4] += r.mod4_consistent as u64;
-                            st[5] += r.lifted.is_some() as u64;
-                            st[7] += lifted_any as u64;
+                            st.tested += 1;
+                            st.general_mod4 += gen4 as u64;
+                            st.ternary_mod4 += r.mod4_consistent as u64;
+                            st.lifted_zt += is_zt as u64;
+                            st.lifted_z_only += is_z_only as u64;
+                            st.lifted_q_only += is_q_only as u64;
+                            st.lifted += lifted_any as u64;
                             let mut br = by_rank.lock().unwrap();
                             let e = br.entry(s2.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
                             e[1] += gen4 as u64;
                             e[2] += r.mod4_consistent as u64;
-                            e[3] += r.lifted.is_some() as u64;
+                            e[3] += is_zt as u64;
                             e[4] += lifted_any as u64;
                         }
                     }
@@ -655,26 +753,43 @@ impl Harvester {
         }
     }
 
-    fn snapshot(&self) -> ([u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
+    fn snapshot(&self) -> (HarvesterStats, u64, Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
         let st = *self.stats.lock().unwrap();
         let bl = *self.best_lifted.lock().unwrap();
         let buckets = mv::snapshot_buckets(&self.tested_by_rank.lock().unwrap());
-        let queued = self.shared.0.lock().unwrap().items.len() as u64;
-        (st, bl, buckets, queued)
+        let (queued, unique_obs) = {
+            let q = self.shared.0.lock().unwrap();
+            (q.items.len() as u64, q.observed_fps.len() as u64)
+        };
+        (st, unique_obs, bl, buckets, queued)
+    }
+
+    fn submit(&self, s: Scheme, t: f64) -> bool {
+        self.submit_inner(s, t, false)
+    }
+
+    /// Durable submission for strict new-best schemes (bypasses full-queue rejection).
+    fn submit_best(&self, s: Scheme, t: f64) -> bool {
+        self.submit_inner(s, t, true)
     }
 
     /// Queue a scheme with liftability prioritization (`general_mod4` precheck under queue pressure,
     /// smallest `nnz`, and fingerprint deduplication). Evicts the lowest-priority queued item at the
-    /// same rank when full and the incoming candidate scores strictly higher.
-    fn submit(&self, s: Scheme, t: f64) -> bool {
+    /// same rank when full and the incoming candidate scores strictly higher; evicted and rejected
+    /// candidates remain retry-eligible.
+    fn submit_inner(&self, s: Scheme, t: f64, is_best: bool) -> bool {
         let fp = s.fingerprint();
         let nnz = scheme_nnz(&s);
         let rank = s.rank();
         let need_mod4 = {
-            let q = self.shared.0.lock().unwrap();
-            if q.active_fps.contains(&fp) {
+            let mut q = self.shared.0.lock().unwrap();
+            q.observed_fps.insert(fp);
+            if q.completed_fps.contains(&fp) || q.active_fps.contains(&fp) {
                 drop(q);
-                self.stats.lock().unwrap()[1] += 1;
+                let mut st = self.stats.lock().unwrap();
+                st.sampled += 1;
+                st.in_window += 1;
+                st.duplicate += 1;
                 return false;
             }
             s.ring == Ring::F2 && q.should_precheck_mod4(rank, nnz)
@@ -699,28 +814,38 @@ impl Harvester {
         };
         let (m, cv) = &*self.shared;
         let mut q = m.lock().unwrap();
-        let res = q.insert_scored(s, t, fp, nnz, prechecked_gen4);
+        let res = q.insert_scored_mode(s, t, fp, nnz, prechecked_gen4, is_best);
         drop(q);
+        let mut st = self.stats.lock().unwrap();
+        st.sampled += 1;
+        st.in_window += 1;
         match res {
             SubmitResult::Inserted => {
+                st.admitted += 1;
+                drop(st);
                 cv.notify_one();
-                self.stats.lock().unwrap()[0] += 1;
                 true
             }
             SubmitResult::EvictedAndInserted => {
+                st.admitted += 1;
+                st.evicted += 1;
+                drop(st);
                 cv.notify_one();
-                self.stats.lock().unwrap()[1] += 1;
                 true
             }
-            SubmitResult::Duplicate | SubmitResult::RejectedFull => {
-                self.stats.lock().unwrap()[1] += 1;
+            SubmitResult::Duplicate => {
+                st.duplicate += 1;
+                false
+            }
+            SubmitResult::RejectedFull => {
+                st.rejected_full += 1;
                 false
             }
         }
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
-    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
+    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, HarvesterStats, Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
@@ -732,8 +857,8 @@ impl Harvester {
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
-        self.stats.lock().unwrap()[6] = self.shared.0.lock().unwrap().items.len() as u64;
-        let (st, bl, rank_buckets, queued) = self.snapshot();
+        self.stats.lock().unwrap().dropped_at_stop = self.shared.0.lock().unwrap().items.len() as u64;
+        let (st, unique_obs, bl, rank_buckets, queued) = self.snapshot();
         let by_rank: Vec<String> = rank_buckets
             .iter()
             .map(|(r, e)| {
@@ -743,26 +868,63 @@ impl Harvester {
                 )
             })
             .collect();
+        let skipped = st.rejected_full + st.duplicate;
         let json = format!(
-            ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted_zt\":{},\"lifted_q\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
-            st[0], st[1], st[6], st[2], st[3], st[4], st[5], st[7].saturating_sub(st[5]), st[7], by_rank.join(",")
+            ",\"harvest_sampled\":{},\"harvest_in_window\":{},\"harvest_unique\":{unique_obs},\"harvest_admitted\":{},\"harvest_evicted\":{},\"harvest_rejected_full\":{},\"harvest_duplicate\":{},\"harvest_skipped\":{skipped},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted_zt\":{},\"lifted_z_only\":{},\"lifted_q_only\":{},\"lifted_q\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
+            st.sampled, st.in_window, st.admitted, st.evicted, st.rejected_full, st.duplicate,
+            st.dropped_at_stop, st.tested, st.general_mod4, st.ternary_mod4,
+            st.lifted_zt, st.lifted_z_only, st.lifted_q_only, st.lifted_q_only, st.lifted,
+            by_rank.join(",")
         );
         (json, st, bl, rank_buckets, queued)
     }
 }
 
+#[cfg(feature = "gpu")]
+fn classify_f2_terms(terms: &[[Vec<(i64, u64)>; 3]]) -> fmm::f3lift::RationalClass {
+    let mut converted = Vec::with_capacity(terms.len());
+    for term in terms {
+        let mut out: [Vec<(i64, i64)>; 3] = Default::default();
+        for (dst, src) in out.iter_mut().zip(term) {
+            for &(n, d) in src {
+                let Ok(di) = i64::try_from(d) else {
+                    return fmm::f3lift::RationalClass::Rational;
+                };
+                dst.push((n, di));
+            }
+        }
+        converted.push(out);
+    }
+    fmm::f3lift::classify_rational(&converted)
+}
+
+#[cfg(feature = "gpu")]
+fn hensel_diag_fields(diag: Option<&fmm::lift::HenselDiag>) -> (&'static str, u32, String, u32, &'static str) {
+    match diag {
+        Some(d) => (
+            if d.support_only { "support" } else { "full" },
+            d.branches_tried,
+            d.first_failure_step.map_or("null".to_string(), |s| s.to_string()),
+            d.deepest_precision,
+            d.early_exit_reason,
+        ),
+        None => ("none", 0, "null".to_string(), 0, "none"),
+    }
+}
+
 /// Hensel outcome as a JSON value; a rational lift is also written to `dir/name_q.txt` if given.
-fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_only: bool, attempts: u32) -> String {
+fn hensel_json_diag(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_only: bool, attempts: u32) -> (String, fmm::lift::HenselDiag) {
     use fmm::lift::HenselOutcome::*;
-    let out = if support_only {
-        fmm::lift::hensel_support_rational(s, attempts, s.fingerprint())
+    let (out, diag) = if support_only {
+        fmm::lift::hensel_support_rational_diag(s, attempts, s.fingerprint())
     } else {
-        match fmm::lift::hensel_support_rational(s, attempts, s.fingerprint()) {
-            ok @ Lifted { .. } => ok,
-            _ => fmm::lift::hensel_rational(s, attempts, s.fingerprint()),
+        let (so, sd) = fmm::lift::hensel_support_rational_diag(s, attempts, s.fingerprint());
+        match so {
+            ok @ Lifted { .. } => (ok, sd),
+            _ => fmm::lift::hensel_rational_diag(s, attempts, s.fingerprint()),
         }
     };
-    hensel_outcome_json(s, out, dir, name)
+    (hensel_outcome_json(s, out, dir, name), diag)
 }
 
 /// JSON label for a Hensel outcome; an exact lift is also written as DIR/NAME_q.txt.
@@ -1183,9 +1345,13 @@ fn main() {
                     std::fs::write(format!("{dir}/{name}.txt"), txt).unwrap_or_else(|e| die(e.to_string()));
                 }
                 let obs_i64 = if res.step2_obs == usize::MAX { -1 } else { res.step2_obs as i64 };
+                let coeff_class_json = match &res.rational {
+                    Some(q) => format!("\"{}\"", fmm::f3lift::classify_rational(q).as_str()),
+                    None => "null".to_string(),
+                };
                 println!(
-                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
-                    s.fmt, s.rank(), res.supp_mod9, res.full_mod9, res.lifted_steps, res.exact_zt, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{},\"exact_z\":{},\"coeff_class\":{coeff_class_json},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
+                    s.fmt, s.rank(), res.supp_mod9, res.full_mod9, res.lifted_steps, res.exact_zt, res.exact_z, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
                 );
             }
         }
@@ -1257,12 +1423,23 @@ fn main() {
                     std::fs::write(format!("{dir}/{name}.scheme.txt"), z.to_text(&name, &format!("fmm lift of {f}")))
                         .unwrap_or_else(|e| die(format!("{dir}: {e}")));
                 }
-                let hj = if hensel && g {
+                let (hj, hdiag) = if hensel && g {
                     if let Some(dir) = &out { std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}"))); }
-                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()), ternary_only, attempts)
-                } else { "null".into() };
+                    let (h, hd) = hensel_json_diag(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()), ternary_only, attempts);
+                    (h, Some(hd))
+                } else { ("null".into(), None) };
+                let (h_mode, h_branches, h_fail_step, h_deepest, h_exit) = match hdiag.as_ref() {
+                    Some(d) => (
+                        if d.support_only { "support" } else { "full" },
+                        d.branches_tried,
+                        d.first_failure_step.map_or("null".to_string(), |st| st.to_string()),
+                        d.deepest_precision,
+                        d.early_exit_reason,
+                    ),
+                    None => ("none", 0, "null".to_string(), 0, "none"),
+                };
                 println!(
-                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"hensel_mode\":\"{h_mode}\",\"hensel_branches\":{h_branches},\"hensel_first_fail_step\":{h_fail_step},\"hensel_deepest_prec\":{h_deepest},\"hensel_early_exit\":\"{h_exit}\",\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
                     s.fmt, s.rank(), r.mod4_consistent, r.vars, r.equations, r.dim, r.hard_positions,
                     if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(), t0.elapsed().as_secs_f64()
                 );
@@ -1545,7 +1722,6 @@ fn gpu_main(args: &[String]) {
             lift_targets,
         )
     });
-    let mut seen = std::collections::HashSet::new();
     let mut stopped = false;
     let t0 = Instant::now();
     let mut best = min_start_rank;
@@ -1704,10 +1880,7 @@ fn gpu_main(args: &[String]) {
             && launches % o.harvest_every == 0
         {
             for sch in g.all_schemes_ranked(false, o.harvest_min, harvest_cap).unwrap_or_else(|e| die(e)) {
-                let fp = sch.fingerprint();
-                if !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
-                    seen.insert(fp);
-                }
+                h.submit(sch, t0.elapsed().as_secs_f64());
             }
         }
         kernel_ms += r.kernel_ms as f64;
@@ -1731,10 +1904,9 @@ fn gpu_main(args: &[String]) {
             eprintln!("[{el:9.3}s] walk {}: rank {best} (verified)", r.best_walk);
             if let Some(h) = &harvester
                 && best <= harvest_cap
-                && seen.insert(s.fingerprint())
             {
-                // Make sure every new best scheme is lift-tested, even between harvest launches.
-                h.submit(s.clone(), el);
+                // Make sure every new best scheme is durably queued for lift testing, even if the bucket is full.
+                h.submit_best(s.clone(), el);
             }
             if let Some(dir) = &o.out {
                 let name = format!("{}_r{best}_{:016x}", s.fmt, s.fingerprint());
@@ -1854,7 +2026,12 @@ fn gpu_main(args: &[String]) {
             break;
         }
         if let Some(ref ph) = mv_pub {
-            let (hst, cur_bl, buckets, queued) = harvester.as_ref().map_or(([0u64; 8], None, Vec::new(), 0), |h| h.snapshot());
+            let (hst, cur_bl, buckets, queued) = harvester
+                .as_ref()
+                .map_or(([0u64; 8], None, Vec::new(), 0), |h| {
+                    let (st, _, bl, b, q) = h.snapshot();
+                    (st.as_mv_array(), bl, b, q)
+                });
             let since_emit = last_mv_emit.elapsed().as_secs_f64();
             let improved = best < last_mv_mod_rank || cur_bl != last_mv_lifted;
             if since_emit >= 30.0 || (improved && since_emit >= 2.0) {
@@ -1906,8 +2083,9 @@ fn gpu_main(args: &[String]) {
         std::fs::write(path, scheme.to_text(&name, "fmm gpu verified final best"))
             .unwrap_or_else(|e| die(e.to_string()));
     }
-    let (harvest_json, mv_hst, mv_bl, mv_buckets, mv_queued) = harvester
-        .map_or_else(|| (String::new(), [0u64; 8], None, Vec::new(), 0), |h| h.finish(best, o.harvest_drain));
+    let (harvest_json, mv_hst_struct, mv_bl, mv_buckets, mv_queued) = harvester
+        .map_or_else(|| (String::new(), HarvesterStats::default(), None, Vec::new(), 0), |h| h.finish(best, o.harvest_drain));
+    let mv_hst = mv_hst_struct.as_mv_array();
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
@@ -2045,5 +2223,34 @@ mod tests {
         ]);
         assert!(guided.params.lns && guided.params.lahc && guided.params.tabu);
         assert!(guided.f3_quad);
+    }
+
+    #[test]
+    fn harvest_queue_allows_retry_after_eviction_or_rejection() {
+        let fmt = Format::new(2, 2, 2).unwrap();
+        let s1 = Scheme::naive(fmt);
+        let mut s2 = s1.clone();
+        s2.terms[0][0] ^= 0b11;
+        let mut s3 = s1.clone();
+        s3.terms[1][0] ^= 0b11;
+        let (fp1, fp2, fp3) = (101u64, 202u64, 303u64);
+
+        let mut q = HarvestQueue::with_limits(1, 0);
+        assert_eq!(q.insert_scored(s1.clone(), 0.1, fp1, 30, Some(false)), SubmitResult::Inserted);
+        // Full queue rejects fp2, which MUST remain retry-eligible.
+        assert_eq!(q.insert_scored(s2.clone(), 0.2, fp2, 40, Some(false)), SubmitResult::RejectedFull);
+        // Higher-priority retry of fp2 evicts fp1; fp1 MUST remain retry-eligible.
+        assert_eq!(q.insert_scored(s2.clone(), 0.3, fp2, 20, Some(true)), SubmitResult::EvictedAndInserted);
+        // Evicted fp1 is NOT in completed_fps or active_fps.
+        assert!(!q.completed_fps.contains(&fp1) && !q.active_fps.contains(&fp1));
+        assert!(q.observed_fps.contains(&fp1) && q.observed_fps.contains(&fp2));
+        // Pop fp2: NOW fp2 enters completed_fps and cannot be re-added.
+        assert_eq!(q.pop_next_from_rank(s2.rank()).unwrap().fp, fp2);
+        assert_eq!(q.insert_scored(s2, 0.4, fp2, 20, Some(true)), SubmitResult::Duplicate);
+        // Evicted fp1 can now be re-admitted!
+        assert_eq!(q.insert_scored(s1, 0.5, fp1, 30, Some(false)), SubmitResult::Inserted);
+        // New-best bypass can admit fp3 even when full.
+        assert_eq!(q.insert_scored_mode(s3, 0.6, fp3, 35, Some(false), true), SubmitResult::Inserted);
+        assert_eq!(q.items.len(), 2);
     }
 }
