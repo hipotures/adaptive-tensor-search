@@ -267,7 +267,7 @@ pub fn paired_definition(id:&str)->Value{
         "datasets":[{"id":"paired-progress","mode":"snapshot","dimensions":[number("wall_s","s",false),number("kernel_s","s",false),dim("groups","integer"),dim("rollouts","integer"),dim("positive_horizons","integer")]}],
         "widgets":widgets,"layout":[{"title":"Collection progress","panels":[{"title":"Matched evidence and cost","columns":2,"widgets":["groups","rollouts","positive_horizons","kernel_s"]}]}]})
 }
-pub struct Publisher{tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
+pub struct Publisher{pub harvest_view:bool,tx:Option<SyncSender<Value>>,worker:Option<thread::JoinHandle<()>>,pub experiment_id:String}
 impl Publisher{
     #[cfg(test)]
     pub fn open(root:&Path,title:&str,methods:&[Method])->Result<Self>{
@@ -298,6 +298,7 @@ impl Publisher{
             immutable(&dir.join("pending").join(format!("{mid}.json")),&initial)?;
         }
         let (tx,rx)=mpsc::sync_channel::<Value>(4);
+        let harvest_view=d["datasets"].as_array().unwrap().iter().any(|set|set["id"]=="lift-current");
         let eid=experiment_id.clone();
         let worker=thread::Builder::new().name("ats-mv-spool".into()).spawn(move||{
             for m in rx{
@@ -307,7 +308,7 @@ impl Publisher{
                 }
             }
         })?;
-        Ok(Self{tx:Some(tx),worker:Some(worker),experiment_id})
+        Ok(Self{harvest_view,tx:Some(tx),worker:Some(worker),experiment_id})
     }
     pub fn emit(&self,datasets:Map<String,Value>,status:&str){
         let m=json!({"protocol_version":1,"experiment_id":self.experiment_id,"measurement_id":id(),"definition_version":1,"observed_at":now(),"status":status,"datasets":datasets});

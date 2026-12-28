@@ -1,6 +1,7 @@
 mod algebra;
 mod core;
 mod harvester;
+mod harvest_view;
 mod lifting;
 mod policy;
 mod recomb;
@@ -60,6 +61,10 @@ struct Budget{
     #[arg(long)]
     #[serde(default)]
     harvest_rank:Option<usize>,
+    /// Maximum queued tests to start after the GPU budget ends.
+    #[arg(long,default_value_t=128)]
+    #[serde(default="default_harvest_drain")]
+    harvest_drain:usize,
     /// Minimum rank collected by the live Harvester.
     #[arg(long,default_value_t=1)]
     #[serde(default="default_harvest_min")]
@@ -158,6 +163,7 @@ struct Budget{
     no_publish_catalog:bool,
 }
 fn default_publish_catalog()->bool{true}
+fn default_harvest_drain()->usize{128}
 fn default_harvest_min()->usize{1}
 fn default_harvest_every()->u64{4}
 fn default_lift_threads()->usize{4}

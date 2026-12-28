@@ -225,6 +225,8 @@ impl HarvestQueue {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HarvestSnapshot {
+    #[serde(skip)]
+    pub details: crate::harvest_view::Summary,
     pub submitted: u64,
     pub evicted: u64,
     pub rejected_full: u64,
@@ -262,6 +264,7 @@ pub struct Config {
 
 #[derive(Default)]
 struct SharedCounters {
+    events: Option<crate::harvest_view::Events>,
     submitted: u64,
     evicted: u64,
     rejected_full: u64,
@@ -443,10 +446,15 @@ impl Harvester {
         (inserted, rejected_full)
     }
 
+    pub fn enable_view(&self) {
+        self.counters.lock().unwrap().events = Some(Default::default());
+    }
+
     pub fn snapshot(&self) -> HarvestSnapshot {
         let queued = self.queue.0.lock().unwrap().len() as u64;
-        let c = self.counters.lock().unwrap();
+        let mut c = self.counters.lock().unwrap();
         HarvestSnapshot {
+            details: c.events.as_mut().map(|events| events.snapshot(Instant::now())).unwrap_or_default(),
             submitted: c.submitted,
             evicted: c.evicted,
             rejected_full: c.rejected_full,
@@ -603,6 +611,7 @@ fn worker_loop(
         let mut lifted_any = false;
         let mut coeff_class: Option<&'static str> = None;
         let mut best_den: Option<u64> = None;
+        let mut verified_nnz = None;
         let mut witness_ring: Option<&'static str> = None;
 
         if matches!(s.ring, Ring::F3 | Ring::F5) {
@@ -626,6 +635,7 @@ fn worker_loop(
                             best_den = Some(1);
                             witness_ring = Some("ZT");
                             let zt_nnz = scheme_nnz(&zt);
+                            verified_nnz = Some(zt_nnz);
                             if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
                                 let _ = fs::write(
                                     cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
@@ -660,6 +670,7 @@ fn worker_loop(
                                     .count()
                             })
                             .sum::<usize>() as u32;
+                        verified_nnz = Some(q_nnz);
                         if allow_lifted(&write_state, s.fmt, rank, den, q_nnz) {
                             let _ = fs::write(
                                 cfg.out_dir.join("lifted").join(format!("{name}_q.scheme.txt")),
@@ -701,6 +712,7 @@ fn worker_loop(
                         best_den = Some(1);
                         witness_ring = Some("ZT");
                         let zt_nnz = scheme_nnz(&zt);
+                        verified_nnz = Some(zt_nnz);
                         if allow_lifted(&write_state, s.fmt, rank, 1, zt_nnz) {
                             let _ = fs::write(
                                 cfg.out_dir.join("lifted").join(format!("{name}_zt.scheme.txt")),
@@ -765,6 +777,7 @@ fn worker_loop(
                                             .count()
                                     })
                                     .sum::<usize>() as u32;
+                                verified_nnz = Some(q_nnz);
                                 if allow_lifted(&write_state, s.fmt, rank, den, q_nnz) {
                                     let _ = fs::write(
                                         cfg.out_dir.join("lifted").join(format!("{name}_q.scheme.txt")),
@@ -801,6 +814,7 @@ fn worker_loop(
             "lifted": lifted_any,
             "coeff_class": coeff_class,
             "witness_ring": witness_ring,
+            "verified_nnz": verified_nnz,
             "max_den": best_den,
             "lift_ms": elapsed * 1e3,
         });
@@ -809,6 +823,9 @@ fn worker_loop(
         }
 
         let mut c = counters.lock().unwrap();
+        if let Some(events) = &mut c.events {
+            events.record(Instant::now(), rank, witness_ring, verified_nnz);
+        }
         c.tested += 1;
         c.mod4_pass += gen4 as u64;
         c.ternary_mod4 += tern4 as u64;
@@ -877,6 +894,7 @@ mod tests {
         .unwrap();
 
         let mut h = h;
+        h.enable_view();
         let f3 = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F3);
         let f5 = Scheme::naive_in(Format::parse("2x2x2").unwrap(), Ring::F5);
         // Duplicate f3 should be deduplicated.
@@ -888,6 +906,12 @@ mod tests {
         assert_eq!(snap.tested, 2);
         assert_eq!(snap.lifted, 2);
         assert_eq!(snap.lifted_zt, 2);
+        let now = Instant::now();
+        let data = crate::harvest_view::View::default()
+            .sample(&snap, now, now, 8, 0.0, None, 1, 0, true);
+        assert_eq!(data["zt-pareto"], json!([{"rank":8,"nnz":24}]));
+        assert_eq!(data["lift-yield"][0]["recent"], 100.0);
+        assert!(data["lift-current"][0]["delta"].is_null());
         assert_eq!(snap.queued, 0);
         assert_eq!(snap.best_lifted_rank, Some(8));
         assert_eq!(snap.best_maxden, Some(1));

@@ -207,6 +207,7 @@ impl LiftTotals{
 }
 #[derive(Default,Serialize,Deserialize)]
 struct Dashboard{
+    #[serde(default)] harvest_data:Map<String,Value>,
     arms:BTreeMap<String,Vec<Value>>,
     ranks:BTreeMap<String,Vec<Value>>,
     models:BTreeMap<String,Value>,
@@ -257,6 +258,7 @@ impl Dashboard{
         }
     }
     fn datasets(&self,d:&mut Map<String,Value>){
+        d.extend(self.harvest_data.clone());
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
@@ -274,6 +276,7 @@ impl Dashboard{
         }
     }
     fn restore_method(&mut self,saved:&Dashboard,method:&str){
+        self.harvest_data=saved.harvest_data.clone();
         if let Some(v)=saved.arms.get(method){self.arms.insert(method.into(),v.clone());}
         if let Some(v)=saved.ranks.get(method){self.ranks.insert(method.into(),v.clone());}
         if let Some(v)=saved.models.get(method){self.models.insert(method.into(),v.clone());}
@@ -380,7 +383,7 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
     publi.emit(d,"running");
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
-    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str,catalog_bound:Option<u64>)->Result<Outcome>{
+    history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,source_revision:&str,catalog_bound:Option<u64>,lift_reference:Option<u64>)->Result<Outcome>{
     let seed=b.seed.wrapping_add(repeat as u64);
     let initial=c.load(root)?;
     let start_hash=scheme_hash(&initial);
@@ -449,13 +452,18 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             hensel_attempts:b.hensel_attempts,
         })?)
     }else{None};
+    let mut lift_view=publi.filter(|p|p.harvest_view).map(|_|crate::harvest_view::View::default());
+    if let (Some(h),Some(view))=(&harvester,&mut lift_view){
+        h.enable_view();
+        dashboard.harvest_data=view.sample(&h.snapshot(),t0,t0,initial.rank(),0.0,lift_reference,seed,0,false);
+    }
     let mut progress=Vec::new();let mut dynamics=Vec::new();let mut arm_kernel=vec![0.0;policy.arms.len()];
     let mut rank_events=vec![rank_row(0.0,0.0,initial.rank())];let mut previous_sample=(0u64,0.0f64);
     println!("[{} / {} / {}] start={} target={} seed={} budget={}s warm={}",c.id,repeat,m.name(),initial.rank(),c.target,seed,b.seconds,warm_n);
     dashboard.budget_states.insert(m.name().into(),time_control.row(m,t0.elapsed().as_secs_f64(),0.0,initial.rank(),&gains));
     publish(publi,m,t0.elapsed().as_secs_f64(),0.0,best.rank(),&counters,0.0,&policy,0,&[],prior,c,None,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,0);
     loop{
-        if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
+        if campaign.join("STOP").exists()||Path::new(".a2/stop").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
         let now=t0.elapsed().as_secs_f64();
         let (keep_search,decision)=time_control.check(now,last_improvement,initial.rank(),&gains);
         if decision{
@@ -536,7 +544,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         let mut steps=b.launch_steps;
         // Limit normal launch duration to about 200 ms; a single launch is the non-preemptible unit.
         while epoch_start.elapsed().as_secs_f64()<budget && t0.elapsed().as_secs_f64()<time_control.deadline(last_improvement){
-            if campaign.join("STOP").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
+            if campaign.join("STOP").exists()||Path::new(".a2/stop").exists(){bail!("STOP requested; incomplete trial retained at {}",dir.display());}
             let r=pop.g.step(steps).map_err(anyhow::Error::msg)?;
             launches+=1;let ks=f64::from(r.kernel_ms)/1000.0;kernel+=ks;epoch_kernel+=ks;
             counters.add_delta(r.counters,pop.last);epoch_count.add_delta(r.counters,pop.last);pop.last=r.counters;
@@ -614,10 +622,15 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
             }
         }
         let t=t0.elapsed().as_secs_f64();
-        if t-last_publish>=30.0||epoch==0{
+        let cadence=if lift_view.is_some() && b.seconds<=60.0{5.0}else{30.0};
+        if t-last_publish>=cadence||epoch==0{
             last_ranks=if keep||m==Method::Population{pops.iter().flatten().map(|p|p.g.best_ranks().map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect()}else{pop.g.best_ranks().map_err(anyhow::Error::msg)?};
             let hq=if let Some(hv)=harvester.as_ref(){
                 let snap=hv.snapshot();
+                if let Some(view)=&mut lift_view{
+                    dashboard.harvest_data=view.sample(&snap,t0,Instant::now(),best.rank(),last_improvement,lift_reference,seed,
+                        reinit.saturating_sub(state.resident_contexts as u64),false);
+                }
                 dashboard.sync_harvester(m.name(),&snap);
                 snap.queued
             }else{0};
@@ -639,7 +652,11 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let wall=t0.elapsed().as_secs_f64();
     let harvest_summary=if let (Some(mut hv),Some(hr))=(harvester.take(),b.harvest_rank){
         hv.submit_batch(&[best.clone()],wall);
-        let snap=hv.finish(hr,128);
+        let snap=hv.finish(hr,b.harvest_drain);
+        if let Some(view)=&mut lift_view{
+            dashboard.harvest_data=view.sample(&snap,t0,Instant::now(),best.rank(),last_improvement,lift_reference,seed,
+                reinit.saturating_sub(state.resident_contexts as u64),true);
+        }
         dashboard.sync_harvester(m.name(),&snap);
         println!("[harvester / {}] submitted={} tested={} mod4={} lifted_zt={} lifted={} queued={} lift_cpu_s={:.3}",
             m.name(),snap.submitted,snap.tested,snap.mod4_pass,snap.lifted_zt,snap.lifted,snap.queued,snap.lift_cpu_s);
@@ -680,7 +697,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         best_rank:best.rank(),time_to_target_s:time_to_target,wall_s:wall,kernel_s:kernel,verify_s:verify,train_ms:policy.train_ms+time_control.train_ms,
         launches,flips:counters.flips,reductions:counters.reductions,plus:counters.plus,misses:counters.misses,resets:counters.resets,migrations,reinitializations:reinit,
         observations:policy.history.len().saturating_sub(warm_n),warm_observations:warm_n,attempt,training_sources:sources,diagnostics:final_diagnostics};
-    let final_hq=harvest_summary.as_ref().map_or(0,|s|s.queued);
+    let final_hq=0; // Remaining candidates are no longer queued after the workers join.
     publish(publi,m,wall,kernel,best.rank(),&counters,(wall-last_improvement).max(0.0),&policy,selected,&last_ranks,prior,c,time_to_target,&mut progress,&mut dynamics,&arm_kernel,&rank_events,dashboard,&mut previous_sample,&state,final_hq);
     pretty(&dir.join("controller.json"),&json!({"arms":policy.arms,"observations":policy.history,"diagnostics":outcome.diagnostics,"arm_kernel_s":arm_kernel}))?;
     epochs.sync_all()?;obs_log.sync_all()?;events.sync_all()?;budget_log.sync_all()?;if let Some(f)=duration_log{f.sync_all()?;}if let Some(f)=joint_log{f.sync_all()?;}
@@ -734,7 +751,12 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
     for c in &mut cases{
         let s=c.load(&root)?;
         let naive=Scheme::naive_in(s.fmt,s.ring).rank();
-        rank_references.insert(c.format.clone(),crate::session::rank_reference(&c.format,c.ring,naive,context.catalog.as_deref())?);
+        let mut reference=crate::session::rank_reference(&c.format,c.ring,naive,context.catalog.as_deref())?;
+        if budget.harvest_rank.is_some(){
+            // The lift objective is independent of the finite-field target.
+            reference["catalog_zt"]=crate::session::rank_reference(&c.format,core::SearchRing::Zt,naive,context.catalog.as_deref())?["catalog_zt"].clone();
+        }
+        rank_references.insert(c.format.clone(),reference);
         let path=run.join("inputs").join(format!("{}.scheme.txt",c.id));
         core::atomic_write(&path,s.to_text("start","pinned campaign input").as_bytes())?;
         c.seed=Some(path);
@@ -768,6 +790,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
     plan.row(0,total,0)?;
     for (case_index,c) in manifest.cases.iter().enumerate(){
         let seed=c.load(root)?;let seed_hash=scheme_hash(&seed);
+        let lift_reference=manifest.rank_references.get(&c.format).and_then(|v|v["catalog_zt"].as_u64());
         for repeat in 0..manifest.repeats{
             let first=(case_index*manifest.repeats as usize+repeat as usize)*manifest.methods.len();
             let slots=manifest.methods.len();
@@ -797,6 +820,17 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                         telemetry::add_rank_reference(&mut def);
                         initial.insert("rank-reference-v2".into(),json!([reference]));
                     }
+                    if slots==1 && b.harvest_rank.is_some(){
+                        crate::harvest_view::extend(&mut def,c.ring.name(),lift_reference);
+                    }
+                    if let Ok(sid)=std::env::var("A2_SESSION"){
+                        if def["session"].is_object(){def["session"]["id"]=json!(sid);}
+                    }
+                    if let Ok(rid)=std::env::var("A2_RUN_ID"){
+                        if Path::new(".a2").is_dir(){
+                            core::atomic_write(Path::new(".a2/visualis-experiment"),format!("{rid} {eid}\n").as_bytes())?;
+                        }
+                    }
                     Publisher::open_with_initial(s,def,initial)
                 })();
                 match result{Ok(p)=>Some(p),Err(e)=>{eprintln!("[MV] disabled: {e:#}");None}}
@@ -814,13 +848,13 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     if dir.join("dashboard.json").is_file(){let saved:Dashboard=serde_json::from_slice(&fs::read(dir.join("dashboard.json"))?)?;dashboard.restore_method(&saved,method.name());}
                     r
                 }else{let catalog_bound=manifest.rank_references.get(&c.format).and_then(|reference|reference["catalog_ring_rank"].as_u64());
-                    match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound){
+                    match trial(root,run,&dir,c,method,repeat,&manifest.budget,manifest.history.as_deref(),publisher.as_ref(),&done,&mut dashboard,&manifest.source_revision,catalog_bound,lift_reference){
                     Ok(r)=>r,
                     Err(e)=>{
                         let _=pretty(&dir.join("failure.json"),&json!({"error":format!("{e:#}"),"utc":telemetry::now()}));
                         if let Some(p)=&publisher{
                             let mut d=Map::new();d.insert("plan-progress".into(),json!([plan.row(first,slots,done.len())?]));
-                            p.emit(d,if run.join("STOP").exists(){"interrupted"}else{"failed"});
+                            p.emit(d,if run.join("STOP").exists()||Path::new(".a2/stop").exists(){"interrupted"}else{"failed"});
                         }
                         return Err(e);
                     }

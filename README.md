@@ -266,6 +266,8 @@ requires a session-aware MV server (0.1.18+).
 
 ## Monitoring
 
+See [live lifting charts and the one-minute GPU smoke check](docs/HARVEST.md) for single-policy finite-field trials.
+
 Machina Visualis protocol v1 is vendored with the Rust validator. If MV_SPOOL is present (or source.env contains the configured spool root), ATS emits definitions and immutable measurements without contacting the source or central server. Source-supplied host resources remain separate. Use --no-telemetry for controlled overhead measurement. No new daemon or dashboard backend is required.
 
 The dashboard is per benchmark case and repeat. Its compact title contains tensor format, initial/target rank, policy and one-based repeat number (e.g. `wt5 · 41→40 · Paired Ridge · #1`). Detailed settings live in the definition description and the configuration snapshot, not the selector label. The initial running measurement contains an immutable experiment configuration snapshot, displayed above the scientific objective. No measured progress is fabricated. All charts are arranged in two- or three-column panels; use Machina Visualis Expand for detail. The experiment configuration and trial summary tables span the full width. It compares verified rank events against wall/kernel time, observed and censored time-to-target, cumulative and interval flip throughput, plateau duration, learning sample counts and validation metrics. Heatmaps retain all policies and show per-policy allocation percentages and sampled best-rank distributions; tooltips include measured kernel seconds and walker counts. Population samples include all initialized groups. New campaigns receive the updated layout; existing archives are not rewritten.
