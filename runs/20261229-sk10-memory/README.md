@@ -1,6 +1,8 @@
 # Does remembering earlier parents improve guided sk10 search?
 
-**Prepared on 2026-12-29. No GPU trials submitted.** This protocol compares three CPU bank selectors for a static F₂ search. The scientific endpoint is a verified ternary witness of rank at most 415. The diagnostic question is whether avoiding short cycles increases the number of previously unseen children that introduce an AB direction.
+**[Completed results](results/README.md)** · Nine trials on 2026-12-29. Four-parent memory increased the number of new outside children by 33.6% over guided. All trials stayed at rank 416.
+
+**Protocol frozen before launch.** This protocol compares three CPU bank selectors for a static F₂ search. The scientific endpoint is a verified ternary witness of rank at most 415. The diagnostic question is whether avoiding short cycles increases the number of previously unseen children that introduce an AB direction.
 
 ## Evidence motivating the comparison
 
@@ -52,7 +54,7 @@ The [export](choices.jq) preserves the old eight TSV columns and appends history
 
 ## Offline validation and future execution
 
-The workspace CPU tests and GPU feature compilation check passed. The optional CPU regression reconstructed the archived initial bank of seed 2026122911, including 167 transported selections and 134 outside. A local argument recorder checked all nine script invocations without executing a search. The analysis reproduced the historical table and rejected inconsistent counters and depths in synthetic tests. GPU execution and live telemetry remain untested for these new modes.
+The workspace CPU tests and GPU feature compilation check passed. The optional CPU regression reconstructed the archived initial bank of seed 2026122911, including 167 transported selections and 134 outside. A local argument recorder checked all nine script invocations without executing a search. The analysis reproduced the historical table and rejected inconsistent counters and depths in synthetic tests. See the [completed report](results/README.md) for subsequent GPU and live telemetry checks.
 
 From the ATS root with the locked workspace, Rust, Bash, jq, awk and xz, use these offline checks.
 
