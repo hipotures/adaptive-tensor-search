@@ -76,8 +76,8 @@ struct Budget{
     #[arg(long)]
     #[serde(default)]
     extra_start:Vec<PathBuf>,
-    /// Matched static F2 start-bank comparison. Baseline only permutes the original starts.
-    #[arg(long,default_value="off",value_parser=["off","baseline","random","guided"])]
+    /// Static F2 start bank. Guided-1 and guided-4 avoid the last one or four parents per slot.
+    #[arg(long,default_value="off",value_parser=["off","baseline","random","guided","guided-1","guided-4"])]
     #[serde(default="default_bank_mode")]
     bank_mode:String,
     /// Verified ZT parents with the same filenames and term order as the F2 starts.
@@ -87,7 +87,7 @@ struct Budget{
     #[arg(skip)]
     #[serde(default)]
     signed_starts_sha256:Option<String>,
-    /// Wall seconds between equal-rank bank refreshes (random/guided only, zero disables).
+    /// Wall seconds between equal-rank bank refreshes (random or any guided mode, zero disables).
     #[arg(long,default_value_t=0)]
     #[serde(default)]
     bank_refresh_s:u32,
@@ -246,13 +246,13 @@ impl Budget{
         match self.bank_mode.as_str(){
             "off" if self.signed_starts.is_some() => bail!("--signed-starts requires --bank-mode"),
             "off"=>{},
-            "baseline"|"random"|"guided"=>{
+            "baseline"|"random"|"guided"|"guided-1"|"guided-4"=>{
                 if self.ring!=core::SearchRing::F2||self.extra_start.is_empty(){bail!("bank comparison requires F2 and multiple starts");}
             }
             _=>bail!("invalid bank mode"),
         }
-        if self.bank_refresh_s!=0 && (!matches!(self.bank_mode.as_str(),"random"|"guided") || self.bank_refresh_s<5){
-            bail!("--bank-refresh-s requires random or guided and a period of at least five seconds");
+        if self.bank_refresh_s!=0 && (!matches!(self.bank_mode.as_str(),"random"|"guided"|"guided-1"|"guided-4") || self.bank_refresh_s<5){
+            bail!("--bank-refresh-s requires random or a guided mode and a period of at least five seconds");
         }
         if let Some(hr)=self.harvest_rank{
             if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}

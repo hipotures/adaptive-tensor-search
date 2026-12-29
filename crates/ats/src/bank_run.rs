@@ -93,6 +93,7 @@ fn signed_parents(
 pub(crate) struct Bank {
     pub starts: Vec<Scheme>,
     signed: Vec<Option<Scheme>>,
+    history: Vec<ab_bank::History>,
     seed: u64,
     pub records: Vec<Value>,
     pub next_s: f64,
@@ -108,10 +109,12 @@ impl Bank {
         // Same initial permutation in all arms, independent of proposal RNG.
         let mut pairs: Vec<_> = starts.into_iter().zip(signed).collect();
         pairs.shuffle(&mut StdRng::seed_from_u64(seed ^ MIX));
+        let history = vec![ab_bank::History::default(); pairs.len()];
         let (starts, signed) = pairs.into_iter().unzip();
         Ok(Self {
             starts,
             signed,
+            history,
             seed,
             records: vec![],
             next_s: if b.bank_refresh_s == 0 {
@@ -159,6 +162,7 @@ impl Bank {
                 archive.push('\n');
                 self.starts[i] = s.clone();
                 self.signed[i] = None;
+                self.history[i] = ab_bank::History::default();
                 accepted += 1;
             }
             if accepted > 0 {
@@ -171,8 +175,13 @@ impl Bank {
         let mut report = if mode == "baseline" {
             json!({"bank_size":self.starts.len()})
         } else {
-            let (after, data, transported) =
-                ab_bank::build(&self.starts, Some(&self.signed), seed, mode == "guided")?;
+            let (after, data, transported) = ab_bank::build(
+                &self.starts,
+                Some(&self.signed),
+                seed,
+                mode,
+                &mut self.history,
+            )?;
             for (i, (old, new)) in self.starts.iter().zip(&after).enumerate() {
                 if old != new {
                     self.signed[i] = None;
@@ -215,7 +224,7 @@ mod tests {
     use super::*;
     use clap::Parser;
     use fmm::scheme::Format;
-    fn budget() -> Budget {
+    fn budget_for(mode: &str) -> Budget {
         let crate::Cmd::Search { budget, .. } = crate::Cli::try_parse_from([
             "ats",
             "search",
@@ -224,7 +233,7 @@ mod tests {
             "--ring",
             "f2",
             "--bank-mode",
-            "guided",
+            mode,
             "--extra-start",
             "other",
         ])
@@ -234,6 +243,110 @@ mod tests {
             panic!()
         };
         budget
+    }
+    fn budget() -> Budget {
+        budget_for("guided")
+    }
+
+    #[test]
+    fn memory_modes_validate_as_refreshable_static_banks() {
+        for mode in ["guided-1", "guided-4"] {
+            let mut b = budget_for(mode);
+            assert_eq!(b.bank_mode, mode);
+            b.bank_refresh_s = 60;
+            b.validate().unwrap();
+            b.bank_refresh_s = 4;
+            assert!(b.validate().is_err());
+            b.bank_refresh_s = 60;
+            b.extra_start.clear();
+            assert!(b.validate().is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the restored sk10 paired parents"]
+    fn archived_guided_start_matches_before_memory() {
+        let inputs = std::path::PathBuf::from(std::env::var_os("ATS_SK10_PARENTS").unwrap());
+        let dir = std::env::temp_dir().join(format!("ats-start-{}", crate::telemetry::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut paths: Vec<_> = fs::read_dir(inputs.join("binary"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        assert_eq!(paths.len(), 335);
+        let mut b = budget_for("guided");
+        b.signed_starts = Some(inputs.join("signed"));
+        b.extra_start = paths[1..].to_vec();
+        pin(&mut b, &dir, Some(&paths[0])).unwrap();
+        let binary = paths
+            .iter()
+            .map(|p| Scheme::parse(&fs::read_to_string(p).unwrap()).unwrap())
+            .collect();
+        // First bank of 03-sk10-guided-p1 from the 20261229 AB comparison.
+        let mut pool = Bank::new(&b, &dir, binary, 2026122911).unwrap();
+        let first = pool.update("guided", vec![], &dir).unwrap();
+        assert_eq!(
+            first["bank_fingerprint_sha256"],
+            "4b042248645f36500b51edc29f5b1f8db7cd44a3c70a158b972c616752f15633"
+        );
+        assert_eq!(first["selected_transported"], 167);
+        assert_eq!(first["selected_outside"], 134);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn histories_follow_selected_slots_across_gaps_and_reset_on_admission() {
+        let dir = std::env::temp_dir().join(format!("ats-memory-{}", crate::telemetry::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let parent = Scheme::naive_in(Format::new(2, 2, 2).unwrap(), Ring::F2);
+        let starts = crate::ab_moves::proposals(&parent, None, 1, 8)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.binary)
+            .collect::<Vec<_>>();
+        let mut pool = Bank::new(&budget_for("guided-4"), &dir, starts, 42).unwrap();
+        let mut seen = vec![vec![]; pool.starts.len()];
+        let mut last = vec![None; pool.starts.len()];
+        let mut gap = false;
+        let mut reset = false;
+        for g in 0..12 {
+            let before = pool.starts.clone();
+            let returns = if g >= 4 { vec![parent.clone()] } else { vec![] };
+            let m = pool.update("guided-4", returns, &dir).unwrap();
+            let mut chosen = HashSet::new();
+            for row in m["chosen"].as_array().unwrap() {
+                let i = row["index"].as_u64().unwrap() as usize;
+                let history = &mut seen[i];
+                if row["parent"] != format!("{:016x}", before[i].fingerprint()) {
+                    assert_eq!(row["parent"], format!("{:016x}", parent.fingerprint()));
+                    reset |= !history.is_empty();
+                    history.clear();
+                }
+                gap |= !history.is_empty() && last[i] != Some(g - 1);
+                assert_eq!(row["history_len"], history.len().min(4));
+                let depth = history
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .position(|id| id == &row["child"]);
+                assert_eq!(row["return_depth"], depth.map_or(0, |k| k + 1));
+                assert_eq!(row["child"], row["choice_4"]);
+                history.push(row["parent"].clone());
+                chosen.insert(i);
+                last[i] = Some(g);
+            }
+            for (i, start) in before.iter().enumerate() {
+                if !chosen.contains(&i) && start != &pool.starts[i] {
+                    assert_eq!(pool.starts[i], parent);
+                    reset |= !seen[i].is_empty();
+                    seen[i].clear();
+                }
+            }
+            pool.record(&dir, m, g as f64, 0.).unwrap();
+        }
+        assert!(gap && reset);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn exclude_incompatible_modes_and_private_paths() {

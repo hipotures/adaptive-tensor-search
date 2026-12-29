@@ -1,5 +1,5 @@
-//! Matched startup banks for a static F2 search. Both policies screen exactly
-//! the same proposals, independent of which children the other policy picks.
+//! Matched startup banks for a static F2 search. Selection only changes
+//! which passing child is retained, never the proposal budget.
 
 use crate::ab_moves::{proposals, Proposal};
 use anyhow::{ensure, Context, Result};
@@ -40,33 +40,96 @@ fn overlap(freq: &Frequencies, n: usize, rank: usize) -> Option<f64> {
     Some(shared as f64 / (n as f64 * (n - 1) as f64 * rank as f64))
 }
 
-// Compare candidates against the rest of the bank with the current parent
-// temporarily absent. Random tie-breaking also makes the control uniform
-// inside its best sign tier. Evaluate the same scores for both policies.
+const MAX_HISTORY: usize = 4;
+
+/// Previous parents in this slot, most recent first. Skipped generations
+/// leave it intact. Walker admission starts an independent lineage.
+#[derive(Clone, Default)]
+pub(crate) struct History(Vec<u64>);
+
+impl History {
+    fn remember(&mut self, parent: u64) {
+        self.0.truncate(MAX_HISTORY - 1);
+        self.0.insert(0, parent);
+    }
+
+    fn depth(&self, child: u64) -> usize {
+        self.0
+            .iter()
+            .position(|&id| id == child)
+            .map_or(0, |i| i + 1)
+    }
+}
+
+struct Pick {
+    proposal: Proposal,
+    explore: bool,
+    child: u64,
+    depth: usize,
+    ordinary: u64,
+    one: u64,
+    four: u64,
+}
+
+// Shuffle once, then rank the same eligible proposals under each memory
+// length. The alternative decisions are local diagnostics only. None of
+// them consumes RNG draws or affects the rest of the bank.
 fn pick(
-    mut choices: Vec<Proposal>,
+    mut choices: Vec<(u64, Proposal)>,
     freq: &Frequencies,
     rng: &mut Rng,
     guided: bool,
-) -> Option<(Proposal, bool)> {
+    history: &History,
+    window: usize,
+) -> Option<Pick> {
     let explore = rng.below(EXPLORE_ONE_IN) == 0 || !guided;
     for i in 1..choices.len() {
         choices.swap(i, rng.below(i + 1));
     }
-    choices
-        .into_iter()
-        .min_by_key(|p| {
-            let overlap: usize = products(&p.binary)
-                .iter()
-                .filter_map(|pair| freq.get(pair))
-                .sum();
-            (
-                p.signed.is_none(),
-                !explore && !p.outside,
-                if explore { 0 } else { overlap },
-            )
-        })
-        .map(|p| (p, explore))
+    // Stable sort preserves the original min_by_key tie break. Exact
+    // transport takes precedence even during random exploration.
+    choices.sort_by_cached_key(|(_, p)| {
+        let overlap: usize = products(&p.binary)
+            .iter()
+            .filter_map(|pair| freq.get(pair))
+            .sum();
+        (
+            p.signed.is_none(),
+            !explore && !p.outside,
+            if explore { 0 } else { overlap },
+        )
+    });
+    let (ordinary, first) = choices.first()?;
+    let tier = choices
+        .iter()
+        .take_while(|(_, p)| p.signed.is_some() == first.signed.is_some());
+    let one = tier
+        .clone()
+        .position(|(id, _)| history.depth(*id) != 1)
+        .unwrap_or(0);
+    // If all candidates are recent, still avoid the immediate reversal
+    // when possible. Fall back to the original winner if even that fails.
+    let four = tier
+        .clone()
+        .position(|(id, _)| history.depth(*id) == 0)
+        .unwrap_or(one);
+    let at = match window {
+        0 => 0,
+        1 => one,
+        MAX_HISTORY => four,
+        _ => unreachable!("unsupported bank history"),
+    };
+    let (ordinary, one, four) = (*ordinary, choices[one].0, choices[four].0);
+    let (child, proposal) = choices.swap_remove(at);
+    Some(Pick {
+        proposal,
+        explore,
+        child,
+        depth: history.depth(child),
+        ordinary,
+        one,
+        four,
+    })
 }
 
 struct Screen {
@@ -132,12 +195,21 @@ pub(crate) fn build(
     starts: &[Scheme],
     signed: Option<&[Option<Scheme>]>,
     seed: u64,
-    guided: bool,
+    mode: &str,
+    history: &mut [History],
 ) -> Result<(Vec<Scheme>, Value, Vec<(usize, Scheme)>)> {
+    let window = match mode {
+        "random" | "guided" => 0,
+        "guided-1" => 1,
+        "guided-4" => MAX_HISTORY,
+        _ => anyhow::bail!("unknown AB selection mode {mode}"),
+    };
+    let guided = mode != "random";
     let first = starts
         .first()
         .context("missing F2 inputs for AB selection")?;
     let n = starts.len();
+    ensure!(history.len() == n, "wrong slot history length");
     ensure!(first.rank() > 0, "empty AB input");
     ensure!(
         signed.is_none_or(|s| s.len() == n),
@@ -178,6 +250,9 @@ pub(crate) fn build(
     let (mut total, mut pass, mut outside, mut transported, mut duplicate) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut selected_outside = 0usize;
+    let mut changed = 0usize;
+    let mut relaxed = 0usize;
+    let mut longer_differs = 0usize;
     let mut chosen = Vec::new();
     let mut witnesses = Vec::new();
     let jobs: Vec<_> = indices.iter().map(|&i| (i, rng.next_u64())).collect();
@@ -194,24 +269,44 @@ pub(crate) fn build(
             for p in screened.feasible {
                 // Reserve every passing child for its first proposing parent.
                 // Earlier policy decisions cannot affect future eligibility.
-                if !seen.insert(p.binary.fingerprint()) {
+                let id = p.binary.fingerprint();
+                if !seen.insert(id) {
                     duplicate += 1;
                     continue;
                 }
-                choices.push(p);
+                choices.push((id, p));
             }
             for pair in products(parent) {
                 *freq.get_mut(&pair).expect("parent missing from AB bank") -= 1;
             }
             // Consume a fixed number of draws from the proposal RNG per parent.
             let mut choice_rng = Rng::new(rng.next_u64());
-            if let Some((p, explore)) = pick(choices, &freq, &mut choice_rng, guided) {
+            if let Some(selection) =
+                pick(choices, &freq, &mut choice_rng, guided, &history[i], window)
+            {
+                let Pick {
+                    proposal: p,
+                    explore,
+                    child,
+                    depth,
+                    ordinary,
+                    one,
+                    four,
+                } = selection;
+                let parent_id = parent.fingerprint();
+                changed += usize::from(child != ordinary);
+                relaxed += usize::from(depth > 0 && depth <= window);
+                longer_differs += usize::from(one != four);
                 selected_outside += usize::from(p.outside);
                 chosen.push(json!({
-                    "index":i, "parent":format!("{:016x}",parent.fingerprint()),
-                    "child":format!("{:016x}",p.binary.fingerprint()),
+                    "index":i, "parent":format!("{parent_id:016x}"),
+                    "child":format!("{child:016x}"),
+                    "history_len":history[i].0.len(), "return_depth":depth,
+                    "choice_0":format!("{ordinary:016x}"),"choice_1":format!("{one:016x}"),
+                    "choice_4":format!("{four:016x}"),
                     "outside":p.outside,"transported":p.signed.is_some(),"exploration":explore
                 }));
+                history[i].remember(parent_id);
                 if let Some(w) = p.signed {
                     witnesses.push((i, w));
                 }
@@ -224,6 +319,8 @@ pub(crate) fn build(
         "bank_size":n,"guided":guided,"seed":seed,"sampled_parents":count,"sampled_indices":indices,
         "proposals":total,"pass":pass,"transported":transported,"outside":outside,"duplicates":duplicate,
         "replacements":chosen.len(),"selected_pass":chosen.len(),"selected_outside":selected_outside,
+        "memory_window":window,"memory_changed":changed,"memory_relaxed":relaxed,
+        "one_vs_four_different":longer_differs,
         "selected_transported":witnesses.len(),"overlap_before":before,
         "overlap_after":overlap(&freq,n,first.rank()),"chosen":chosen
     });
@@ -261,11 +358,76 @@ mod tests {
         while rng.clone().below(EXPLORE_ONE_IN) == 0 {
             rng.next_u64();
         }
-        let (p, explore) = pick(all, &freq, &mut rng, true).unwrap();
+        let all = all
+            .into_iter()
+            .map(|p| (p.binary.fingerprint(), p))
+            .collect();
+        let Pick {
+            proposal: p,
+            explore,
+            ..
+        } = pick(all, &freq, &mut rng, true, &History::default(), 0).unwrap();
         assert!(p.outside && !explore);
         assert!(products(&p.binary)
             .iter()
             .any(|pair| !freq.contains_key(pair)));
+    }
+
+    #[test]
+    fn history_expires_and_uses_the_most_recent_match() {
+        let mut h = History::default();
+        for id in [5, 6, 7, 8, 7] {
+            h.remember(id);
+        }
+        assert_eq!(h.depth(5), 0);
+        assert_eq!(h.depth(6), 4);
+        assert_eq!(h.depth(7), 1);
+        assert_eq!(h.depth(8), 2);
+    }
+
+    #[test]
+    fn history_respects_transport_and_exploration_with_the_same_draws() {
+        let parent = dense(Ring::F2);
+        let z = dense(Ring::ZT);
+        let mut opts: Vec<_> = proposals(&parent, Some(&z), 8, 8)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.binary.fingerprint(), p))
+            .collect();
+        assert!(opts.iter().all(|(_, p)| p.signed.is_some()));
+        opts[3].1.signed = None;
+        let freq = Frequencies::new();
+        let mut saw_explore = [false; 2];
+        for seed in 1..=64 {
+            let choose = |slice: &[(u64, Proposal)], history: &History, window| {
+                let mut rng = Rng::new(seed);
+                let selection =
+                    pick(slice.to_vec(), &freq, &mut rng, true, history, window).unwrap();
+                (selection, rng.next_u64())
+            };
+            let (base, next) = choose(&opts, &History::default(), 0);
+            saw_explore[base.explore as usize] = true;
+            let previous = History(vec![base.child]);
+            let (short, draw) = choose(&opts, &previous, 1);
+            assert_ne!(short.child, base.child);
+            assert_eq!(short.ordinary, base.child);
+            assert_eq!(draw, next);
+            let h = History(vec![base.child, 0, 0, short.child]);
+            let (long, draw) = choose(&opts, &h, 4);
+            assert_eq!(long.one, short.child);
+            assert_ne!(long.child, long.one);
+            assert_eq!(long.depth, 0);
+            assert!(long.proposal.signed.is_some());
+            assert_eq!(draw, next);
+            assert_eq!(long.explore, base.explore);
+            // A recent signed candidate wins over a fresh unsigned one.
+            let h = History(vec![opts[2].0, opts[1].0]);
+            let (forced, _) = choose(&opts[2..4], &h, 4);
+            assert_eq!(forced.depth, 1);
+            let (relaxed, _) = choose(&opts[1..4], &h, 4);
+            assert_eq!(relaxed.depth, 2);
+        }
+        assert_eq!(saw_explore, [true, true]);
     }
 
     #[test]
@@ -301,9 +463,25 @@ mod tests {
             }
         }
         assert!(bank.len() > 1);
-        let random = build(&bank, Some(&signed), 17, false).unwrap();
-        let guided = build(&bank, Some(&signed), 17, true).unwrap();
-        assert_eq!(guided, build(&bank, Some(&signed), 17, true).unwrap());
+        let run = |mode| {
+            build(
+                &bank,
+                Some(&signed),
+                17,
+                mode,
+                &mut vec![History::default(); bank.len()],
+            )
+            .unwrap()
+        };
+        let random = run("random");
+        let guided = run("guided");
+        assert_eq!(guided, run("guided"));
+        for mode in ["guided-1", "guided-4"] {
+            let other = run(mode);
+            assert_eq!(guided.0, other.0);
+            assert_eq!(guided.1["chosen"], other.1["chosen"]);
+            assert_eq!(guided.2, other.2);
+        }
         for key in [
             "sampled_indices",
             "proposals",
@@ -349,10 +527,19 @@ mod tests {
     fn reject_bad_inputs_and_preserve_singletons() {
         let parent = dense(Ring::F2);
         let one = std::slice::from_ref(&parent);
-        assert!(build(&[], None, 5, true).is_err());
-        assert!(build(one, Some(&[Some(parent.clone())]), 5, true).is_err());
-        assert!(build(&[parent.clone(), parent.clone()], None, 5, false).is_err());
-        let (bank, m, _) = build(one, None, 5, true).unwrap();
+        let mut h = [History::default()];
+        assert!(build(&[], None, 5, "guided", &mut []).is_err());
+        assert!(build(one, Some(&[Some(parent.clone())]), 5, "guided", &mut h).is_err());
+        assert!(build(
+            &[parent.clone(), parent.clone()],
+            None,
+            5,
+            "random",
+            &mut vec![History::default(); 2]
+        )
+        .is_err());
+        assert!(build(one, None, 5, "guided-4", &mut []).is_err());
+        let (bank, m, _) = build(one, None, 5, "guided", &mut h).unwrap();
         assert_eq!(bank, one);
         assert_eq!(m["replacements"], 0);
         assert_eq!(m["overlap_after"], Value::Null);
