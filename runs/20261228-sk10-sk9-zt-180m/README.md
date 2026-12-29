@@ -27,3 +27,4 @@ Use the [smoke build](../../docs/HARVEST.md) with Rust 1.99.1, CUDA 13.5.79 and 
 - [02 · sk9 Hensel](results/02-sk9-hensel.md) reached verified ternary rank 306.
 - [03 · sk10 ternary only](results/03-sk10-ternary.md) tied rank 416 with 5,142 nonzeros. Step 05 will use ternary-only lifting and 335 [distinct rank-416 starts](seeds/sk10-r416.tar.gz).
 - [04 · sk9 ternary only](results/04-sk9-ternary.md) tied rank 306. Step 06 will use Hensel and 2,301 [distinct rank-306 starts](seeds/sk9-r306.tar.xz).
+- [05 · sk10 from 416](results/05-sk10-selected.md) stayed at 416 over F2. No candidate reached the lift threshold of 415. The verified Z_T bound remains 416.
