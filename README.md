@@ -77,6 +77,8 @@ All algebraic and recombination subcommands verify their output independently be
 
 ## Experiments
 
+The [sk9 and sk10 F₂ search review](docs/reviews/20261229-f2-search/README.md) includes a reproducible scan of the archived starts, verified binary reductions, and an exact sign obstruction for the tested deletion families.
+
 ```bash
 target/release/ats list
 # Longer independent cold-start test:

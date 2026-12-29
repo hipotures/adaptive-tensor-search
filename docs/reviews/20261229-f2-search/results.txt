@@ -1,0 +1,80 @@
+sk10 initial
+sk10 terms=418 verified=15 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={417: 14}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 417 418 6 38 6 6 5 5
+BC A 418 418 15 722 0 0 0 0
+CA B 418 418 15 1410 0 0 0 0
+sk10 final
+sk10 terms=416 verified=335 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={415: 269}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 415 416 202 1112 136 136 136 136
+BC A 416 416 335 16132 0 0 0 0
+CA B 416 416 335 32160 0 0 0 0
+sk10 second pass on default outputs
+sk10 terms=415 verified=269 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 415 415 269 550 0 0 0 0
+BC A 415 415 269 12892 0 0 0 0
+CA B 415 415 269 25842 0 0 0 0
+OK   sk10_r415_00001_f2.scheme.txt: rank 415 sk10 over F2
+sk9 initial
+sk9 terms=310 verified=61 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={309: 53}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 309 310 25 136 28 19 17 17
+BC A 310 310 61 2104 9 0 0 0
+CA B 310 310 61 4724 4 0 0 0
+sk9 final
+sk9 terms=306 verified=2301 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={305: 2301}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 305 306 191 5238 1584 382 191 191
+BC A 306 306 2301 48548 1954 0 0 0
+CA B 306 306 2301 125140 1175 0 0 0
+sk9 second pass on default outputs
+sk9 terms=305 verified=2301 nonzero_trace_seeds=0 nonzero_trace_terms=0
+shortened_rank_counts={}
+pair shared min_rank max_rank full_seeds oriented_flips in_span rank_drops drop_seeds drop_from_full_seeds
+AB C 305 305 2301 2526 0 0 0 0
+BC A 305 305 2301 48568 0 0 0 0
+CA B 305 305 2301 125618 0 0 0 0
+OK   sk9_r305_00001_f2.scheme.txt: rank 305 sk9 over F2
+n=15 r=418 common=141 pair_mean=256.419048 fraction=0.613443 isolated_mean=304.733333 anchors=[361, 705, 19] same_lane=34
+largest_block={418: 15} split=0 split_median_singletons=n/a split_gap={} certified=0
+input_pair_fraction=0.808134 median_nnz=5560 cross=[0, 0, 0] linked=[0, 0, 0]
+n=61 r=310 common=18 pair_mean=158.427322 fraction=0.511056 isolated_mean=221.918033 anchors=[1052, 2362, 68] same_lane=106
+largest_block={36: 1, 310: 60} split=1 split_median_singletons=192 split_gap={40: 1} certified=0
+input_pair_fraction=0.762711 median_nnz=4092 cross=[18336, 22656, 6128] linked=[1238, 1468, 558]
+n=335 r=416 common=228 pair_mean=322.195621 fraction=0.774509 isolated_mean=307.970149 anchors=[8066, 16080, 556] same_lane=702
+largest_block={416: 335} split=0 split_median_singletons=n/a split_gap={} certified=0
+input_pair_fraction=0.873946 median_nnz=5246 cross=[0, 0, 0] linked=[0, 0, 0]
+n=2301 r=306 common=159 pair_mean=235.001902 fraction=0.767980 isolated_mean=244.161234 anchors=[24274, 62570, 2619] same_lane=2529
+largest_block={6: 474, 15: 409, 17: 275, 306: 1143} split=1158 split_median_singletons=237 split_gap={0: 474, 4: 538, 8: 146} certified=474
+input_pair_fraction=0.886889 median_nnz=3879 cross=[32226531, 19041908, 2599819] linked=[2206675, 1440720, 305385]
+n=269 r=415 common=52 pair_mean=76.392443 fraction=0.184078 isolated_mean=307.791822 anchors=[6446, 12921, 275] same_lane=549
+largest_block={13: 2, 31: 1, 415: 266} split=3 split_median_singletons=304 split_gap={2: 2, 31: 1} certified=0
+input_pair_fraction=0.874739 median_nnz=6033 cross=[137280, 101766, 17779] linked=[7563, 6061, 2060]
+n=2301 r=305 common=29 pair_mean=63.369737 fraction=0.207770 isolated_mean=243.342894 anchors=[24284, 62809, 1263] same_lane=2497
+largest_block={3: 1, 4: 727, 5: 366, 6: 7, 14: 35, 15: 1150, 16: 13, 305: 2} split=2299 split_median_singletons=240 split_gap={0: 1101, 3: 1185, 4: 13} certified=1101
+input_pair_fraction=0.884181 median_nnz=4418 cross=[66386600, 35525456, 4438758] linked=[4408035, 2830994, 620121]
+seeds=15 direct=2644 pass=0 flip=1740 pass=16 feasible_sources=1 checked_pivots=31 exact_first_assignment=0
+seeds=61 direct=7446 pass=308 flip=3990 pass=192 feasible_sources=11 checked_pivots=554 exact_first_assignment=0
+seeds=335 direct=38840 pass=0 flip=39709 pass=0 feasible_sources=0 checked_pivots=269 exact_first_assignment=0
+seeds=2301 direct=433801 pass=0 flip=78487 pass=0 feasible_sources=0 checked_pivots=2492 exact_first_assignment=0
+route=AB:direct exports=["sk10_r415_00001_f2.scheme.txt", "sk10_r415_00002_f2.scheme.txt", "sk10_r415_00004_f2.scheme.txt", "sk10_r415_00012_f2.scheme.txt"] [A,pass,B,pass,C,pass] before=[190, 188, 380, 378, 14, 14] after=[188, 0, 380, 0, 8, 0]
+route=AB:flip: exports=["sk10_r415_00003_f2.scheme.txt", "sk10_r415_00006_f2.scheme.txt", "sk10_r415_00009_f2.scheme.txt", "sk10_r415_00011_f2.scheme.txt"] [A,pass,B,pass,C,pass] before=[200, 198, 378, 378, 16, 16] after=[196, 0, 378, 0, 8, 0]
+route=AB:direct exports=["sk9_r305_00001_f2.scheme.txt", "sk9_r305_00002_f2.scheme.txt", "sk9_r305_00003_f2.scheme.txt", "sk9_r305_00005_f2.scheme.txt"] [A,pass,B,pass,C,pass] before=[78, 78, 216, 198, 12, 12] after=[78, 0, 216, 0, 8, 0]
+route=AB:flip: exports=["sk9_r305_00004_f2.scheme.txt", "sk9_r305_00010_f2.scheme.txt", "sk9_r305_00017_f2.scheme.txt", "sk9_r305_00027_f2.scheme.txt"] [A,pass,B,pass,C,pass] before=[76, 76, 204, 189, 8, 8] after=[84, 0, 220, 0, 0, 0]
+seeds=15 [total,pass,exact_first_assignment] same=[0, 0, 0] shrink=[6, 6, 0] replace=[20, 20, 0] grow=[12, 12, 0] pass_sources=[0, 5, 9, 6]
+seeds=61 [total,pass,exact_first_assignment] same=[9, 9, 0] shrink=[19, 19, 0] replace=[83, 82, 0] grow=[25, 25, 0] pass_sources=[9, 17, 43, 17]
+seeds=335 [total,pass,exact_first_assignment] same=[0, 0, 0] shrink=[136, 136, 0] replace=[822, 822, 0] grow=[154, 154, 0] pass_sources=[0, 136, 335, 77]
+seeds=2301 [total,pass,exact_first_assignment] same=[1202, 1202, 0] shrink=[382, 382, 0] replace=[2452, 2442, 0] grow=[1202, 1202, 0] pass_sources=[1202, 191, 1007, 1202]
+seeds=269 [total,pass,exact_first_assignment] same=[0, 0, 0] shrink=[0, 0, 0] replace=[550, 0, 0] grow=[0, 0, 0] pass_sources=[0, 0, 0, 0]
+seeds=2301 [total,pass,exact_first_assignment] same=[0, 0, 0] shrink=[0, 0, 0] replace=[2526, 0, 0] grow=[0, 0, 0] pass_sources=[0, 0, 0, 0]
+sk10_r416_zt.scheme.txt [directed,exact_transported] A=[56, 54] B=[100, 82] C=[4, 2]
+sk10_r416_zt_nnz5142.scheme.txt [directed,exact_transported] A=[50, 44] B=[98, 94] C=[4, 2]
+sk9_r306_zt.scheme.txt [directed,exact_transported] A=[24, 20] B=[56, 52] C=[0, 0]
+sk9_r306_zt_nnz3832.scheme.txt [directed,exact_transported] A=[24, 24] B=[58, 52] C=[0, 0]
