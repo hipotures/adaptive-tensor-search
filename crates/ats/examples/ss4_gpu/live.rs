@@ -42,7 +42,7 @@ fn chart(id: &str, title: &str, axis: &str, series: &[(&str, &str)]) -> Value {
         "xAxis":{"type":"time"},"yAxis":{"type":"value","name":axis,"scale":true},"series":lines}})
 }
 
-fn definition(id: &str, session: &str) -> Result<Value> {
+fn definition(id: &str, session: &str, replay: bool) -> Result<Value> {
     let mut dims = vec![json!({"id":"time","type":"time","domain":"temporal"})];
     for key in ["best", "walks", "batches", "target"] {
         dims.push(json!({"id":key,"type":"integer","domain":"discrete","min":0,"max":null,"quantization":1}));
@@ -107,6 +107,10 @@ fn definition(id: &str, session: &str) -> Result<Value> {
            {"title":"Verified search","columns":4,"widgets":["best","target","walks","batches"]},
            {"title":"Share of successful walks","columns":2,"widgets":["short","long"]},
            {"title":"GPU work","columns":2,"widgets":["rate","volume"]}]}]});
+    depth::add_charts(&mut d, replay);
+    if replay {
+        d["version"] = json!(2);
+    }
     // The pinned ATS validator predates Visualis' optional run metadata.
     mv_protocol::validate_definition(&d)?;
     d["run"] = json!({"budget_s":300,"cadence_s":5});
@@ -120,29 +124,34 @@ pub struct Live {
 impl Live {
     pub fn new(id: &str, session: &str) -> Result<Self> {
         let dir = PathBuf::from(std::env::var("VISUALIS_SPOOL")?).join(id);
-        let d = definition(id, session)?;
+        let d = definition(id, session, false)?;
         fs::create_dir_all(dir.join("definitions"))?;
         fs::create_dir_all(dir.join("pending"))?;
         publish(&dir.join("definitions/00000001.json"), &d)?;
         Ok(Self { dir, d })
     }
-    pub fn emit(&self, row: Value, status: &str) -> Result<PathBuf> {
-        let mid = fs::read_to_string("/proc/sys/kernel/random/uuid")?
-            .trim()
-            .to_owned();
+    pub fn emit(&self, mut row: Value, mut data: Value, status: &str) -> Result<PathBuf> {
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut row = row;
         row["time"] = json!(now);
-        let sample = json!({"protocol_version":1,"experiment_id":self.d["experiment_id"],"definition_version":1,"measurement_id":mid,
-            "observed_at":now,"datasets":{"results":[row]},"status":status});
-        mv_protocol::validate_measurement(&sample, &self.d)?;
-        let file = self.dir.join("pending").join(format!("{mid}.json"));
+        data["results"] = json!([row]);
+        let (file, sample) = self.measurement(&now, data, status)?;
         publish(&file, &sample)?;
         Ok(file)
     }
+    fn measurement(&self, observed: &str, data: Value, status: &str) -> Result<(PathBuf, Value)> {
+        let mid = fs::read_to_string("/proc/sys/kernel/random/uuid")?
+            .trim()
+            .to_owned();
+        let sample = json!({"protocol_version":1,"experiment_id":self.d["experiment_id"],"definition_version":self.d["version"],"measurement_id":mid,
+            "observed_at":observed,"datasets":data,"status":status});
+        mv_protocol::validate_measurement(&sample, &self.d)?;
+        ensure!(serde_json::to_vec(&sample)?.len() <= mv_protocol::MAX_FILE_BYTES);
+        Ok((self.dir.join("pending").join(format!("{mid}.json")), sample))
+    }
+
     /// Require collection of our initial measurement before initializing CUDA.
     /// No API calls. Only the source removes acknowledged files.
-    pub fn start(&self, row: Value) -> Result<()> {
+    pub fn start(&self, row: Value, data: Value) -> Result<()> {
         let dir = CString::new(self.dir.join("pending").as_os_str().as_bytes())?;
         let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         ensure!(raw >= 0, "cannot open Visualis readiness watcher");
@@ -151,7 +160,7 @@ impl Live {
             unsafe { libc::inotify_add_watch(watch.as_raw_fd(), dir.as_ptr(), libc::IN_DELETE,) }
                 >= 0
         );
-        let path = self.emit(row, "running")?;
+        let path = self.emit(row, data, "running")?;
         println!("Initial measurement {}", path.display());
         let mut fd = libc::pollfd {
             fd: raw,
@@ -165,4 +174,59 @@ impl Live {
         println!("Visualis collected initial measurement");
         Ok(())
     }
+}
+
+/// Only add new datasets. The terminal checkpoint timestamp keeps the original
+/// time range intact. Batches do not contain individual wall-clock timestamps.
+pub fn backfill(p: &Panel, session: &str) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    #[derive(Deserialize)]
+    struct Batch {
+        seed: u64,
+        r4096: Vec<u8>,
+        r65536: Vec<u8>,
+    }
+    let summary = fs::File::open("summary.json")?;
+    let time: chrono::DateTime<Utc> = summary.metadata()?.modified()?.into();
+    let s: Value = serde_json::from_reader(summary)?;
+    ensure!(
+        s["status"] == "completed"
+            && s["walks_per_anchor_per_batch"] == EACH
+            && s["picks"] == json!(p.picks)
+    );
+    let id = mv_protocol::id(&s["run_id"])?;
+    let dir = PathBuf::from(std::env::var("VISUALIS_SPOOL")?).join(id);
+    let old: Value =
+        serde_json::from_reader(fs::File::open(dir.join("definitions/00000001.json"))?)?;
+    let d = definition(id, session, true)?;
+    mv_protocol::compatible(&old, &d)?;
+    ensure!(
+        old["version"] == 1
+            && old["run"] == d["run"]
+            && old["title"] == d["title"]
+            && old["datasets"] == json!([d["datasets"][0]])
+    );
+    let mut t = Totals::new();
+    for line in BufReader::new(fs::File::open("batches.jsonl")?).lines() {
+        let batch: Batch = serde_json::from_str(&line?)?;
+        ensure!(batch.seed == 2026122900360000 + t.batches);
+        t.record_batch(p, &batch.r4096, &batch.r65536)?;
+    }
+    ensure!(
+        t.batches > 0
+            && s["hits"] == json!(t.hits)
+            && s["row"]["batches"] == t.batches
+            && s["row"]["walks"] == t.batches * WALKS as u64
+            && s["row"]["best"] == t.best
+    );
+    let live = Live { dir, d };
+    let (path, sample) = live.measurement(
+        &time.to_rfc3339_opts(SecondsFormat::Millis, true),
+        t.depth_data(p),
+        "completed",
+    )?;
+    publish(&live.dir.join("definitions/00000002.json"), &live.d)?;
+    publish(&path, &sample)?;
+    println!("{} complete batches, {}", t.batches, path.display());
+    Ok(())
 }

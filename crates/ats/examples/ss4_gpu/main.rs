@@ -1,11 +1,13 @@
 //! Matched CPU-to-GPU transfer test. Run ss4_trace --export36 starts first.
 //! For an isolated fixture use --fixture with an empty VISUALIS_SPOOL.
+//! --backfill adds the policy charts to a completed v1 run from its verified batches.
 //! Live runs require an Agent Angel test session and a functioning collector.
 use anyhow::{ensure, Result};
 use fmm::scheme::{Format, Ring, Scheme};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::Path, time::Instant};
+use std::{fs, io::Write, path::Path};
+mod depth;
 mod live;
 const N: usize = 48;
 const EACH: usize = 64;
@@ -13,11 +15,14 @@ const WALKS: usize = N * EACH;
 #[derive(Deserialize)]
 struct Anchor {
     index: usize,
+    seed: u64,
     fingerprint: String,
     state: f64,
     history: f64,
 }
 struct Panel {
+    seeds: Vec<u64>,
+    #[cfg(feature = "gpu")]
     starts: Vec<Scheme>,
     picks: [Vec<usize>; 3],
 }
@@ -47,11 +52,17 @@ impl Panel {
                 .collect::<Vec<_>>()
         };
         let picks = [(0..N).collect(), pick(|m| m.state), pick(|m| m.history)];
-        Ok(Self { starts, picks })
+        Ok(Self {
+            seeds: metadata.iter().map(|m| m.seed).collect(),
+            #[cfg(feature = "gpu")]
+            starts,
+            picks,
+        })
     }
 }
 #[derive(Default)]
 struct Totals {
+    depth: depth::Depth,
     batches: u64,
     hits: [Vec<u64>; 2],
     best: usize,
@@ -99,6 +110,7 @@ fn owner(w: usize) -> usize {
 #[cfg(feature = "gpu")]
 fn run(p: &Panel, t: &mut Totals, live: &live::Live, id: &str) -> Result<()> {
     use fmm::gpu::{GpuParams, GpuSearch};
+    use std::time::Instant;
     let start = Instant::now();
     let mut stamp = start;
     let (mut last_flips, mut last_ms) = (0, 0.);
@@ -179,13 +191,8 @@ fn run(p: &Panel, t: &mut Totals, live: &live::Live, id: &str) -> Result<()> {
             "{}",
             json!({"seed":seed,"r4096":lengths[0],"r65536":lengths[1],"ms":ms,"flips":flips,"verify_s":verify})
         )?;
-        for (hits, ranks) in t.hits.iter_mut().zip(&lengths) {
-            for (w, &r) in ranks.iter().enumerate() {
-                hits[owner(w)] += u64::from(r <= 35);
-            }
-        }
-        t.best = local_best;
-        t.batches += 1;
+        t.record_batch(p, &lengths[0], &lengths[1])?;
+        ensure!(t.best == local_best);
         t.flips += flips;
         t.ms += ms;
         t.verify_s += verify;
@@ -193,7 +200,7 @@ fn run(p: &Panel, t: &mut Totals, live: &live::Live, id: &str) -> Result<()> {
             let at = Instant::now();
             let rate = (t.flips - last_flips) as f64 / ((t.ms - last_ms) * 1000.);
             let row = t.row(p, Some(rate));
-            live.emit(row.clone(), "running")?;
+            live.emit(row.clone(), t.depth_data(p), "running")?;
             println!("{row}");
             t.publish_s += at.elapsed().as_secs_f64();
             last_flips = t.flips;
@@ -216,23 +223,28 @@ fn main() -> Result<()> {
     let p = Panel::load()?;
     let session = fs::read_to_string("session-id")?.trim().to_owned();
     let mut t = Totals::new();
-    if std::env::args().nth(1).as_deref() == Some("--fixture") {
-        let live = live::Live::new("ss4-fixture", &session)?;
-        live.emit(t.row(&p, None), "running")?;
-        t.batches = 1;
-        t.best = 35;
-        for i in 0..N {
-            t.hits[0][i] = i as u64;
-            t.hits[1][i] = i as u64 + 10;
+    match std::env::args().nth(1).as_deref() {
+        Some("--backfill") => return live::backfill(&p, &session),
+        Some("--fixture") => {
+            let live = live::Live::new("ss4-fixture", &session)?;
+            live.emit(t.row(&p, None), t.depth_data(&p), "running")?;
+            let mut short = vec![36; WALKS];
+            let mut long = short.clone();
+            short[p.picks[1][0]] = 35;
+            long[p.picks[1][0]] = 34;
+            long[p.picks[2][0]] = 32;
+            t.record_batch(&p, &short, &long)?;
+            live.emit(t.row(&p, Some(300.)), t.depth_data(&p), "completed")?;
+            return Ok(());
         }
-        live.emit(t.row(&p, Some(300.)), "completed")?;
-        return Ok(());
+        None => (),
+        Some(arg) => anyhow::bail!("unknown option {arg}"),
     }
     let id = std::env::var("A2_RUN_ID")?;
     ensure!(std::env::var("A2_SESSION")? == session);
     let live = live::Live::new(&id, &session)?;
     let result = live
-        .start(t.row(&p, None))
+        .start(t.row(&p, None), t.depth_data(&p))
         .and_then(|_| run(&p, &mut t, &live, &id));
     let interrupted = Path::new(".a2/stop").exists();
     let status = if interrupted {
@@ -243,7 +255,7 @@ fn main() -> Result<()> {
         "completed"
     };
     t.checkpoint(&p, status, &id)?;
-    live.emit(t.row(&p, None), status)?;
+    live.emit(t.row(&p, None), t.depth_data(&p), status)?;
     if interrupted {
         std::process::exit(75);
     }
