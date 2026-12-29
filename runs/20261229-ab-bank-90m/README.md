@@ -1,5 +1,7 @@
 # Paired AB selection for sk10 and sk9
 
+**[Completed results](results/README.md)** · All 18 trials finished without a strict F₂ drop. Guided selection frequently reversed its preceding bank move on sk10.
+
 **Protocol frozen before launch on 2026-12-29.** This screen follows the [F₂ search review](../../docs/reviews/20261229-f2-search/README.md) and the [December 28 runs](../20261228-sk10-sk9-zt-180m/README.md). Does choosing equal-length flips by the new directions of A ⊗ B increase the chance of a strict, verified ternary improvement over random choice?
 
 | Format | Distinct paired parents | Start and frozen Z_T | Z_T goal | Lifting |
