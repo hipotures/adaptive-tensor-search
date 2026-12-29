@@ -211,6 +211,7 @@ impl LiftTotals{
 #[derive(Default,Serialize,Deserialize)]
 struct Dashboard{
     #[serde(default)] harvest_data:Map<String,Value>,
+    #[serde(default)] bank_data:Map<String,Value>,
     arms:BTreeMap<String,Vec<Value>>,
     ranks:BTreeMap<String,Vec<Value>>,
     models:BTreeMap<String,Value>,
@@ -262,6 +263,7 @@ impl Dashboard{
     }
     fn datasets(&self,d:&mut Map<String,Value>){
         d.extend(self.harvest_data.clone());
+        d.extend(self.bank_data.clone());
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
@@ -280,6 +282,7 @@ impl Dashboard{
     }
     fn restore_method(&mut self,saved:&Dashboard,method:&str){
         self.harvest_data=saved.harvest_data.clone();
+        self.bank_data=saved.bank_data.clone();
         if let Some(v)=saved.arms.get(method){self.arms.insert(method.into(),v.clone());}
         if let Some(v)=saved.ranks.get(method){self.ranks.insert(method.into(),v.clone());}
         if let Some(v)=saved.models.get(method){self.models.insert(method.into(),v.clone());}
@@ -407,6 +410,15 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     let mut events=fs::File::create(dir.join("improvements.jsonl"))?;
     core::atomic_write(&dir.join("start.scheme.txt"),initial.to_text("start","benchmark input").as_bytes())?;
     let t0=Instant::now();
+    let mut bank=if b.bank_mode!="off"{
+        let mut pool=crate::bank_run::Bank::new(b,campaign,std::mem::take(&mut starts),seed)?;
+        let metrics=pool.update(&b.bank_mode,Vec::new(),&dir)?;
+        dashboard.bank_data=telemetry::start_bank_data(&b.bank_mode,&metrics);
+        let cost=t0.elapsed().as_secs_f64();
+        pool.record(&dir,metrics,cost,cost)?;
+        Some(pool)
+    }else{None};
+    let mut bank_refreshes=0u64;
     let mut time_control=crate::time_budget::Controller::new(b,m,&c.format)?;
     let mut budget_log=fs::File::create(dir.join("budget-decisions.jsonl"))?;
     let mut gains=Vec::<crate::time_budget::Gain>::new();
@@ -438,7 +450,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
     if keep{println!("persistent: up to {max_arms} arms, {} active walkers, estimated upper allocation {} MiB",b.walkers,estimated_bytes.div_ceil(1024*1024));}
     let mut state=StateMetrics::default();let mut previous_arm=None;
     if !warm.is_empty(){policy.restore(policy.arms.clone(),warm);}
-    let mut best=initial.clone();
+    let mut best=bank.as_ref().map_or_else(||initial.clone(),|pool|pool.starts[0].clone());
     core::atomic_write(&dir.join("best.scheme.txt"),best.to_text("best","initial verified").as_bytes())?;
     let mut last_improvement=0.0f64;let mut last_publish=-30.0f64;let mut kernel=0.0f64;let mut verify=0.0f64;
     let mut counters=Count::default();let mut last_rate=0.0f64;let mut last_reset=0.0f64;
@@ -520,6 +532,27 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         pops.resize_with(policy.arms.len(),||None);
         let arm=policy.arms[selected];
         arm_kernel.resize(policy.arms.len(),0.0);
+        // Keep the sign bank and selection history local to this trial.
+        // After any strict binary improvement the ordinary ATS search and
+        // verified lift reseeds take precedence over equal-length refreshes.
+        let mut refresh_seed=None;
+        if let (Some(pool),Some(active))=(&mut bank,&single){
+            if now>=pool.next_s && best.rank()==initial.rank() && remaining>=b.quantum.max(5.0){
+                let begin=Instant::now();
+                let update_seed=pool.generation_seed();
+                let mut ids:Vec<_>=(0..b.walkers as i32).collect();
+                ids.shuffle(&mut StdRng::seed_from_u64(update_seed));
+                let returns=ids.into_iter().take(crate::bank_run::RETURN_SAMPLE)
+                    .map(|w|active.g.best_scheme(w).map_err(anyhow::Error::msg))
+                    .collect::<Result<Vec<_>>>()?;
+                let metrics=pool.update(&b.bank_mode,returns,&dir)?;
+                dashboard.bank_data=telemetry::start_bank_data(&b.bank_mode,&metrics);
+                pool.record(&dir,metrics,t0.elapsed().as_secs_f64(),begin.elapsed().as_secs_f64())?;
+                pool.next_s+=f64::from(b.bank_refresh_s);
+                refresh_seed=Some(update_seed);
+            }
+        }
+        if refresh_seed.is_some() && t0.elapsed().as_secs_f64()>=time_control.deadline(last_improvement){break;}
         let epoch_start=Instant::now();
         let budget=b.quantum.min(remaining);
         let derived_seed=seed.wrapping_add((epoch as u64).wrapping_mul(0x9e3779b97f4a7c15));
@@ -554,8 +587,12 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 println!("[reseed] epoch={epoch} rank={reseed_rank} seed={derived_seed} fingerprint={:016x}",s.fingerprint());
                 single=Some(Pop::new(&s,arm,b.walkers,derived_seed)?);
                 reinit+=1;
-            }else if single.as_ref().is_none_or(|p|p.arm!=arm)||m==Method::Restart{
-                single=Some(if epoch==0{Pop::new_multi(&starts,arm,b.walkers,derived_seed)?}else{Pop::new(&best,arm,b.walkers,derived_seed)?});
+            }else if refresh_seed.is_some() || single.as_ref().is_none_or(|p|p.arm!=arm)||m==Method::Restart{
+                single=Some(if epoch==0||refresh_seed.is_some(){
+                    let inputs=bank.as_ref().map_or(starts.as_slice(),|pool|pool.starts.as_slice());
+                    if refresh_seed.is_some(){bank_refreshes+=1;}
+                    Pop::new_multi(inputs,arm,b.walkers,refresh_seed.unwrap_or(derived_seed))?
+                }else{Pop::new(&best,arm,b.walkers,derived_seed)?});
                 reinit+=1;state.resident_contexts=1;
             }
             single.as_mut().unwrap()
@@ -657,7 +694,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
                 let snap=hv.snapshot();
                 if let Some(view)=&mut lift_view{
                     dashboard.harvest_data=view.sample(&snap,t0,Instant::now(),best.rank(),last_improvement,lift_reference,seed,
-                        reinit.saturating_sub(state.resident_contexts as u64),false);
+                        reinit.saturating_sub(state.resident_contexts as u64 + bank_refreshes),false);
                 }
                 dashboard.sync_harvester(m.name(),&snap);
                 snap.queued
@@ -686,7 +723,7 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         completion_wall_s=finished_at.duration_since(t0).as_secs_f64();
         if let Some(view)=&mut lift_view{
             dashboard.harvest_data=view.sample(&snap,t0,finished_at,best.rank(),last_improvement,lift_reference,seed,
-                reinit.saturating_sub(state.resident_contexts as u64),true);
+                reinit.saturating_sub(state.resident_contexts as u64 + bank_refreshes),true);
         }
         dashboard.sync_harvester(m.name(),&snap);
         println!("[harvester / {}] submitted={} tested={} mod4={} lifted_zt={} lifted={} queued={} lift_cpu_s={:.3}",
@@ -694,6 +731,9 @@ fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b
         Some(snap)
     }else{None};
     let mut final_diagnostics=policy.diagnostics();
+    if let Some(pool)=&bank{
+        final_diagnostics["bank"]=json!({"mode":b.bank_mode,"refreshes":bank_refreshes,"generations":pool.records});
+    }
     if let Some(snap)=&harvest_summary{
         final_diagnostics["harvester"]=json!(snap);
         final_diagnostics["harvester"]["verified_zt_per_min"]=json!(60.0*snap.lifted_zt as f64/completion_wall_s);
@@ -783,6 +823,7 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         core::atomic_write(&pinned,&bytes)?;budget.paired_sha256=Some(core::digest(&bytes));budget.paired_data=Some(pinned);
     }
     crate::time_budget::pin(&mut budget,&run)?;
+    crate::bank_run::pin(&mut budget,&run,cases.first().and_then(|c|c.seed.as_deref()))?;
     let mut rank_references=BTreeMap::new();
     let mut input_hashes=BTreeMap::new();
     if let Some(bytes)=&context.catalog{core::atomic_write(&run.join("inputs/rank-catalog.json"),bytes)?;}
@@ -893,6 +934,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     let mut def=telemetry::trial_definition(&eid,&title,&manifest.methods,&row);
                     let mut initial=Map::new();initial.insert("trial-identity-v2".into(),json!([row]));
                     telemetry::add_search_control(&mut def);
+                    if b.bank_mode!="off"{telemetry::add_start_bank(&mut def,&b.bank_mode);}
                     initial.insert("plan-progress".into(),json!([plan.row(first,slots,0)?]));
                     if let Some(session)=&manifest.session{def["session"]=session.clone();}
                     if let Some(reference)=manifest.rank_references.get(&c.format){

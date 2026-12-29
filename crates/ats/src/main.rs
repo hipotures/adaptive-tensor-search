@@ -1,4 +1,10 @@
 mod algebra;
+#[cfg(any(feature="gpu",test))]
+mod ab_moves;
+#[cfg(any(feature="gpu",test))]
+mod ab_bank;
+#[cfg(any(feature="gpu",test))]
+mod bank_run;
 mod core;
 mod harvester;
 mod harvest_view;
@@ -70,6 +76,21 @@ struct Budget{
     #[arg(long)]
     #[serde(default)]
     extra_start:Vec<PathBuf>,
+    /// Matched static F2 start-bank comparison. Baseline only permutes the original starts.
+    #[arg(long,default_value="off",value_parser=["off","baseline","random","guided"])]
+    #[serde(default="default_bank_mode")]
+    bank_mode:String,
+    /// Verified ZT parents with the same filenames and term order as the F2 starts.
+    #[arg(long)]
+    #[serde(default)]
+    signed_starts:Option<PathBuf>,
+    #[arg(skip)]
+    #[serde(default)]
+    signed_starts_sha256:Option<String>,
+    /// Wall seconds between equal-rank bank refreshes (random/guided only, zero disables).
+    #[arg(long,default_value_t=0)]
+    #[serde(default)]
+    bank_refresh_s:u32,
     /// Run mod-4 checks on workers only, even when the queue is under pressure.
     #[arg(long)]
     #[serde(default)]
@@ -188,6 +209,7 @@ fn default_hensel_attempts()->u32{harvester::DEFAULT_HENSEL_ATTEMPTS}
 fn default_resident_limit()->u64{8192}
 fn default_max_arms()->usize{32}
 fn default_min_dwell_quanta()->usize{1}
+fn default_bank_mode()->String{"off".into()}
 impl Budget{
     fn static_arm(&self)->core::Arm{
         let default=core::portfolio()[0];
@@ -221,6 +243,17 @@ impl Budget{
             bail!("worker-mod4, ternary-only and reseed-zt require F2 with live harvesting");
         }
         if self.extra_start.len()>=self.walkers as usize{bail!("more start schemes than walkers");}
+        match self.bank_mode.as_str(){
+            "off" if self.signed_starts.is_some() => bail!("--signed-starts requires --bank-mode"),
+            "off"=>{},
+            "baseline"|"random"|"guided"=>{
+                if self.ring!=core::SearchRing::F2||self.extra_start.is_empty(){bail!("bank comparison requires F2 and multiple starts");}
+            }
+            _=>bail!("invalid bank mode"),
+        }
+        if self.bank_refresh_s!=0 && (!matches!(self.bank_mode.as_str(),"random"|"guided") || self.bank_refresh_s<5){
+            bail!("--bank-refresh-s requires random or guided and a period of at least five seconds");
+        }
         if let Some(hr)=self.harvest_rank{
             if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}
             if hr<self.harvest_min{bail!("--harvest-rank must be >= --harvest-min");}

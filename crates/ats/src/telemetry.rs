@@ -259,6 +259,61 @@ pub fn add_search_control(d:&mut Value){
     ]);
     d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({"title":"Search control","columns":2,"widgets":["plan-progress","budget-state"]}));
 }
+
+// Keep the GPU policy identifier unchanged for progress and timing joins.
+// The selector truncates long titles, so identify the bank near the front.
+const BANK_DATASET: &str = "start-bank-v1";
+const BANK_COUNTS: &[(&str, &str)] = &[
+    ("generation", "Generation"),
+    ("bank_size", "Starts"),
+    ("sampled_parents", "Parents sampled"),
+    ("proposals", "Proposals"),
+    ("pass", "Sign parity passed"),
+    ("outside", "New AB directions"),
+    ("transported", "Signs carried"),
+    ("replacements", "Replaced"),
+    ("selected_outside", "New AB selected"),
+    ("selected_transported", "Signed selected"),
+];
+
+pub fn add_start_bank(d: &mut Value, mode: &str) {
+    let title = d["title"].as_str().unwrap();
+    d["title"] = json!(format!("{mode} bank · {title}"));
+    let mut dimensions = vec![json!({"id":"mode","label":"Bank","type":"string"})];
+    dimensions.extend(BANK_COUNTS.iter().map(|(key, label)| json!({
+        "id":key,"label":label,"type":"integer","min":0,"nullable":true
+    })));
+    for (key, label) in [("overlap_before_pct", "AB overlap before"), ("overlap_after_pct", "AB overlap after")] {
+        dimensions.push(json!({"id":key,"label":label,"type":"number","unit":"%",
+            "precision":5,"min":0,"max":100,"nullable":true}));
+    }
+    d["datasets"].as_array_mut().unwrap().push(json!({
+        "id":BANK_DATASET,"mode":"snapshot","dimensions":dimensions
+    }));
+    d["widgets"].as_array_mut().unwrap().push(json!({
+        "id":BANK_DATASET,"kind":"table","title":"Latest starting bank","datasets":[BANK_DATASET],
+        "description":"Counts cover the latest bank build. New AB counts proposals outside the parent product span. Carried signs passed exact verification. Overlap is the mean percentage of shared AB products across distinct pairs of starts."
+    }));
+    d["layout"][0]["panels"].as_array_mut().unwrap().push(json!({
+        "title":"Starting schemes","columns":1,"widgets":[BANK_DATASET]
+    }));
+}
+
+pub fn start_bank_data(mode: &str, metrics: &Value) -> Map<String, Value> {
+    // Whitelist only aggregate measurements. Lineages, paths and seeds stay local.
+    let mut row = Map::new();
+    row.insert("mode".into(), json!(mode));
+    for &(key, _) in BANK_COUNTS {
+        row.insert(key.into(), metrics[key].clone());
+    }
+    for key in ["overlap_before", "overlap_after"] {
+        row.insert(format!("{key}_pct"), json!(metrics[key].as_f64().map(|x| 100.0 * x)));
+    }
+    let mut datasets = Map::new();
+    datasets.insert(BANK_DATASET.into(), json!([row]));
+    datasets
+}
+
 pub fn paired_definition(id:&str)->Value{
     let widgets:Vec<Value>=[("groups","Completed matched groups"),("rollouts","Completed GPU rollouts"),("positive_horizons","Horizons with verified rank gains"),("kernel_s","Cumulative kernel seconds")].into_iter().map(|(field,title)|
         json!({"id":field,"title":title,"kind":"chart","datasets":["paired-progress"],"option":{"xAxis":{"type":"value","name":"Wall time (s)"},"yAxis":{"type":"value","scale":true},"series":[{"type":"line","showSymbol":false,"encode":{"x":"wall_s","y":field}}]}})).collect();
@@ -321,6 +376,45 @@ impl Drop for Publisher{fn drop(&mut self){self.tx.take();if let Some(t)=self.wo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn start_bank_snapshots_are_compact_and_keep_the_static_policy() {
+        let title = "F2 · sk9 · 306→305 · static · #1 · Hensel · 2301 seeds";
+        let original = trial_definition("bank-test", title, &[Method::Static], &json!({"policies":"static"}));
+        assert!(original["datasets"].as_array().unwrap().iter().all(|d| d["id"] != BANK_DATASET));
+        for mode in ["baseline", "random", "guided"] {
+            let mut d = original.clone();
+            add_search_control(&mut d);
+            add_start_bank(&mut d, mode);
+            add_rank_reference(&mut d);
+            mv_protocol::validate_definition(&d).unwrap();
+            assert!(d["title"].as_str().unwrap().starts_with(&format!("{mode} bank · F2 · sk9")));
+            assert_eq!(d["layout"].as_array().unwrap().len(), original["layout"].as_array().unwrap().len());
+            assert_eq!(d["datasets"].as_array().unwrap().iter().find(|ds| ds["id"] == BANK_DATASET).unwrap()["mode"], "snapshot");
+            let metrics = if mode == "baseline" {
+                json!({"bank_size":2301})
+            } else {
+                json!({"bank_size":2301,"generation":2,"sampled_parents":128,"proposals":768,"pass":730,
+                    "outside":24,"transported":710,"replacements":96,"selected_outside":20,
+                    "selected_transported":90,"overlap_before":0.875,"overlap_after":0.874,
+                    "seed":u64::MAX,"chosen":[{"path":"private"}]})
+            };
+            let data = start_bank_data(mode, &metrics);
+            let row = &data[BANK_DATASET][0];
+            assert_eq!(row["mode"], mode);
+            assert!(row.get("seed").is_none() && row.get("chosen").is_none());
+            if mode == "baseline" {
+                assert!(row["proposals"].is_null() && row["overlap_after_pct"].is_null());
+            } else {
+                assert_eq!(row["generation"], 2);
+                assert_eq!(row["overlap_before_pct"], 87.5);
+                assert_eq!(row["selected_transported"], 90);
+            }
+            let m = json!({"protocol_version":1,"experiment_id":"bank-test","measurement_id":"sample",
+                "definition_version":1,"observed_at":now(),"status":"running","datasets":data});
+            mv_protocol::validate_measurement(&m, &d).unwrap();
+        }
+    }
+
     #[test]fn validates_paired_definition(){let d=paired_definition("paired-test");mv_protocol::validate_definition(&d).unwrap();let m=json!({"protocol_version":1,"experiment_id":"paired-test","measurement_id":"sample","definition_version":1,"observed_at":now(),"status":"completed","datasets":{"paired-progress":[{"wall_s":1.0,"kernel_s":0.9,"groups":1,"rollouts":8,"positive_horizons":24}]}});mv_protocol::validate_measurement(&m,&d).unwrap();}
     #[test]fn trial_identity_visible_at_registration(){
         let root=std::env::temp_dir().join(id());fs::create_dir(&root).unwrap();
