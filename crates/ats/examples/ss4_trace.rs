@@ -5,16 +5,32 @@
 //! --replicate keeps the trained models and changes both anchor and branch seeds.
 //! --export36 DIR saves the first 48 length-36 arrivals from seeds 225..=288
 //! in seed order. Each consecutive group of four is one selection batch.
+//! DIR/models.json is a standalone pair of fitted ridge regressors.
+//! DIR/training.json contains the fit rows, and DIR/starts.json the input
+//! vectors for the scores in DIR/index.json. Use the same models without
+//! generating any training walks or refitting on the new arrivals with
+//! --export36 NEW --model-in DIR/models.json --seed-start 289 --seed-end 352.
 //! All seeds start at the 40-product identity, without a lower-length witness.
 use anyhow::{ensure, Result};
 use ats_ml::{roc_auc_score, RidgeRegressor};
+use clap::Parser;
 use fmm::{
     scheme::{Format, Scheme, Term},
     walk::{WalkParams, Walker},
 };
+use serde_json::json;
+use std::{fs, path::PathBuf};
+
+#[path = "ss4_trace/model.rs"]
+mod model;
+use model::Models;
+
 const HORIZON: u64 = 512;
 const LIMIT: u64 = 200_000;
 const TRAIN_END: u64 = 16;
+const TRAIN_LENGTHS: std::ops::RangeInclusive<usize> = 38..=40;
+const ALPHA: f64 = 10.;
+const ANCHORS: usize = 48;
 const PILOT_END: u64 = 32;
 const LAST: u64 = 96;
 const STATIC: usize = 7;
@@ -41,11 +57,14 @@ fn edge_start(fmt: Format) -> Scheme {
     s
 }
 
+#[derive(serde::Serialize)]
 struct Window {
     seed: u64,
+    step: u64,
     length: usize,
     features: Vec<f64>,
     hit: bool,
+    #[serde(skip)]
     anchor: Option<Vec<Term>>,
 }
 
@@ -147,6 +166,7 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
             last_anchor = length;
             data.push(Window {
                 seed,
+                step: t,
                 length,
                 features: x.clone(),
                 hit: false,
@@ -205,6 +225,7 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
         if sample && mode != "anchors" {
             data.push(Window {
                 seed,
+                step: past.start,
                 length,
                 features: x,
                 hit,
@@ -292,53 +313,45 @@ fn branch_test(data: &[Window], models: &[RidgeRegressor; 2], replicate: bool) -
     Ok(())
 }
 
-fn train_models(data: &[Window]) -> Result<[RidgeRegressor; 2]> {
-    let train = data
-        .iter()
-        .filter(|w| w.seed <= TRAIN_END && (38..=40).contains(&w.length))
-        .collect::<Vec<_>>();
-    let y: Vec<_> = train.iter().map(|w| f64::from(w.hit)).collect();
-    ensure!(y.contains(&1.) && y.contains(&0.));
-    let fit = |width| {
-        RidgeRegressor::fit(
-            &train
-                .iter()
-                .map(|w| &w.features[..width])
-                .collect::<Vec<_>>(),
-            &y,
-            10.,
-        )
-    };
-    let snap = fit(STATIC);
-    let path = fit(train[0].features.len());
-    println!(
-        "train seeds 1..={TRAIN_END}, lengths 40..38, hits={} windows={}",
-        y.iter().sum::<f64>(),
-        train.len()
-    );
-    Ok([snap, path])
+fn training_windows(data: &[Window]) -> Vec<&Window> {
+    data.iter()
+        .filter(|w| (1..=TRAIN_END).contains(&w.seed) && TRAIN_LENGTHS.contains(&w.length))
+        .collect()
 }
 
-fn export36(data: &[Window], dir: &std::path::Path) -> Result<()> {
-    let [snap, path] = train_models(data)?;
+fn export36(data: &[Window], args: &Args, frozen: Option<Models>) -> Result<()> {
+    let dir = args.export36.as_ref().unwrap();
+    let train = training_windows(data);
+    let models = match frozen {
+        Some(models) => {
+            ensure!(
+                train.is_empty(),
+                "unexpected training walks with --model-in"
+            );
+            models
+        }
+        None => Models::fit(&train)?,
+    };
     let fmt = Format::parse("ss4").map_err(anyhow::Error::msg)?;
     let mut files = Vec::new();
     let mut rows = Vec::new();
+    let mut anchors = Vec::new();
     for w in data
         .iter()
         .filter(|w| w.length == 36 && w.anchor.is_some())
-        .take(48)
+        .take(ANCHORS)
     {
         let index = rows.len();
-        ensure!((225..=288).contains(&w.seed));
+        ensure!((args.seed_start..=args.seed_end).contains(&w.seed));
         let mut s = Scheme::naive(fmt);
         s.terms = w.anchor.clone().unwrap();
         ensure!(s.rank() == 36);
         s.verify().map_err(anyhow::Error::msg)?;
-        let state = snap.predict_one(&w.features[..STATIC]);
-        let history = path.predict_one(&w.features);
-        ensure!(state.is_finite() && history.is_finite());
-        rows.push(serde_json::json!({
+        let [state, history] = models.score(&w.features)?;
+        anchors.push(json!({
+            "index": index, "seed": w.seed, "step": w.step, "features": w.features,
+        }));
+        rows.push(json!({
             "seed": w.seed, "index": index, "state": state, "history": history,
             "fingerprint": format!("{:016x}", s.fingerprint())
         }));
@@ -347,12 +360,37 @@ fn export36(data: &[Window], dir: &std::path::Path) -> Result<()> {
             &format!("ss4_trace seed {}", w.seed),
         ));
     }
-    ensure!(files.len() == 48, "only {} length-36 arrivals", files.len());
-    std::fs::create_dir_all(dir)?;
-    for (index, text) in files.iter().enumerate() {
-        std::fs::write(dir.join(format!("{index:02}.scheme.txt")), text)?;
+    ensure!(
+        files.len() == ANCHORS,
+        "only {} length-36 arrivals, extend --seed-end",
+        files.len()
+    );
+    fs::create_dir_all(dir)?;
+    // Reserve the model file before writing any training rows. A replay must
+    // never inherit old labels or overwrite a model from a different panel.
+    ensure!(
+        !dir.join("index.json").try_exists()?
+            && !dir.join("training.json").try_exists()?
+            && !dir.join("starts.json").try_exists()?,
+        "SS4 output exists in {}. Choose a new export directory.",
+        dir.display()
+    );
+    let mut model_file = fs::File::create_new(dir.join("models.json"))?;
+    std::io::Write::write_all(&mut model_file, &serde_json::to_vec_pretty(&models)?)?;
+    model_file.sync_all()?;
+    if !train.is_empty() {
+        fs::write(dir.join("training.json"), serde_json::to_vec(&train)?)?;
     }
-    std::fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&rows)?)?;
+    let starts = json!({
+        "seed_start": args.seed_start, "seed_end": args.seed_end, "length": 36,
+        "selection": "first arrival per seed in ascending seed order", "batch_size": 4,
+        "fit_on_this_run": !train.is_empty(), "anchors": anchors,
+    });
+    fs::write(dir.join("starts.json"), serde_json::to_vec_pretty(&starts)?)?;
+    for (index, text) in files.iter().enumerate() {
+        fs::write(dir.join(format!("{index:02}.scheme.txt")), text)?;
+    }
+    fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&rows)?)?;
     println!(
         "Exported 12 groups of four verified SS4 F2 anchors to {}",
         dir.display()
@@ -361,7 +399,11 @@ fn export36(data: &[Window], dir: &std::path::Path) -> Result<()> {
 }
 
 fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
-    let [snap, path] = train_models(data)?;
+    let Models {
+        state: snap,
+        history: path,
+        ..
+    } = Models::fit(&training_windows(data))?;
     if branch {
         return branch_test(data, &[snap, path], replicate);
     }
@@ -408,43 +450,76 @@ fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
     Ok(())
 }
 
+/// Deterministic SS4 F2 CPU walks. With no arguments, evaluate held-out forecasts.
+#[derive(Parser)]
+#[command(group(clap::ArgGroup::new("mode").args(["steps", "trace", "branch", "replicate", "export36"])))]
+struct Args {
+    /// Print all steps from one walk.
+    #[arg(long, value_name = "SEED")]
+    steps: Option<u64>,
+    /// Trace length changes from one walk.
+    #[arg(long, value_name = "SEED")]
+    trace: Option<u64>,
+    /// Compare fresh continuations from groups of four anchors.
+    #[arg(long)]
+    branch: bool,
+    /// Repeat the branch test with different anchor and continuation seeds.
+    #[arg(long)]
+    replicate: bool,
+    /// Export 48 verified length-36 arrivals, scores, models and any training data.
+    #[arg(long, value_name = "DIR")]
+    export36: Option<PathBuf>,
+    /// Reuse a frozen models.json for --export36, skipping training walks and fit.
+    #[arg(long, requires = "export36", value_name = "PATH")]
+    model_in: Option<PathBuf>,
+    /// First anchor seed (inclusive, must be outside training seeds 1..=16).
+    #[arg(long, requires = "export36", default_value_t = 225)]
+    seed_start: u64,
+    /// Last anchor seed (inclusive, allow enough seeds for 48 arrivals).
+    #[arg(long, requires = "export36", default_value_t = 288)]
+    seed_end: u64,
+}
+
+impl Args {
+    fn anchor_seeds(&self) -> Result<Option<(u64, u64)>> {
+        if self.export36.is_some() {
+            ensure!(
+                self.seed_start > TRAIN_END,
+                "anchor seeds must exceed {TRAIN_END}"
+            );
+            ensure!(
+                self.seed_end.saturating_sub(self.seed_start) >= ANCHORS as u64 - 1,
+                "expected at least {ANCHORS} seeds in --seed-start..=--seed-end"
+            );
+            Ok(Some((self.seed_start, self.seed_end)))
+        } else if self.branch || self.replicate {
+            let first = LAST + if self.replicate { 65 } else { 1 };
+            Ok(Some((first, first + 63)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    let args = Args::parse();
     let mut data = Vec::new();
-    let mode = args.next();
-    let replicate = mode.as_deref() == Some("--replicate");
-    let branch = replicate || mode.as_deref() == Some("--branch");
-    let export = if mode.as_deref() == Some("--export36") {
-        let dir = args
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("expected --export36 DIR"))?;
-        ensure!(args.next().is_none(), "expected --export36 DIR");
-        Some(std::path::PathBuf::from(dir))
-    } else {
-        None
-    };
-    if let Some(mode) = mode.filter(|_| !branch && export.is_none()) {
-        ensure!(
-            matches!(mode.as_str(), "--steps" | "--trace"),
-            "expected --steps SEED, --trace SEED, --branch, --replicate or --export36 DIR"
-        );
-        let seed = args
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("missing seed"))?
-            .parse()?;
-        walk(seed, &mode, &mut data)?;
+    if let Some(seed) = args.steps.or(args.trace) {
+        let mode = if args.steps.is_some() {
+            "--steps"
+        } else {
+            "--trace"
+        };
+        walk(seed, mode, &mut data)?;
         return Ok(());
     }
     let mut ends = std::collections::BTreeMap::new();
     let mut jobs = Vec::new();
-    let anchor_base = if export.is_some() {
-        Some(224)
-    } else if branch {
-        Some(LAST + if replicate { 64 } else { 0 })
-    } else {
-        None
-    };
-    let train_until = if anchor_base.is_some() {
+    let anchors = args.anchor_seeds()?;
+    let frozen = args.model_in.as_deref().map(Models::load).transpose()?;
+    let train_until = if frozen.is_some() {
+        0
+    } else if anchors.is_some() {
         TRAIN_END
     } else {
         LAST
@@ -456,8 +531,8 @@ fn main() -> Result<()> {
             for seed in (offset..=train_until).step_by(4) {
                 lengths.push(walk(seed, "", &mut rows)?);
             }
-            if let Some(end) = anchor_base {
-                for seed in (end + offset..=end + 64).step_by(4) {
+            if let Some((first, last)) = anchors {
+                for seed in (first + offset - 1..=last).step_by(4) {
                     walk(seed, "anchors", &mut rows)?;
                 }
             }
@@ -474,16 +549,34 @@ fn main() -> Result<()> {
         data.extend(rows);
     }
     data.sort_by_key(|w| w.seed);
-    if let Some(dir) = export {
-        return export36(&data, &dir);
+    if args.export36.is_some() {
+        return export36(&data, &args, frozen);
     }
     println!("SS4 F2 CPU reference, {LIMIT} steps max, stop at <=35, plateau=128 slack=4. Training and forecast walks only, final lengths {ends:?}");
-    evaluate(&data, branch, replicate)
+    evaluate(&data, args.branch || args.replicate, args.replicate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_options_are_scoped_to_held_out_anchors() {
+        assert_eq!(
+            Args::try_parse_from(["ss4_trace"])
+                .unwrap()
+                .anchor_seeds()
+                .unwrap(),
+            None
+        );
+        assert!(Args::try_parse_from(["ss4_trace", "--model-in", "models.json"]).is_err());
+        let mut args = Args::try_parse_from(["ss4_trace", "--export36", "out"]).unwrap();
+        assert_eq!(args.anchor_seeds().unwrap(), Some((225, 288)));
+        args.seed_start = TRAIN_END;
+        assert!(args.anchor_seeds().is_err());
+        args.seed_start = args.seed_end;
+        assert!(args.anchor_seeds().is_err());
+    }
+
     #[test]
     fn first_improvement_is_reproducible() {
         let fmt = Format::parse("ss4").unwrap();
