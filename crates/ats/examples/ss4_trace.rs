@@ -10,6 +10,9 @@
 //! vectors for the scores in DIR/index.json. Use the same models without
 //! generating any training walks or refitting on the new arrivals with
 //! --export36 NEW --model-in DIR/models.json --seed-start 289 --seed-end 352.
+//! --export-pairs NEW --model-in DIR/models.json writes NEW/panel.json and
+//! up to 512 distinct first arrivals per length, in ascending seed order.
+//! Length 36 uses 10001..=11024 and length 35 uses 20001..=22048.
 //! All seeds start at the 40-product identity, without a lower-length witness.
 use anyhow::{ensure, Result};
 use ats_ml::{roc_auc_score, RidgeRegressor};
@@ -19,7 +22,12 @@ use fmm::{
     walk::{WalkParams, Walker},
 };
 use serde_json::json;
-use std::{fs, path::PathBuf};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 #[path = "ss4_trace/model.rs"]
 mod model;
@@ -142,40 +150,33 @@ fn params() -> WalkParams {
         ..Default::default()
     }
 }
-fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
+
+#[derive(Clone, Copy, PartialEq)]
+enum WalkMode {
+    Forecast,
+    Steps,
+    Trace,
+    Arrivals { min: usize, max: usize },
+}
+
+fn walk(seed: u64, mode: WalkMode, data: &mut Vec<Window>) -> Result<usize> {
     let fmt = Format::parse("ss4").map_err(anyhow::Error::msg)?;
     let start = edge_start(fmt);
     let params = params();
-    let mut last_anchor = usize::MAX;
     let mut w = Walker::new(&start, seed);
     let mut best = w.terms.clone();
     ensure!(best.len() == 40);
     let mut t = 0;
     let mut past = Past::new(&w, t);
-    if mode.starts_with("--") {
+    if matches!(mode, WalkMode::Steps | WalkMode::Trace) {
         println!("seed={seed} t=0 length=40");
     }
     while t < LIMIT && best.len() > 35 {
         // Begin at the incumbent length. Keep one observation per disjoint
         // forecast window. Exclude right-censored starts before seeing labels.
         let length = best.len();
-        let sample = t + HORIZON <= LIMIT;
-        let x = past.features(&w, t);
-        // First arrival only. Do not select survivors by later performance.
-        if mode == "anchors" && length < last_anchor && (36..=37).contains(&length) {
-            last_anchor = length;
-            data.push(Window {
-                seed,
-                step: t,
-                length,
-                features: x.clone(),
-                hit: false,
-                anchor: Some(w.terms.clone()),
-            });
-            if length == 36 {
-                break;
-            }
-        }
+        let sample =
+            (mode == WalkMode::Forecast && t + HORIZON <= LIMIT).then(|| past.features(&w, t));
         past = Past::new(&w, t);
         let mut hit = false;
         while t < LIMIT {
@@ -191,7 +192,7 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
                 past.above += 1;
             }
             past.peak = past.peak.max(w.rank().saturating_sub(length));
-            if mode == "--steps" {
+            if mode == WalkMode::Steps {
                 println!(
                     "step={t} flip={} plus={} reset={} terms={:?}",
                     w.stats.flips > flips,
@@ -199,7 +200,8 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
                     reset,
                     w.terms
                 );
-            } else if mode == "--trace" && (prev != w.rank() || reset || w.stats.plus != plus) {
+            } else if mode == WalkMode::Trace && (prev != w.rank() || reset || w.stats.plus != plus)
+            {
                 println!(
                     "t={t} {prev}->{} best={} flips={} plus={} resets={} miss={}",
                     w.rank(),
@@ -213,6 +215,23 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
             if best.len() < length {
                 w.scheme(fmt).verify().map_err(anyhow::Error::msg)?;
                 ensure!(best == w.terms);
+                // A strict improvement is a first arrival. Include terminal
+                // hits even at LIMIT, before testing any future continuation.
+                if let WalkMode::Arrivals { min, max } = mode {
+                    if (min..=max).contains(&best.len()) {
+                        data.push(Window {
+                            seed,
+                            step: t,
+                            length: best.len(),
+                            features: past.features(&w, t),
+                            hit: false,
+                            anchor: Some(w.terms.clone()),
+                        });
+                    }
+                    if best.len() <= min {
+                        return Ok(best.len());
+                    }
+                }
                 hit = elapsed <= HORIZON;
                 break;
             }
@@ -222,12 +241,12 @@ fn walk(seed: u64, mode: &str, data: &mut Vec<Window>) -> Result<usize> {
                 break;
             }
         }
-        if sample && mode != "anchors" {
+        if let Some(features) = sample {
             data.push(Window {
                 seed,
                 step: past.start,
                 length,
-                features: x,
+                features,
                 hit,
                 anchor: None,
             });
@@ -376,7 +395,7 @@ fn export36(data: &[Window], args: &Args, frozen: Option<Models>) -> Result<()> 
         dir.display()
     );
     let mut model_file = fs::File::create_new(dir.join("models.json"))?;
-    std::io::Write::write_all(&mut model_file, &serde_json::to_vec_pretty(&models)?)?;
+    model_file.write_all(&serde_json::to_vec_pretty(&models)?)?;
     model_file.sync_all()?;
     if !train.is_empty() {
         fs::write(dir.join("training.json"), serde_json::to_vec(&train)?)?;
@@ -394,6 +413,91 @@ fn export36(data: &[Window], args: &Args, frozen: Option<Models>) -> Result<()> 
     println!(
         "Exported 12 groups of four verified SS4 F2 anchors to {}",
         dir.display()
+    );
+    Ok(())
+}
+
+fn arrival_batch(length: usize, first: u64, last: u64) -> Result<Vec<Window>> {
+    const THREADS: usize = 12;
+    let mode = WalkMode::Arrivals {
+        min: length,
+        max: length,
+    };
+    let mut jobs = Vec::new();
+    for offset in 0..THREADS {
+        jobs.push(std::thread::spawn(move || -> Result<_> {
+            let mut rows = Vec::new();
+            for seed in (first + offset as u64..=last).step_by(THREADS) {
+                walk(seed, mode, &mut rows)?;
+            }
+            Ok(rows)
+        }));
+    }
+    let mut rows = Vec::new();
+    for job in jobs {
+        rows.extend(
+            job.join()
+                .map_err(|_| anyhow::anyhow!("walk thread panicked"))??,
+        );
+    }
+    rows.sort_unstable_by_key(|w| w.seed);
+    Ok(rows)
+}
+
+fn export_pairs(dir: &Path, models: &Models) -> Result<()> {
+    const CAP: usize = 512;
+    const BATCH: usize = 120;
+    let index = dir.join("panel.json");
+    ensure!(!index.try_exists()?, "{} already exists", index.display());
+    let fmt = Format::parse("ss4").map_err(anyhow::Error::msg)?;
+    let mut panel = Vec::new();
+    let mut files = Vec::new();
+    for (length, first, last) in [(36, 10_001, 11_024), (35, 20_001, 22_048)] {
+        ensure!(first > TRAIN_END);
+        let mut seen = HashSet::new();
+        // Consume complete batches in seed order so scheduling and the
+        // frozen scores cannot affect which first arrivals enter the panel.
+        'batches: for from in (first..=last).step_by(BATCH) {
+            let to = last.min(from + BATCH as u64 - 1);
+            for w in arrival_batch(length, from, to)? {
+                let mut scheme = Scheme::naive(fmt);
+                scheme.terms = w.anchor.unwrap();
+                ensure!(scheme.rank() == length && w.length == length);
+                scheme.verify().map_err(anyhow::Error::msg)?;
+                let fingerprint = scheme.fingerprint();
+                if !seen.insert(fingerprint) {
+                    continue;
+                }
+                let [_, history] = models.score(&w.features)?;
+                let name = format!("ss4_r{length}_{}", w.seed);
+                let file = format!("{name}.scheme.txt");
+                panel.push(json!({
+                    "length": length, "seed": w.seed, "history": history,
+                    "file": file, "fingerprint": format!("{fingerprint:016x}"),
+                }));
+                let source = format!("ss4_trace seed {} step {}", w.seed, w.step);
+                files.push((file, scheme.to_text(&name, &source)));
+                if seen.len() == CAP {
+                    break 'batches;
+                }
+            }
+        }
+        ensure!(
+            seen.len() >= 128,
+            "only {} distinct length-{length} arrivals",
+            seen.len()
+        );
+        println!("Selected {} verified length-{length} arrivals", seen.len());
+    }
+    fs::create_dir_all(dir)?;
+    for (file, text) in files {
+        fs::File::create_new(dir.join(file))?.write_all(text.as_bytes())?;
+    }
+    fs::File::create_new(&index)?.write_all(&serde_json::to_vec_pretty(&panel)?)?;
+    println!(
+        "Exported {} SS4 F2 anchors to {}",
+        panel.len(),
+        index.display()
     );
     Ok(())
 }
@@ -452,7 +556,8 @@ fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
 
 /// Deterministic SS4 F2 CPU walks. With no arguments, evaluate held-out forecasts.
 #[derive(Parser)]
-#[command(group(clap::ArgGroup::new("mode").args(["steps", "trace", "branch", "replicate", "export36"])))]
+#[command(group(clap::ArgGroup::new("mode").args(["steps", "trace", "branch", "replicate", "export36", "export_pairs"])))]
+#[command(group(clap::ArgGroup::new("export").args(["export36", "export_pairs"])))]
 struct Args {
     /// Print all steps from one walk.
     #[arg(long, value_name = "SEED")]
@@ -469,8 +574,11 @@ struct Args {
     /// Export 48 verified length-36 arrivals, scores, models and any training data.
     #[arg(long, value_name = "DIR")]
     export36: Option<PathBuf>,
-    /// Reuse a frozen models.json for --export36, skipping training walks and fit.
-    #[arg(long, requires = "export36", value_name = "PATH")]
+    /// Export independent held-out length-36 and length-35 arrivals to panel.json.
+    #[arg(long, requires = "model_in", conflicts_with_all = ["seed_start", "seed_end"], value_name = "DIR")]
+    export_pairs: Option<PathBuf>,
+    /// Reuse a frozen models.json for export, skipping training walks and fit.
+    #[arg(long, requires = "export", value_name = "PATH")]
     model_in: Option<PathBuf>,
     /// First anchor seed (inclusive, must be outside training seeds 1..=16).
     #[arg(long, requires = "export36", default_value_t = 225)]
@@ -506,9 +614,9 @@ fn main() -> Result<()> {
     let mut data = Vec::new();
     if let Some(seed) = args.steps.or(args.trace) {
         let mode = if args.steps.is_some() {
-            "--steps"
+            WalkMode::Steps
         } else {
-            "--trace"
+            WalkMode::Trace
         };
         walk(seed, mode, &mut data)?;
         return Ok(());
@@ -517,6 +625,9 @@ fn main() -> Result<()> {
     let mut jobs = Vec::new();
     let anchors = args.anchor_seeds()?;
     let frozen = args.model_in.as_deref().map(Models::load).transpose()?;
+    if let Some(dir) = &args.export_pairs {
+        return export_pairs(dir, frozen.as_ref().unwrap());
+    }
     let train_until = if frozen.is_some() {
         0
     } else if anchors.is_some() {
@@ -529,11 +640,11 @@ fn main() -> Result<()> {
             let mut rows = Vec::new();
             let mut lengths = Vec::new();
             for seed in (offset..=train_until).step_by(4) {
-                lengths.push(walk(seed, "", &mut rows)?);
+                lengths.push(walk(seed, WalkMode::Forecast, &mut rows)?);
             }
             if let Some((first, last)) = anchors {
                 for seed in (first + offset - 1..=last).step_by(4) {
-                    walk(seed, "anchors", &mut rows)?;
+                    walk(seed, WalkMode::Arrivals { min: 36, max: 37 }, &mut rows)?;
                 }
             }
             Ok((lengths, rows))
@@ -569,6 +680,21 @@ mod tests {
             None
         );
         assert!(Args::try_parse_from(["ss4_trace", "--model-in", "models.json"]).is_err());
+        assert!(Args::try_parse_from(["ss4_trace", "--export-pairs", "out"]).is_err());
+        for export in ["--export36", "--export-pairs"] {
+            Args::try_parse_from(["ss4_trace", export, "out", "--model-in", "models.json"])
+                .unwrap();
+        }
+        assert!(Args::try_parse_from([
+            "ss4_trace",
+            "--export-pairs",
+            "out",
+            "--model-in",
+            "models.json",
+            "--seed-start",
+            "1"
+        ])
+        .is_err());
         let mut args = Args::try_parse_from(["ss4_trace", "--export36", "out"]).unwrap();
         assert_eq!(args.anchor_seeds().unwrap(), Some((225, 288)));
         args.seed_start = TRAIN_END;
@@ -601,10 +727,24 @@ mod tests {
         w.scheme(fmt).verify().unwrap();
     }
     #[test]
+    fn terminal_arrival_retains_the_preceding_window() {
+        let rows = arrival_batch(35, 1, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!((row.seed, row.step, row.length), (1, 119_948, 35));
+        let terms = row.anchor.as_ref().unwrap();
+        assert_eq!(terms.len(), row.length);
+        assert_eq!(&row.features[..STATIC], &state(terms));
+        assert_eq!(row.features.len(), 21);
+        assert!(row.features[20] > 0.); // A reduction happened during the window.
+    }
+
+    #[test]
     fn anchors_are_first_arrivals_with_verified_terms() {
         let mut rows = Vec::new();
-        walk(1, "anchors", &mut rows).unwrap();
+        walk(1, WalkMode::Arrivals { min: 36, max: 37 }, &mut rows).unwrap();
         assert_eq!(rows.iter().map(|w| w.length).collect::<Vec<_>>(), [37, 36]);
+        assert_eq!(rows[1].step, 93_242);
         for row in rows {
             let mut s = Scheme::naive(Format::parse("ss4").unwrap());
             s.terms = row.anchor.unwrap();
