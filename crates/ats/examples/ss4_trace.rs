@@ -3,6 +3,8 @@
 //! Add -- --trace 1 for a rank-change trace, -- --steps 1 for full step states.
 //! With --branch, select one of four new anchors then test fresh continuations.
 //! --replicate keeps the trained models and changes both anchor and branch seeds.
+//! --export36 DIR saves the first 48 length-36 arrivals from seeds 225..=288
+//! in seed order. Each consecutive group of four is one selection batch.
 //! All seeds start at the 40-product identity, without a lower-length witness.
 use anyhow::{ensure, Result};
 use ats_ml::{roc_auc_score, RidgeRegressor};
@@ -290,7 +292,7 @@ fn branch_test(data: &[Window], models: &[RidgeRegressor; 2], replicate: bool) -
     Ok(())
 }
 
-fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
+fn train_models(data: &[Window]) -> Result<[RidgeRegressor; 2]> {
     let train = data
         .iter()
         .filter(|w| w.seed <= TRAIN_END && (38..=40).contains(&w.length))
@@ -314,6 +316,52 @@ fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
         y.iter().sum::<f64>(),
         train.len()
     );
+    Ok([snap, path])
+}
+
+fn export36(data: &[Window], dir: &std::path::Path) -> Result<()> {
+    let [snap, path] = train_models(data)?;
+    let fmt = Format::parse("ss4").map_err(anyhow::Error::msg)?;
+    let mut files = Vec::new();
+    let mut rows = Vec::new();
+    for w in data
+        .iter()
+        .filter(|w| w.length == 36 && w.anchor.is_some())
+        .take(48)
+    {
+        let index = rows.len();
+        ensure!((225..=288).contains(&w.seed));
+        let mut s = Scheme::naive(fmt);
+        s.terms = w.anchor.clone().unwrap();
+        ensure!(s.rank() == 36);
+        s.verify().map_err(anyhow::Error::msg)?;
+        let state = snap.predict_one(&w.features[..STATIC]);
+        let history = path.predict_one(&w.features);
+        ensure!(state.is_finite() && history.is_finite());
+        rows.push(serde_json::json!({
+            "seed": w.seed, "index": index, "state": state, "history": history,
+            "fingerprint": format!("{:016x}", s.fingerprint())
+        }));
+        files.push(s.to_text(
+            &format!("ss4_r36_{index:02}"),
+            &format!("ss4_trace seed {}", w.seed),
+        ));
+    }
+    ensure!(files.len() == 48, "only {} length-36 arrivals", files.len());
+    std::fs::create_dir_all(dir)?;
+    for (index, text) in files.iter().enumerate() {
+        std::fs::write(dir.join(format!("{index:02}.scheme.txt")), text)?;
+    }
+    std::fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&rows)?)?;
+    println!(
+        "Exported 12 groups of four verified SS4 F2 anchors to {}",
+        dir.display()
+    );
+    Ok(())
+}
+
+fn evaluate(data: &[Window], branch: bool, replicate: bool) -> Result<()> {
+    let [snap, path] = train_models(data)?;
     if branch {
         return branch_test(data, &[snap, path], replicate);
     }
@@ -366,10 +414,19 @@ fn main() -> Result<()> {
     let mode = args.next();
     let replicate = mode.as_deref() == Some("--replicate");
     let branch = replicate || mode.as_deref() == Some("--branch");
-    if let Some(mode) = mode.filter(|_| !branch) {
+    let export = if mode.as_deref() == Some("--export36") {
+        let dir = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("expected --export36 DIR"))?;
+        ensure!(args.next().is_none(), "expected --export36 DIR");
+        Some(std::path::PathBuf::from(dir))
+    } else {
+        None
+    };
+    if let Some(mode) = mode.filter(|_| !branch && export.is_none()) {
         ensure!(
             matches!(mode.as_str(), "--steps" | "--trace"),
-            "expected --steps SEED, --trace SEED, --branch or --replicate"
+            "expected --steps SEED, --trace SEED, --branch, --replicate or --export36 DIR"
         );
         let seed = args
             .next()
@@ -380,15 +437,26 @@ fn main() -> Result<()> {
     }
     let mut ends = std::collections::BTreeMap::new();
     let mut jobs = Vec::new();
+    let anchor_base = if export.is_some() {
+        Some(224)
+    } else if branch {
+        Some(LAST + if replicate { 64 } else { 0 })
+    } else {
+        None
+    };
+    let train_until = if anchor_base.is_some() {
+        TRAIN_END
+    } else {
+        LAST
+    };
     for offset in 1..=4 {
         jobs.push(std::thread::spawn(move || -> Result<_> {
             let mut rows = Vec::new();
             let mut lengths = Vec::new();
-            for seed in (offset..=if branch { TRAIN_END } else { LAST }).step_by(4) {
+            for seed in (offset..=train_until).step_by(4) {
                 lengths.push(walk(seed, "", &mut rows)?);
             }
-            if branch {
-                let end = LAST + if replicate { 64 } else { 0 };
+            if let Some(end) = anchor_base {
                 for seed in (end + offset..=end + 64).step_by(4) {
                     walk(seed, "anchors", &mut rows)?;
                 }
@@ -406,6 +474,9 @@ fn main() -> Result<()> {
         data.extend(rows);
     }
     data.sort_by_key(|w| w.seed);
+    if let Some(dir) = export {
+        return export36(&data, &dir);
+    }
     println!("SS4 F2 CPU reference, {LIMIT} steps max, stop at <=35, plateau=128 slack=4. Training and forecast walks only, final lengths {ends:?}");
     evaluate(&data, branch, replicate)
 }
