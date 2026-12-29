@@ -190,28 +190,37 @@ The exporter verifies the ordered pinned inputs and completed trial witnesses. I
 
 New run manifests include the build revision, executable SHA-256 and ordered input digests. Resume checks the executable and pinned seeds, including their order. Legacy runs reporting an unknown revision without an executable digest cannot resume. See [harvest timing and recovery](docs/HARVEST.md).
 
-## Publish mathematical records to the live RaD catalog
+## Publish mathematical records to the Machina Visualis catalog
 
 Publication is enabled by default for benchmark, search and collect-paired. The legacy `--publish-catalog` flag remains accepted on benchmark/search. Each newly verified incumbent
-is saved in a durable local queue. A Rust worker checks every 30 seconds, backs off after failures and retries at campaign exit. A2 compute sandboxes retain the queue locally. The supervisor must run `ats --root STEP_DIR publish-catalog` on the host after each step. Only strict improvements over the current
-archived ternary rank (or first archived ternary witnesses strictly below the naive bound) are sent to RaD.
-The worker checks the fresh catalog and authoritative tracked scheme files,
-derives and verifies uu/ut and ug/gt twins, runs the existing independent
-RaD verifier and staged-artifact audit, and uses an ordinary non-force Git
-push. A failed push is re-evaluated on a fresh checkout, never blindly rebased.
+is saved in a durable local queue. A Rust worker checks every 30 seconds, backs off after failures and retries at campaign exit. A2 compute sandboxes retain the queue locally. The supervisor must run `ats --root STEP_DIR publish-catalog` on the host after each step.
+
+The worker checks the [live catalog](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
+against its registered schemes. It compares ternary candidates with the best
+ternary rank, including verified uu/ut and ug/gt twins. Other characteristic-zero
+lifts must improve the best overall rank. Every published rank must be strictly
+below the naive bound. Equal-rank rediscoveries stay local.
+
+For each improvement, the worker runs `node scripts/verify-scheme.mjs SHAPE FILE`
+and writes the witness and JSON provenance to `data/live-catalog/schemes/`.
+It then runs `node scripts/catalog.mjs --write` from the site root. The commit
+contains only the new pairs and the regenerated `rank-catalog.json` and
+`SCORECARD.md`. A concurrent update can reject the ordinary Git push. The next
+attempt evaluates the queue against a fresh checkout.
 
 ```bash
 target/release/ats benchmark --suite training --policies frontier-ml,contextual,neural,evolution --walker-state persistent --seconds 60 --quantum 0.5 --walkers 4096 --publish-catalog
 ```
 
-The publisher uses a disposable sparse clone, not your working RaD checkout.
-It uses the credential-free URL from a sibling RaD checkout when recognized,
-otherwise HTTPS. Set `ATS_RAD_REMOTE=git@github.com:hipotures/rad.git` if you
-use SSH. Existing Git credentials and commit identity must be available
-non-interactively. Linux coreutils timeout and Python 3 (only for the existing
-RaD independent verifier/audit) are required. No credentials are placed in
-ATS metadata or on the command line. Git and verification run in a separate
-thread; local queue writes and CPU contention may still affect benchmark cost.
+The publisher uses a disposable sparse clone of `hipotures/machina-visualis`.
+It recognizes credential-free GitHub URLs from a sibling `machina-visualis`
+checkout and defaults to HTTPS. For SSH, set
+`ATS_MACHINA_VISUALIS_REMOTE=git@github.com:hipotures/machina-visualis.git`.
+Git credentials and commit identity must be available non-interactively.
+The publisher requires coreutils `timeout` and Node.js (CI uses Node 22).
+The verifier and index generator run with only `PATH` in their environment.
+Git and verification run on a separate thread. Local queue writes and CPU
+contention may still affect benchmark cost.
 Use the explicit `--no-publish-catalog` only for isolated timing experiments; normal benchmarks must retain publication.
 
 Pending records and receipts live under `work/catalog-publication/`.
@@ -229,12 +238,16 @@ witness hashes, rank, format and exact identity before enqueueing. It accepts a
 campaign ID or directory and skips incomplete trials. An empty queue is reported
 explicitly. Existing manifests retain their saved publication choice on resume.
 
-On campaign exit the worker completes its current batch and one final retry;
-this may extend total campaign time outside the trial budgets. RaD GitHub
-Actions independently verify and regenerate the existing Live Catalog after
-a successful push. ATS never edits the generated catalog. Equal-rank
-rediscoveries remain local. This is a catalog upper-bound improvement, not
-a claim of a world record or a proof of minimality.
+On campaign exit the worker completes its current batch and one final retry.
+This can extend total campaign time outside the trial budgets. Receipts record
+the pushed revision in `machina_visualis_commit`. GitHub Pages deploys the site
+after a successful push. Each verified improvement establishes an upper bound.
+
+To exercise the publisher offline, set `ATS_MACHINA_VISUALIS_TEST_FIXTURE`
+to the absolute path of a site checkout at the revision pinned in
+`.github/workflows/ci.yml`. Run
+`cargo test --locked -p ats --no-default-features catalog::tests::local_git_publication_end_to_end`.
+The test copies the fixture into a disposable local repository.
 
 ## Research sessions
 
@@ -258,8 +271,11 @@ an unset legacy session total before starting the campaign; explicitly open
 sessions remain open. Older archives and open sessions use observed trials or
 the existing frozen campaign plan. Run short preflight searches separately
 with `--no-telemetry` or in their own session so they do not count as research trials.
-`session-new` obtains and pins the current RaD catalog via `gh`. All subsequent
-session runs reuse those exact bytes. Supply `--catalog-snapshot path/to/rank-catalog.json`
+`session-new` uses `gh` to fetch `data/live-catalog/rank-catalog.json` from
+`hipotures/machina-visualis` on `main`. All subsequent session runs reuse those
+exact bytes. The reference reports the v2 `catalog_id` as `catalog_revision`
+and a separate SHA-256 digest of the pinned bytes. Historical v1 snapshots
+retain their `head_commit` revision. Supply `--catalog-snapshot path/to/rank-catalog.json`
 when creating an offline session or selecting a historical catalog; standalone
 searches without a snapshot obtain the current catalog at startup. `search`
 defaults to one rank below the pinned ZT record (and below the starting rank).

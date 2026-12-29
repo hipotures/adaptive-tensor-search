@@ -191,7 +191,7 @@ struct Budget{
     #[arg(long,default_value_t=8192)]
     #[serde(default="default_resident_limit")]
     resident_limit_mib:u64,
-    /// Publish verified new rank candidates to RaD (enabled by default).
+    /// Publish verified new rank candidates to Machina Visualis (enabled by default).
     #[arg(long,default_value_t=true,action=clap::ArgAction::SetTrue)]
     #[serde(default="default_publish_catalog")]
     publish_catalog:bool,

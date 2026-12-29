@@ -13,7 +13,7 @@ pub struct Options{
     /// Research experiment group within the session (reuse the same name).
     #[arg(long,global=true,requires="session")]
     experiment:Option<String>,
-    /// Local immutable RaD catalog snapshot used as the historical reference.
+    /// Local immutable rank catalog snapshot, including historical v1 catalogs.
     #[arg(long,global=true)]
     catalog_snapshot:Option<PathBuf>,
 }
@@ -93,10 +93,21 @@ impl RunContext{
         Ok(self)
     }
 }
+fn catalog_revision(value:&Value)->Result<&str>{
+    if !value["formats"].is_object(){bail!("invalid rank catalog formats");}
+    // Historical v1 snapshots sometimes omitted schema_version. Never let a
+    // legacy head_commit mask a missing or malformed v2 content identifier.
+    if value.get("catalog_id").is_some() || value["schema_version"]==2 {
+        return value["catalog_id"].as_str().filter(|id|id.strip_prefix("sha256:").is_some_and(|s|
+            s.len()==64 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+            .context("invalid catalog_id");
+    }
+    value["head_commit"].as_str().filter(|s|!s.trim().is_empty()).context("missing catalog revision")
+}
 fn validate_catalog(raw:Vec<u8>)->Result<Vec<u8>>{
     if raw.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
     let value:Value=serde_json::from_slice(&raw)?;
-    if !value["formats"].is_object()||value["head_commit"].as_str().filter(|s|!s.is_empty()).is_none(){bail!("invalid RaD catalog snapshot");}
+    catalog_revision(&value)?;
     Ok(raw)
 }
 impl Options{
@@ -104,7 +115,7 @@ impl Options{
         let raw=if let Some(p)=&self.catalog_snapshot{
             if fs::metadata(p)?.len()>4*1024*1024{bail!("catalog snapshot exceeds 4 MiB");}
             fs::read(p)?
-        }else{crate::catalog::snapshot(root).context("fetch RaD rank catalog; use --catalog-snapshot for offline runs")?};
+        }else{crate::catalog::snapshot(root).context("fetch Machina Visualis rank catalog; use --catalog-snapshot for offline runs")?};
         validate_catalog(raw)
     }
     pub fn create(&self,root:&Path,name:&str,planned_trials:Option<u32>)->Result<String>{
@@ -150,7 +161,7 @@ pub fn rank_reference(format:&str,ring:core::SearchRing,naive:usize,catalog:Opti
     let mut result=json!({"ring":ring.name(),"catalog_ring_rank":null,"naive_rank":naive,"catalog_zt":null,"catalog_overall":null,"catalog_revision":null,"catalog_sha256":null});
     if let Some(bytes)=catalog{
         let v:Value=serde_json::from_slice(bytes)?;
-        result["catalog_revision"]=json!(v["head_commit"].as_str().context("missing catalog revision")?);
+        result["catalog_revision"]=json!(catalog_revision(&v)?);
         result["catalog_sha256"]=json!(core::digest(bytes));
         let op=format.chars().take_while(|c|c.is_ascii_alphabetic()).collect::<String>();
         let n=format.strip_prefix(&op).unwrap_or("");
@@ -189,6 +200,25 @@ pub fn rank_reference(format:&str,ring:core::SearchRing,naive:usize,catalog:Opti
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn content_revision_and_snapshot_digest_are_distinct(){
+        let id=format!("sha256:{}","ab".repeat(32));
+        let mut v=json!({"schema_version":2,"catalog_id":id,"formats":{"uu":{"6":{"naive":56,
+            "best_zt":{"rank":49,"ring":"Z_T"}}}}});
+        let bytes=serde_json::to_vec_pretty(&v).unwrap();
+        assert_eq!(validate_catalog(bytes.clone()).unwrap(),bytes);
+        let row=rank_reference("uu6",core::SearchRing::Zt,56,Some(&bytes)).unwrap();
+        assert_eq!(row["catalog_revision"],id);
+        assert_eq!(row["catalog_sha256"],core::digest(&bytes));
+        assert_eq!(improvement_target("uu6",core::SearchRing::Zt,56,56,Some(&bytes)).unwrap(),48);
+        v["head_commit"]=json!("legacy");
+        assert_eq!(catalog_revision(&v).unwrap(),id);
+        for invalid in [json!("sha256:abc"),json!("a".repeat(64)),json!(format!("sha256:{}","g".repeat(64))),Value::Null]{
+            v["catalog_id"]=invalid;
+            assert!(validate_catalog(serde_json::to_vec(&v).unwrap()).is_err());
+        }
+        v.as_object_mut().unwrap().remove("catalog_id");
+        assert!(catalog_revision(&v).is_err());
+    }
     #[test]fn pinned_reference(){
         let bytes=br#"{"head_commit":"abc","formats":{"ww":{"5":{"naive":125,"best_zt":{"rank":64},"best_overall":{"rank":64}}}}}"#;
         let row=rank_reference("ww5",core::SearchRing::Zt,125,Some(bytes)).unwrap();
