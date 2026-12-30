@@ -1,6 +1,7 @@
 //! Unrestricted, node-local implications. Counts from different attempts
 //! never substitute for a proof about a specific kernel.
 mod residual;
+mod retry;
 use super::*;
 use reduce::capacity::{Capacity, Cut};
 
@@ -126,11 +127,24 @@ pub fn stronger(t: &TensorF2, attempts: &[Attempt]) -> (Option<Value>, Option<Wi
     (None, None)
 }
 
+/// Upgrade only deferred covers without a SAT history. Engine 2 records
+/// completion of this pass, including the case where no proof was found.
+pub fn before_sat(t: &TensorF2, r: &mut Record) -> bool {
+    if r.engine != 1 || r.remaining_sat().is_none() || r.attempts.iter().any(|a| !a.sat.is_empty())
+    {
+        return false;
+    }
+    r.capacity = retry::prove(t, r);
+    r.engine = 2;
+    true
+}
+
 pub fn replay_prefix(t: &TensorF2, axis: usize, r: &Record) -> (Option<Value>, Option<Witness>) {
     let run = || recompute_prefix(t, axis, &r.attempts);
     match r.engine {
         0 => reduce::with_legacy_search(run),
         1 => run(),
+        2 => (retry::prove(t, r), None),
         _ => panic!("unsupported prefix engine"),
     }
 }

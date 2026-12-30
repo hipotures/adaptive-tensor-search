@@ -252,7 +252,7 @@ impl Parent {
         let hash = fingerprint(&t);
         let inherited = self.map[id] == 8;
         let existing = self.has_prefix(id);
-        let rec: Record = if existing {
+        let mut rec: Record = if existing {
             let r = self.prefix(id);
             assert_eq!(
                 (&r.name, r.id, r.axis, &r.hash),
@@ -322,7 +322,9 @@ impl Parent {
                 ms: clock.elapsed().as_millis() as u64,
             }
         };
-        (rec, !existing)
+        let upgraded =
+            self.sat_policy == deferred::Policy::Deferred && capacity::before_sat(&t, &mut rec);
+        (rec, !existing || upgraded)
     }
     fn accept(&mut self, rec: &Record, ns: u64) {
         let id = rec.id;
