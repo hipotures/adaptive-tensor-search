@@ -20,7 +20,8 @@ unset A2_RUN_ID A2_SESSION
 fixture() {
     mkdir "$1"
     VISUALIS_SPOOL="$PWD/$1" "$SS4_CHECKER" --fixture >"$1.log"
-    node "$here/audit.mjs" --fixture >"$1.audit"
+    "$SS4_CHECKER" --audit --fixture | jq -S . >"$1.audit"
+    node "$here/audit.mjs" --fixture | jq -S . | cmp - "$1.audit"
     visualis validate --check-layout "$1"/*/definitions/*.json "$1"/*/pending/*.json
 }
 fixture original
@@ -40,3 +41,18 @@ fixture partial
 sha256sum --quiet -c kept.sha256
 cmp original.audit partial.audit
 jq -e --argjson n "$n" '.runtime | .saved==1 and .replayed==$n-1' results/summary.json
+
+# Exercise the exact finalizer in the scratch copy. A changed record must
+# invalidate verification even when the previous successful audit is present.
+"$SS4_CHECKER" --finalize --fixture
+sha256sum --quiet -c results.sha256
+jq -S . results/audit.json | cmp - partial.audit
+cp "${records[0]}" saved-prefix
+printf x >>"${records[0]}"
+if "$SS4_CHECKER" --finalize --fixture 2>invalid.log; then
+    echo "Damaged prefix accepted" >&2
+    exit 1
+fi
+grep -q 'invalid prefix seal' invalid.log
+mv saved-prefix "${records[0]}"
+sha256sum --quiet -c results.sha256

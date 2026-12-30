@@ -42,7 +42,7 @@ The continuation accepts a complete cover or a separate Nodus capacity proof. On
 
 After all three inconclusive B attempts, run lazy subspace separation with 512 pivots and try at most 4,096 profile steps. Before SAT, try lifting up to 32 projected models per attempt with at most 2^17 kernel choices each. Finally try a complete one-step cover on the smallest axis, with 4,096 profile steps and up to 4,096 choices per model. The replay checks fresh exclusions again. Each `prefix_model` is a verified witness for one cell at cap 18. It cannot certify the parent. Failed individual lifts and exhausted budgets supply no exclusion.
 
-The final summary records prefix proofs in the sealed records indexed by `capacity_ids`. With 1 to 64 remaining cells it also tests the parent using the actual AB or BA order. Sparse inner covers are checked even when the outer contraction forces only one term. A successful `capacity_parent` closes the parent independently and leaves the individual cell statuses unchanged. The continuation audit invokes the prepared checker to replay these proofs. Set `SS4_CHECKER` to an absolute executable path when auditing elsewhere.
+The final summary records prefix proofs in the sealed records indexed by `capacity_ids`. With 1 to 64 remaining cells it also tests the parent using the actual AB or BA order. Sparse inner covers are checked even when the outer contraction forces only one term. A successful `capacity_parent` closes the parent independently and leaves the individual cell statuses unchanged. The native audit replays these proofs in the same pass that validates their source records. The optional JavaScript cross-check uses `SS4_CHECKER` when auditing elsewhere.
 
 To re-evaluate deferred v10.7 prefixes and parent implications, run the current release binary from the original job directory after checking the manifests. This mode reads the archive and prints JSON to standard output.
 
@@ -65,7 +65,7 @@ Use a clean checkout of both pinned sources, cached Cargo dependencies, Visualis
 
 Each CPU stage takes its immediate predecessor directory. Keep the parent path recorded by the adaptive job accessible for sample preparation. The continuation also uses the sample's isolated fixture. For a cooperative hybrid stop, pass the stopped job directory after hybrid. The hybrid clock includes the time already spent in the parent. Use a new directory for every run. Submit only an authorized prepared directory through Agent Angel with the generated memo.md, session-id and bash ./worker.sh. The hybrid stage and GPU-enabled continuation require gpu-session. CPU diagnostics use cpu-strict. The adaptive, sample and continuation workers use the original 12-core CPU affinity on the experiment host.
 
-After completion, check inputs.sha256 and results.sha256 with sha256sum -c from the job directory. Run node audit.mjs there. The additional sample/inspect-v106.mjs and continuation/inspect-v107.mjs scripts write versioned frontier summaries when run from the corresponding completed job. Never edit the job's source, parent data or checkpoints in place.
+After completion, check inputs.sha256 and results.sha256 with sha256sum -c from the job directory. For continuation and level seven, require exit code zero and a manifest covering both native audit files. Earlier diagnostics use `node audit.mjs`. The additional sample/inspect-v106.mjs and continuation/inspect-v107.mjs scripts write versioned frontier summaries when run from the corresponding completed job. Never edit the job's source, parent data or checkpoints in place.
 
 ## Parallel continuation with optional CUDA
 
@@ -75,7 +75,7 @@ Use `SS4_CUDA=1 ./prepare.sh continuation /absolute/path/to/sample-job` for the 
 
 A dedicated GPU thread rotates among the unprojected SS4 residuals for parents with pending or deferred cells. Every batch uses 4096 walkers for up to five seconds. Fresh starts use the current CPU pivot list and random perturbations. The CPU never consumes negative GPU evidence. Each launch checks the best residual rank against 22. A hit is restored with the nine fixed terms and checked against the full tensor before being saved. The CPU finishes in-flight records and drains the writer. GPU work ends at the search deadline, a verified hit, a stop or exhaustion of the CPU queue.
 
-Inspect results/starts.jsonl, results/cuda.jsonl and the runtime object in results/summary.json. GPU ranks in Visualis include the fixed terms. The latest minimum is a snapshot of the active walkers. The best is cumulative for this execution. A witness is also checked coefficient by coefficient by the JavaScript audit.
+Inspect results/starts.jsonl, results/cuda.jsonl and the runtime object in results/summary.json. GPU ranks in Visualis include the fixed terms. The latest minimum is a snapshot of the active walkers. The best is cumulative for this execution. The native audit independently reconstructs the product of symmetric basis matrices and checks all witness coefficients.
 
 ## Level 7 sweep
 
@@ -97,4 +97,14 @@ After screening, refine the first eighth of the outer rows (up to 32 rows) and i
 
 Only a verified whole-parent proof can bypass pending refinement. Those cells keep state 7 and have no individual negative decision. In each parent summary, `bypassed` counts these cells separately from `pending`, `cuts` and deferred work. `held_directions` lists pilot choices. `parent_checks` and `parent_check_ms` report the parent passes and their elapsed cost. Replay rebuilds cap-18 premises from the exact stored grid and recomputes tighter checks. Older sealed waves use the original proof rules.
 
-The run seals screen blocks of 1,024 cells, individual prefix records and each complete wave. A subsequent segment skips completed waves, including those with unresolved parents, and recovers partial work in the next wave. For a matched timing comparison, start both segments from the same predecessor. Pending and deferred counts remain separate. Use node audit.mjs in the prepared directory to validate coverage, local models, certificates, GPU counters and checksums. The audit relies on recorded algebraic decisions and does not reprove every negative result.
+The run seals screen blocks of 1,024 cells, individual prefix records and each complete wave. A subsequent segment skips completed waves, including those with unresolved parents, and recovers partial work in the next wave. For a matched timing comparison, start both segments from the same predecessor. Pending and deferred counts remain separate.
+
+## Native finalization
+
+For level seven and continuation, the worker runs `./checker --finalize` after search. No Node.js process is needed on these workers. Preparation still uses Node.js for reference tables and legacy imports. The native checker hashes the files in parallel, checks the queue, reconstructs the maps, validates local witnesses, replays dependent proofs and checks GPU evidence. It prints progress and elapsed time on stderr. Archived algebraic exclusions and dual SAT answers remain premises. This is a conditional coverage audit.
+
+On success the checker writes `results/audit.json` and `results/audit-index.json`, then atomically publishes `results.sha256`. The latter also covers the logs and exit code. A paused search (75) can produce a checksum manifest without a finished audit. Never treat a pause, audit failure or missing manifest as a verified result.
+
+Only completed level-seven waves qualify for reuse. Preparation checks the preceding manifest and seals the previous index as an input. An index entry binds the checker executable, queue digest, fixture flag, complete parent summary and every file path and digest under that parent. Every segment rehashes the files. A missing index or changed checker causes a cold audit. A changed parent is checked again. The partial wave and current GPU evidence are always checked. Identical level-seven build provenance allows preparation to copy the preceding sealed executable.
+
+Run `./checker --audit` in the job directory for a full read-only replay that ignores the index. Use `../checker --audit --fixture` inside the isolated fixture. The optional reference check is `node audit.mjs`. Compare parsed JSON because key order can differ.

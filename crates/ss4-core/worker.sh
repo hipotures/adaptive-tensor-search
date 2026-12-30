@@ -13,7 +13,12 @@ if [[ ${1:-} == --fixture ]]; then
     args=(--fixture)
 else
     [[ $# == 0 && -n ${A2_RUN_ID:?} && ${A2_SESSION:?} == "$(cat session-id)" && -w ${VISUALIS_SPOOL:?} ]]
-    sha256sum --quiet -c inputs.sha256
+    if [[ $stage == level7 || $stage == continuation ]]; then
+        [[ -s inputs.sha256 ]]
+        xargs -d '\n' -n 256 -P 12 sh -c 'printf "%s\n" "$@" | sha256sum --quiet -c -' verify <inputs.sha256
+    else
+        sha256sum --quiet -c inputs.sha256
+    fi
 fi
 case $stage in
     hybrid)
@@ -34,17 +39,36 @@ case $stage in
     diag|compare) ;;
     *) exit 64 ;;
 esac
+if [[ -d resume && ( $stage == level7 || $stage == continuation ) ]]; then
+    # The input receipt stays under resume. Never expose a stale audit as current.
+    for file in audit.json audit-index.json exit-code; do
+        if [[ -f results/$file ]]; then unlink "results/$file"; fi
+    done
+fi
 rc=0
 ./checker "${args[@]}" >stdout.log || rc=$?
 if [[ ${1:-} == --fixture ]]; then exit "$rc"; fi
+if [[ $stage == level7 || $stage == continuation ]]; then
+    if ((rc == 0)); then [[ -s results/summary.json ]]; fi
+fi
 if [[ -d results ]]; then
+    if [[ $stage == level7 || $stage == continuation ]]; then
+        echo "$rc" >results/exit-code
+        if ((rc == 0)); then
+            ./checker --finalize || { rc=$?; echo "$rc" >results/exit-code; }
+        elif ((rc == 75)); then
+            # Keep paused checkpoints resumable without claiming a completed audit.
+            ./checker --manifest || exit "$?"
+        fi
+        exit "$rc"
+    fi
     if [[ $stage == hybrid && ( $rc == 0 || $rc == 75 ) ]]; then
         ./checker --inspect results/state.bin >results/checked.json || rc=$?
     fi
     if command -v node >/dev/null; then
         if ((rc == 0)) || [[ $stage == hybrid && $rc == 75 ]]; then
             node audit.mjs >results/audit.log || rc=$?
-            if [[ $stage == sample || $stage == continuation || $stage == level7 ]]; then
+            if [[ $stage == sample ]]; then
                 mv results/audit.log results/audit.json
             fi
         fi

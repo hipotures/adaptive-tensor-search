@@ -13,8 +13,16 @@ case "$stage" in
 esac
 verify() (
     cd "$1"
-    sha256sum --quiet -c inputs.sha256
-    sha256sum --quiet -c results.sha256
+    # A truncated legacy manifest may pass sha256sum -c for every listed
+    # file while omitting entire waves. Require exact checkpoint coverage.
+    if [[ -f stage && $(cat stage) == level7 ]]; then
+        LC_ALL=C find results -type f -print | LC_ALL=C sort |
+            cmp - <(sed -n 's/^[0-9a-f]\{64\}  \(results\/.*\)$/\1/p' results.sha256 | LC_ALL=C sort) || return 1
+    fi
+    for manifest in inputs.sha256 results.sha256; do
+        [[ -s $manifest ]] || return 1
+        xargs -d '\n' -n 256 -P 12 sh -c 'printf "%s\n" "$@" | sha256sum --quiet -c -' verify <"$manifest" || return 1
+    done
 )
 if [[ $# == 2 ]]; then
     prev=$(realpath "$2")
@@ -23,7 +31,7 @@ fi
 rev=$(cat "$here/nodus.rev")
 [[ $(git -C "$nodus" rev-parse HEAD) == "$rev" ]] || { echo "Check out Nodus $rev" >&2; exit 1; }
 for dir in "$here" "$nodus" "$ats/crates/fmm"; do
-    [[ -z $(git -C "$dir" status --porcelain -- .) ]] || { echo "Commit changes in $dir before preparing" >&2; exit 1; }
+    [[ -z $(git -C "$dir" status --porcelain -- . ':(exclude).codex-attachments/**') ]] || { echo "Commit changes in $dir before preparing" >&2; exit 1; }
 done
 root=${SS4_RUNS:-"$ats/work/ss4-core/runs"}
 mkdir -p "$root"
@@ -51,12 +59,20 @@ case "$stage" in
             [[ ! -e "$prev/results/witness.json" ]]
             jq -e '(.phase=="Paused" or .phase=="Time budget reached") and .fixture==false' "$prev/results/summary.json"
             cp "$prev/level7.json" .
+            if [[ -e "$prev/results/audit-index.json" ]]; then
+                [[ $(cat "$prev/results/exit-code") == 0 ]]
+                grep -Fxq "$(cd "$prev"; sha256sum results/audit-index.json)" "$prev/results.sha256"
+            fi
             cp -a --reflink=auto "$prev/results" resume
         else
             [[ $(cat "$prev/stage") == continuation ]]
             verify "${SS4_V103:?set SS4_V103 to the original hybrid checkpoint}"
             verify "${SS4_V105:?set SS4_V105 to the single-parent archive}"
-            (cd "$prev"; node audit.mjs | cmp - results/audit.json)
+            if [[ -f "$prev/results/audit-index.json" ]]; then
+                (cd "$prev"; ./checker --audit | jq -S . | cmp - <(jq -S . results/audit.json))
+            else
+                (cd "$prev"; node audit.mjs | cmp - results/audit.json)
+            fi
             node "$pkg/level7/queue.mjs" "$SS4_V103" "$SS4_V105" "$prev"
         fi
         printf '%s\n' "${SS4_LEVEL7_SECONDS:-600}" >budget_s
@@ -102,6 +118,9 @@ export CARGO_TARGET_DIR="$here/target/snapshot"
 {
     git -C "$ats" rev-parse HEAD
     echo "$rev"
+    if [[ $stage == level7 ]]; then
+        printf 'release_opt_level=%s\n' "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-default}"
+    fi
     rustc -vV; cargo -V; echo "$RUSTFLAGS"
     grep -m1 'model name' /proc/cpuinfo
     if [[ ${#features[@]} -gt 0 ]]; then
@@ -110,8 +129,16 @@ export CARGO_TARGET_DIR="$here/target/snapshot"
     fi
 } >provenance.txt
 (cd "$pkg/reference"; node verify-tables.mjs)
-(cd "$pkg"; cargo build --offline --locked --release "${features[@]}" --bin "ss4-$binary")
-cp "$CARGO_TARGET_DIR/release/ss4-$binary" checker
+# Absolute build paths can change the binary digest even for identical
+# sources. Reuse the sealed executable only for the exact same build.
+if [[ $stage == level7 && -d resume ]] && cmp -s provenance.txt "$prev/provenance.txt" &&
+    grep -Fxq "$(cd "$prev"; sha256sum ./checker)" "$prev/inputs.sha256" &&
+    grep -Fxq "$(cd "$prev"; sha256sum ./provenance.txt)" "$prev/inputs.sha256"; then
+    cp --reflink=auto "$prev/checker" checker
+else
+    (cd "$pkg"; cargo build --offline --locked --release "${features[@]}" --bin "ss4-$binary")
+    cp "$CARGO_TARGET_DIR/release/ss4-$binary" checker
+fi
 if [[ -f resume.bin ]]; then ./checker --inspect resume.bin; fi
 if [[ $binary == continuation ]]; then ./checker --validate-only; fi
 for f in reductions.json baseline.jsonl selected.json policy.json sample.json; do
@@ -130,15 +157,23 @@ done
     else
         VISUALIS_SPOOL="$PWD/spool" ../checker --fixture >preflight.log
     fi
-    node ../audit.mjs --fixture >audit.json
+    if [[ $binary == continuation ]]; then
+        ../checker --audit --fixture >audit.json
+    else
+        node ../audit.mjs --fixture >audit.json
+    fi
     visualis validate --check-layout spool/*/definitions/*.json spool/*/pending/*.json
     if [[ -x "$ats/target/release/mv-protocol" ]]; then
         jq 'del(.run)' spool/*/definitions/*.json > compat.json
         "$ats/target/release/mv-protocol" compat.json spool/*/pending/*.json
     fi
 )
+audit_note="Run node audit.mjs on completion."
+if [[ $binary == continuation ]]; then
+    audit_note="Require exit 0 and matching results/audit.json and results/audit-index.json entries in results.sha256. Use ./checker --audit only for a separate full replay."
+fi
 cat >memo.md <<MEMO
-SS4 over F2, $stage. Check the A2 receipt, acknowledge the wake and verify inputs.sha256 and results.sha256 from this directory. Check stderr, Visualis and results/summary.json. Run node audit.mjs on completion. Review the stage description in source/ats/crates/ss4-core/README.md. Report limits separately from exclusions. A projected model is local. No publication or automatic extension.
+SS4 over F2, $stage. Check the A2 receipt, acknowledge the wake and verify inputs.sha256 and results.sha256 from this directory. Check stderr, Visualis and results/summary.json. $audit_note Review the stage description in source/ats/crates/ss4-core/README.md. Report limits separately from exclusions. A projected model is local. No publication or automatic extension.
 MEMO
 find . -type f ! -path './isolated/*' ! -name inputs.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >inputs.sha256
 echo "Prepared $job"
