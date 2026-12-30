@@ -99,29 +99,69 @@ pub fn propose(
         ts.len() == 33 && tri.iter().all(|&i| i < 33),
         "invalid pivot expansion"
     );
-    let frozen: Vec<_> = (0..33)
+    let frozen = isolated_indices(ts);
+    expand_and_mix(s, &tri, &frozen, &[], rng)
+}
+
+fn isolated_indices(ts: &[Term]) -> Vec<usize> {
+    (0..ts.len())
         .filter(|&i| {
-            !tri.contains(&i)
-                && !ts
-                    .iter()
-                    .enumerate()
-                    .any(|(j, y)| j != i && (0..3).any(|d| ts[i][d] == y[d]))
+            !ts.iter()
+                .enumerate()
+                .any(|(j, y)| j != i && (0..3).any(|d| ts[i][d] == y[d]))
         })
+        .collect()
+}
+pub fn isolated(s: &Scheme) -> Vec<Term> {
+    isolated_indices(&s.terms)
+        .into_iter()
+        .map(|i| s.terms[i])
+        .collect()
+}
+/// Terms retain their original indices through expansion and both flips.
+/// Reuse a changed term and bring in two still untouched isolated terms.
+pub fn link(
+    original: &Scheme,
+    first: &Scheme,
+    rng: &mut impl Rng,
+) -> Result<Option<(Scheme, Move)>> {
+    ensure!(
+        original.rank() == 33 && first.rank() == 34,
+        "invalid linked expansion"
+    );
+    let core = isolated(original);
+    let active: Vec<_> = (0..34)
+        .filter(|&i| original.terms.get(i) != Some(&first.terms[i]))
         .collect();
+    let frozen: Vec<_> = isolated_indices(&first.terms)
+        .into_iter()
+        .filter(|&i| !active.contains(&i) && core.contains(&first.terms[i]))
+        .collect();
+    expand_and_mix(first, &active, &frozen, &core, rng)
+}
+fn expand_and_mix(
+    s: &Scheme,
+    active: &[usize],
+    frozen: &[usize],
+    core: &[Term],
+    rng: &mut impl Rng,
+) -> Result<Option<(Scheme, Move)>> {
+    let ts = &s.terms;
+    let new = ts.len();
     // Require a new XOR to touch a second previously isolated term. Skip
-    // reductions entirely: this proposal only constructs new E34 starts.
+    // reductions entirely: this proposal only constructs new E34 or E35 starts.
     let mut moves = Vec::new();
-    for x in tri {
-        for &y in &frozen {
+    for &x in active {
+        for &y in frozen {
             for (i, j) in [(x, y), (y, x)] {
                 for p in 0..3 {
                     for q in [(p + 1) % 3, (p + 2) % 3] {
                         let r = 3 - p - q;
-                        for &k in &frozen {
+                        for &k in frozen {
                             if k == y {
                                 continue;
                             }
-                            for (u, d) in [(i, p), (j, r), (33, q)] {
+                            for (u, d) in [(i, p), (j, r), (new, q)] {
                                 if ts[k][d] == (ts[i][d] ^ ts[j][d]) {
                                     for f in [(d + 1) % 3, (d + 2) % 3] {
                                         moves.push(([i, j, p, q], [u, k, d, f]));
@@ -148,7 +188,7 @@ pub fn propose(
         }
         let mut turns = Vec::new();
         any_flip(z, |m| {
-            if [plus[0], plus[1], 33, mix[1]]
+            if [plus[0], plus[1], new, mix[1]]
                 .iter()
                 .any(|k| m[0] == *k || m[1] == *k)
             {
@@ -159,7 +199,11 @@ pub fn propose(
         turns.shuffle(rng);
         for turn in turns {
             flip(z, turn);
-            if elliptic(z) && settled(z) && !short_exit(z) {
+            if elliptic(z)
+                && settled(z)
+                && (core.is_empty() || core.iter().filter(|x| !z.contains(x)).take(4).count() == 4)
+                && !short_exit(z)
+            {
                 verify(&candidate)?;
                 return Ok(Some((
                     candidate,
@@ -205,6 +249,24 @@ mod tests {
             }
             assert_eq!(out.terms, work.terms);
             assert_eq!(out.rank(), 34);
+            let (second, path) = link(start, &out, &mut rng)?.unwrap();
+            let mut proof = out.clone();
+            expand(&mut proof.terms, path.expand);
+            verify(&proof)?;
+            for m in [path.mix, path.turn] {
+                flip(&mut proof.terms, m);
+                verify(&proof)?;
+            }
+            assert_eq!(proof.terms, second.terms);
+            assert_eq!(second.rank(), 35);
+            assert!(!short_exit(&second.terms));
+            assert!(
+                isolated(start)
+                    .iter()
+                    .filter(|x| !second.terms.contains(x))
+                    .count()
+                    >= 4
+            );
             assert!(elliptic(&out.terms));
             any_flip(&out.terms, |a| {
                 let mut t = out.terms.clone();

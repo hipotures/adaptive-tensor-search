@@ -781,6 +781,9 @@ mod publication_cli_tests{
         assert!(config.validate().is_err());
         config.ss4_route_c32 = true;
         config.validate().unwrap();
+        assert!(!config.ss4_link_mix);
+        config.ss4_link_mix = true;
+        assert!(config.validate().is_err());
         config.ss4_pivot_mix = true;
         assert!(config.validate().is_err());
         config.ss4_trace_origins = true;

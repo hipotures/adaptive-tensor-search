@@ -402,6 +402,11 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
         ("arr_control", "Control arrivals"),
         ("arr_redirect", "Redirect arrivals"),
         ("to34", "Restarts at E34"),
+        ("to35", "Linked E35 restarts"),
+        ("single", "Single E34 expansions"),
+        ("core_restored", "All original isolated terms restored"),
+        ("core_changed", "At least one original isolated term changed"),
+        ("mix_pending", "Awaiting next E33"),
         ("fresh", "Fresh starts"),
         ("promoted", "Extra continuations"),
         ("detached", "Best witnesses retained"),
@@ -500,10 +505,28 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "Actions",
             "A pivot term is mixed with two isolated terms. Revert to the usual donor after eight consecutive expansions or when no candidate passes the local screen.",
             vec![
-                ("mixed", "Mixed E34"),
+                ("mixed", "All mixed starts"),
                 ("mix_none", "No candidate"),
                 ("mix_cap", "Chain limit"),
             ],
+        ),
+        (
+            "mix-core",
+            "Original isolated terms at next E33",
+            "Starts",
+            "Match the original terms in fixed coordinates on the same slot and generation. Changed means a formerly isolated term is missing or now shares a factor. Pending includes starts with no later E33 yet.",
+            vec![
+                ("core_restored", "All restored"),
+                ("core_changed", "Changed"),
+                ("mix_pending", "Pending"),
+            ],
+        ),
+        (
+            "mix-depth",
+            "Expansion depth at restart",
+            "Starts",
+            "A second expansion uses one modified term and two more isolated terms. Both stages must pass the short reduction screen.",
+            vec![("single", "Single to E34"), ("to35", "Linked to E35")],
         ),
         (
             "mix-outcomes",
@@ -550,6 +573,7 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "Treatment only. Known returns fund new continuations of unresolved classes when available.",
             vec![
                 ("to34", "E34 restart"),
+                ("to35", "E35 restart"),
                 ("fresh", "Fresh bridge"),
                 ("promoted", "Unresolved continuation"),
             ],
@@ -589,7 +613,7 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
     }));
     if mix {
         d["layout"][0]["panels"].as_array_mut().unwrap().insert(
-            2,json!({"title":"Redirect · pivot expansion","columns":2,"widgets":["mix-actions","mix-outcomes"]})
+            2,json!({"title":"Redirect · pivot expansion","columns":2,"widgets":["mix-core","mix-depth","mix-actions","mix-outcomes"]})
         );
     }
     if trace_origins {
@@ -814,6 +838,8 @@ mod tests {
         stats.detached_best = 3;
         stats.mixed=2;
         stats.mix_different=1;
+        stats.core_restored = 1;
+        stats.redirected35 = 1;
         stats.origins34[2] = 2;
         stats.origin_ops[3] = 2;
         stats.origin_lags[2] = 2;
@@ -830,6 +856,10 @@ mod tests {
         assert_eq!(ds["ss4-classes-v1"][1]["lag256"], 2);
         assert_eq!(ds["ss4-classes-v1"][1]["mixed"],2);
         assert_eq!(ds["ss4-classes-v1"][1]["mix_different"],1);
+        assert_eq!(ds["ss4-classes-v1"][1]["mix_pending"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["core_restored"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["single"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["to35"], 1);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",

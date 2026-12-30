@@ -28,6 +28,9 @@ pub struct Stats {
     pub classes: usize,
     pub unresolved_classes: usize,
     pub redirected34: u64,
+    pub redirected35: u64,
+    pub core_restored: u64,
+    pub core_changed: u64,
     pub reseeded: u64,
     pub promoted: u64,
     pub protected_best: u64,
@@ -56,6 +59,9 @@ impl Stats {
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
             "linked34":self.origins34.iter().sum::<u64>(),
+            "to35":self.redirected35,"single":self.mixed-self.redirected35,
+            "core_restored":self.core_restored,"core_changed":self.core_changed,
+            "mix_pending":self.mixed-self.core_restored-self.core_changed-self.mix_interrupted,
             "mixed":self.mixed,"mix_none":self.mix_no_candidate,"mix_cap":self.mix_capped,
             "mix_same":self.mix_same,"mix_different":self.mix_different,
             "mix_unresolved":self.mix_unresolved,"mix_interrupted":self.mix_interrupted,
@@ -212,10 +218,12 @@ mod online {
     struct PendingMix {
         generation: u32,
         class: usize,
+        isolated: Vec<fmm::scheme::Term>,
         depth: u8,
     }
     const MIX_LIMIT: u8 = 8;
     pub struct Router {
+        link: bool,
         mix_rng: Option<StdRng>,
         pending_mix: HashMap<u32, PendingMix>,
         split: Split,
@@ -228,9 +236,18 @@ mod online {
         retained: Option<Retained>,
     }
     impl Router {
-        pub fn new(split: Split, seed: u64, dir: &Path, detach: bool, mix: bool) -> Result<Self> {
+        pub fn new(
+            split: Split,
+            seed: u64,
+            dir: &Path,
+            detach: bool,
+            mix: bool,
+            link: bool,
+        ) -> Result<Self> {
+            ensure!(!link || mix, "linked expansion requires pivot mixing");
             ensure!(!mix || detach, "mixing requires retained witnesses");
             Ok(Self {
+                link,
                 mix_rng: mix.then(|| StdRng::seed_from_u64(seed ^ 0xf21a_7734)),
                 pending_mix: HashMap::new(),
                 split,
@@ -427,6 +444,12 @@ mod online {
                         stats.mix_interrupted += 1;
                     } else {
                         depth = old.depth;
+                        let current = crate::ss4_mix::isolated(&s);
+                        if old.isolated.iter().all(|t| current.contains(t)) {
+                            stats.core_restored += 1;
+                        } else {
+                            stats.core_changed += 1;
+                        }
                         if obs.cert.is_none() {
                             stats.mix_unresolved += 1;
                         } else if old.class == obs.id {
@@ -475,18 +498,33 @@ mod online {
                             }
                             let (s2, action) = if let Some((cand, path)) = proposal {
                                 stats.mixed += 1;
-                                stats.redirected34 += 1;
+                                let linked = if self.link {
+                                    crate::ss4_mix::link(&s, &cand, self.mix_rng.as_mut().unwrap())?
+                                } else {
+                                    None
+                                };
+                                let (cand, link) = match linked {
+                                    Some((second, m)) => {
+                                        stats.redirected35 += 1;
+                                        (second, Some(m))
+                                    }
+                                    None => {
+                                        stats.redirected34 += 1;
+                                        (cand, None)
+                                    }
+                                };
                                 self.pending_mix.insert(
                                     e.walk,
                                     PendingMix {
                                         generation: e.generation.wrapping_add(1),
                                         class: obs.id,
+                                        isolated: crate::ss4_mix::isolated(&s),
                                         depth: depth + 1,
                                     },
                                 );
-                                let action = json!({"source_walk":e.walk,"source_step":e.step,"length":34,
+                                let action = json!({"source_walk":e.walk,"source_step":e.step,"length":cand.rank(),"link":link,
                                     "mix":path,"depth":depth+1,"launch_end":base+steps,
-                                    "scheme":cand.to_text("ss4-mix","verified E34 after pivot expansion")});
+                                    "scheme":cand.to_text("ss4-mix","verified pivot expansion")});
                                 (cand, action)
                             } else {
                                 let (src, t, cand) =
@@ -542,16 +580,22 @@ mod online {
                 stats.redirect.returns
                     == stats.redirected_soft + stats.redirected_preserve + stats.protected_best
                     && stats.redirected_soft + stats.redirected_preserve
-                        == stats.redirected34 + stats.reseeded + stats.promoted,
+                        == stats.redirected34
+                            + stats.redirected35
+                            + stats.reseeded
+                            + stats.promoted,
                 "unbalanced redirect actions"
             );
             ensure!(
-                stats.mixed
-                    == self.pending_mix.len() as u64
-                        + stats.mix_same
-                        + stats.mix_different
-                        + stats.mix_unresolved
-                        + stats.mix_interrupted,
+                stats.core_changed + stats.core_restored
+                    == stats.mix_same + stats.mix_different + stats.mix_unresolved
+                    && stats.redirected35 <= stats.mixed
+                    && stats.mixed
+                        == self.pending_mix.len() as u64
+                            + stats.mix_same
+                            + stats.mix_different
+                            + stats.mix_unresolved
+                            + stats.mix_interrupted,
                 "unbalanced pivot outcomes"
             );
             // Fail closed on I/O errors, before any device anchor is changed.
