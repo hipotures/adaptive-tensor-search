@@ -1,5 +1,5 @@
 //! SAT confirms unresolved leaves only after whole-parent inference.
-//! The durable prefix is the sole source of truth on restart.
+//! Use the live record between timer ticks and the sealed one on restart.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,14 +74,21 @@ impl Parent {
         }
         self.map[r.id] = status(r);
         if r.remaining_sat().is_none() {
-            assert!(self.sat_queue.remove(&r.id));
+            assert!(self.sat_queue.remove(&r.id).is_some());
+        } else {
+            self.sat_queue.insert(r.id, serde_json::to_vec(r).unwrap());
         }
     }
 
-    pub(super) fn refine_sat(&mut self, id: usize, memo: &mut Memo, deadline: Instant) -> bool {
-        assert!(self.queue.is_empty() && self.sat_queue.contains(&id));
-        let path = format!("results/{}/prefix-{id:05}.json", self.name);
-        let mut r: Record = serde_json::from_value(unseal(&path)).unwrap();
+    pub(super) fn refine_sat(
+        &mut self,
+        id: usize,
+        memo: &mut Memo,
+        deadline: Instant,
+        clock: &checkpoint::Clock,
+    ) -> bool {
+        assert!(self.queue.is_empty() && self.sat_queue.contains_key(&id));
+        let mut r: Record = serde_json::from_slice(&self.sat_queue[&id]).unwrap();
         let (t, axis) = self.image(id);
         assert_eq!(
             (&r.name, r.id, r.axis, &r.hash),
@@ -113,7 +120,7 @@ impl Parent {
         let closed = a.closed();
         let dt = start.elapsed();
         r.ms += dt.as_millis() as u64;
-        sealed(&path, &serde_json::to_value(&r).unwrap());
+        clock.prefix(&r, checkpoint::encode(&serde_json::to_value(&r).unwrap()));
         self.stats.ns += dt.as_nanos() as u64;
         self.apply_sat(&r, j, old);
         closed
@@ -224,7 +231,7 @@ fn replacing_a_record_matches_reimport() {
     let initial = p.clone();
     p.accept(&r, 0);
     for i in 0..2 {
-        assert!(p.sat_queue.contains(&id));
+        assert!(p.sat_queue.contains_key(&id));
         r.attempts[0].sat.push(SatCheck {
             index: i,
             native: "unsat".into(),

@@ -110,7 +110,7 @@ impl Worker {
                 }
                 let row = slice.record;
                 writeln!(log, "{row}").unwrap();
-                log.sync_data().unwrap();
+                // The segment clock syncs both GPU logs together.
                 batches += 1;
                 flips += row["flips"].as_u64().unwrap();
                 us += row["kernel_us"].as_u64().unwrap();

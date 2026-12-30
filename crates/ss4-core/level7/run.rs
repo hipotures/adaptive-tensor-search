@@ -56,6 +56,7 @@ pub(super) fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
     assert_eq!(plan.branches(), size);
     assert_eq!(plan.target(cap), Some(18));
     Parent {
+        index: Default::default(),
         name: name.into(),
         plan,
         map: vec![0; size],
@@ -72,7 +73,7 @@ pub(super) fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
 
 // Screen only genuine AB/BA images. Persist the stage ordering because
 // a BA plan has a different native index than the A-fast displayed grid.
-fn screen(p: &mut Parent, offset: usize, limit: usize) {
+fn screen(p: &mut Parent, offset: usize, limit: usize, clock: &checkpoint::Clock) {
     let file = format!("results/{}/screen-{offset:05}.json", p.name);
     let spec =
         json!({"name":p.name,"stages":p.plan.stages(),"offset":offset,"count":limit,"nodes":16384});
@@ -128,7 +129,7 @@ fn screen(p: &mut Parent, offset: usize, limit: usize) {
                 .collect::<Vec<_>>()
         });
         let data = json!({"spec":spec,"rows":rows});
-        sealed(&file, &data);
+        clock.file(&file, checkpoint::encode(&data));
         data
     };
     assert_eq!(spec, data["spec"]);
@@ -254,10 +255,10 @@ fn refine(
     let mut memo = deferred::Memo::default();
     for j in 0..all.len() {
         while running() && all[j].queue.is_empty() && passes[j].proof.is_none() {
-            let Some(&id) = all[j].sat_queue.first() else {
+            let Some(&id) = all[j].sat_queue.keys().next() else {
                 break;
             };
-            if all[j].refine_sat(id, &mut memo, deadline) {
+            if all[j].refine_sat(id, &mut memo, deadline, &rt.clock) {
                 passes[j].check(&all[j], deadline);
             }
             report(all, rt);
@@ -432,7 +433,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             .iter()
             .map(|name| {
                 fs::create_dir_all(format!("results/{name}")).unwrap();
-                parent(name, &mut roots, fixture)
+                parent(name, &mut roots, fixture).with_index()
             })
             .collect::<Vec<_>>();
         let worker = gpu.get_or_insert_with(|| device::Worker::start(&active, start, deadline));
@@ -449,7 +450,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
                 if offset >= active[j].map.len() {
                     continue;
                 }
-                screen(&mut active[j], offset, BLOCK.min(width - offset));
+                screen(&mut active[j], offset, BLOCK.min(width - offset), &rt.clock);
                 if last.elapsed() >= Duration::from_millis(500) {
                     rt.gpu = worker.refresh(&active);
                     show(
@@ -466,7 +467,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             }
         }
         for p in &active {
-            save(&format!("results/{}/initial.json", p.name), &p.map);
+            rt.clock.file(
+                &format!("results/{}/initial.json", p.name),
+                serde_json::to_vec(&p.map).unwrap(),
+            );
         }
         let passes = full.then(|| {
             refine(&mut active, deadline, &mut rt, |all, rt| {
@@ -478,13 +482,17 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                save(&format!("results/{}/map.json", p.name), &p.map);
+                rt.clock.file(
+                    &format!("results/{}/map.json", p.name),
+                    serde_json::to_vec(&p.map).unwrap(),
+                );
                 describe(p, passes.as_ref().map(|v| &v[i]))
             })
             .collect::<Vec<_>>();
         let finished = rows.iter().all(|p| p["pending"] == 0);
         if finished {
-            sealed(&path, &json!({"seed":seed,"names":wave,"rows":rows}));
+            rt.clock
+                .wave(&path, &json!({"seed":seed,"names":wave,"rows":rows}));
         }
         done.extend(rows);
         if !finished || fixture {
@@ -494,6 +502,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     if let Some(gpu) = gpu {
         rt.gpu = Some(gpu.finish());
     }
+    rt.clock.finish();
     let hit = Path::new("results/gpu-hit.json").exists();
     let paused = scheduler::stopping() && !hit;
     let phase = if hit {

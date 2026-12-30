@@ -27,16 +27,40 @@ fixture() {
 fixture original
 fixed=(results/deep.json)
 if [[ $stage == level7 ]]; then fixed=(results/*/screen-*.json); fi
-records=(results/*/prefix-*.json)
-n=${#records[@]}
+packs=(results/*/prefixes.bin)
+n=$(jq -r '.runtime.saved' results/summary.json)
 ((n>1))
-sha256sum "${fixed[@]}" "${records[@]}" >all.sha256
+sha256sum "${fixed[@]}" "${packs[@]}" >all.sha256
 fixture replay
 sha256sum --quiet -c all.sha256
 cmp original.audit replay.audit
 jq -e --argjson n "$n" '.runtime | .saved==0 and .replayed==$n' results/summary.json
-mv "${records[0]}" removed.json
-sha256sum "${fixed[@]}" "${records[@]:1}" >kept.sha256
+
+# Leave one hole and migrate a second entry to the old layout.
+node --input-type=module - "${packs[@]}" <<'JS'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+let removed=0
+for(const path of process.argv.slice(2)){
+  const pack=fs.readFileSync(path)
+  const head=pack.subarray(0,8+4*16384)
+  let pos=head.length
+  const keep=[head]
+  for(let id=0;id<16384;id++){
+    const len=head.readUInt32LE(8+4*id)
+    if(!len)continue
+    const raw=pack.subarray(pos,pos+len)
+    pos+=len
+    if(removed<2){
+      head.writeUInt32LE(0,8+4*id)
+      if(removed++)fs.writeFileSync(path.replace('prefixes.bin','prefix-'+String(id).padStart(5,'0')+'.json'),raw)
+    }else keep.push(raw)
+  }
+  fs.writeFileSync(path,Buffer.concat(keep))
+}
+assert.equal(removed,2)
+JS
+sha256sum "${fixed[@]}" results/*/prefix-*.json >kept.sha256
 fixture partial
 sha256sum --quiet -c kept.sha256
 cmp original.audit partial.audit
@@ -47,12 +71,12 @@ jq -e --argjson n "$n" '.runtime | .saved==1 and .replayed==$n-1' results/summar
 "$SS4_CHECKER" --finalize --fixture
 sha256sum --quiet -c results.sha256
 jq -S . results/audit.json | cmp - partial.audit
-cp "${records[0]}" saved-prefix
-printf x >>"${records[0]}"
+cp "${packs[0]}" saved-pack
+printf x >>"${packs[0]}"
 if "$SS4_CHECKER" --finalize --fixture 2>invalid.log; then
-    echo "Damaged prefix accepted" >&2
+    echo "Damaged pack accepted" >&2
     exit 1
 fi
-grep -q 'invalid prefix seal' invalid.log
-mv saved-prefix "${records[0]}"
+grep -q 'invalid prefix pack size' invalid.log
+mv saved-pack "${packs[0]}"
 sha256sum --quiet -c results.sha256

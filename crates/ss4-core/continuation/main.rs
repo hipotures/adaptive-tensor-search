@@ -3,6 +3,7 @@
 mod audit;
 mod cache;
 mod capacity;
+mod checkpoint;
 mod deferred;
 #[cfg(feature = "gpu")]
 mod device;
@@ -63,12 +64,13 @@ struct Counts {
 }
 #[derive(Clone)]
 struct Parent {
+    index: std::sync::Arc<checkpoint::Index>,
     name: String,
     plan: Mixed,
     map: Vec<u8>,
     queue: VecDeque<usize>,
     sat_policy: deferred::Policy,
-    sat_queue: std::collections::BTreeSet<usize>,
+    sat_queue: BTreeMap<usize, Vec<u8>>,
     stats: Counts,
     old: Option<(usize, Vec<usize>)>,
     before: usize,
@@ -166,6 +168,7 @@ impl Parent {
             fs::create_dir_all(format!("results/{name}")).unwrap();
         }
         Self {
+            index: checkpoint::Index::load(&Path::new("results").join(&name)).into(),
             name,
             plan,
             map,
@@ -246,11 +249,10 @@ impl Parent {
         let clock = Instant::now();
         let (t, axis) = self.image(id);
         let hash = fingerprint(&t);
-        let file = format!("results/{}/prefix-{id:05}.json", self.name);
         let inherited = self.map[id] == 8;
-        let existing = Path::new(&file).exists();
+        let existing = self.has_prefix(id);
         let rec: Record = if existing {
-            let r: Record = serde_json::from_value(unseal(&file)).unwrap();
+            let r = self.prefix(id);
             assert_eq!(
                 (&r.name, r.id, r.axis, &r.hash),
                 (&self.name, id, axis, &hash)
@@ -335,7 +337,10 @@ impl Parent {
             self.capacity_ids.push(id);
         }
         if self.sat_policy == deferred::Policy::Deferred && rec.remaining_sat().is_some() {
-            assert!(self.sat_queue.insert(id));
+            assert!(self
+                .sat_queue
+                .insert(id, serde_json::to_vec(rec).unwrap())
+                .is_none());
         }
         self.map[id] = state;
         let c = &mut self.stats;
@@ -501,10 +506,7 @@ fn main() {
         serde_json::from_value(x["checks"].clone()).unwrap()
     } else {
         let rows = evaluate(&work, 17);
-        sealed(
-            path,
-            &json!({"seed":digest(&fs::read("frontier.json").unwrap()),"limit":NODES,"checks":rows}),
-        );
+        runtime.clock.file(path,checkpoint::encode(&json!({"seed":digest(&fs::read("frontier.json").unwrap()),"limit":NODES,"checks":rows})));
         rows
     };
     assert_eq!(front.len(), work.len());

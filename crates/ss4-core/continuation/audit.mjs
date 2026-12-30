@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {prefixes} from './prefixes.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import {execFileSync} from 'node:child_process'
@@ -114,18 +115,15 @@ if(s.parents.some(p=>p.capacity_ids?.length||p.capacity_parent)){
 for(const p of s.parents){
  const base='results/'+p.name+'/'
  const {map:expected,hashes}=sweep?screen(p,base):{map:read('seed/'+p.name+'/map.json')}
- const list=fs.readdirSync(base).filter(x=>x.startsWith('prefix-'))
  const c={reopened:0,repaired:0,resumed:0,deferred:0,attempts:0,checked:0,models:0,limits:0,switched:0,by_switch:0,by_sat:0,sat:0,unknown:0,sat_cuts:0}
  let satLeft=0
  const blocked=[],capacity=[]
  const cuts=()=>expected.filter(v=>v>=1&&v<=4||v===6).length
  assert.equal(p.before,cuts())
- for(const file of list){
-   const rec=unpack(base+file)
+ for(const [,rec] of prefixes(base)){
    const {id,axis,attempts}=rec
    assert.equal(rec.name,p.name)
    if(sweep)assert.equal(rec.hash,hashes[id])
-   assert.equal(file,'prefix-'+String(id).padStart(5,'0')+'.json')
    assert([7,8].includes(expected[id]))
    const warm=expected[id]===8
    if(warm)c.reopened++;else c.resumed++

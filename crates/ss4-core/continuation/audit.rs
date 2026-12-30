@@ -135,7 +135,7 @@ impl Warm {
 
 // Decode directly to typed records. The sealed envelope hashes the exact
 // bytes of the data field, including lexical ordering of numeric string keys.
-fn record(raw: &[u8]) -> Record {
+pub(super) fn record(raw: &[u8]) -> Record {
     let body = raw.strip_prefix(b"{\"data\":").unwrap();
     let (data, tail) = body.split_at(body.len().checked_sub(74).unwrap());
     assert!(
@@ -331,7 +331,7 @@ fn replay_blocked(parents: &[Result<Value, Parent>], reports: &[Value]) {
     }
     parallel(tasks.len(), |i| {
         let (p, id) = tasks[i];
-        let r = record(&fs::read(format!("results/{}/prefix-{id:05}.json", p.name)).unwrap());
+        let r = p.clone().with_index().prefix(id);
         assert_eq!((&r.name, r.id), (&p.name, id));
         assert_ne!(status(&r), 6);
         replay(p, &r);
@@ -361,15 +361,22 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
     let mut capacity_ids = vec![];
     // Give a short tail of fresh parents the remaining workers. Only the
     // coordinator mutates the map and emits rows, in filename order.
-    let prefixes: Vec<_> = files.iter().filter(|s| s.starts_with("prefix-")).collect();
+    let mut prefixes: BTreeSet<_> = p.index.ids().collect();
+    for file in files.iter().filter(|s| s.starts_with("prefix-")) {
+        let id = file[7..]
+            .strip_suffix(".json")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert_eq!(*file, format!("prefix-{id:05}.json"));
+        assert!(prefixes.insert(id), "duplicate prefix");
+    }
+    let prefixes: Vec<_> = prefixes.into_iter().collect();
     let results = parallel_limit(prefixes.len(), workers, |idx| {
-        let file = prefixes[idx];
+        let id = prefixes[idx];
         let mut stats = Counts::default();
         checkpoint();
-        let r = record(&fs::read(format!("{base}/{file}")).unwrap());
-        let id = r.id;
-        assert_eq!(r.name, p.name);
-        assert_eq!(*file, format!("prefix-{id:05}.json"));
+        let r = p.prefix(id);
         assert!(matches!(map[id], 7 | 8));
         if sweep {
             assert_eq!(hashes[id], r.hash);
@@ -615,7 +622,13 @@ pub(super) fn run(fixture: bool) {
         match &parents[i] {
             Ok(report) => report.clone(),
             Err(p) => {
-                let report = parent(p, &rows[i], fixture, warm.as_ref(), per_parent);
+                let report = parent(
+                    &p.clone().with_index(),
+                    &rows[i],
+                    fixture,
+                    warm.as_ref(),
+                    per_parent,
+                );
                 let n = finished.fetch_add(1, Order::Relaxed) + 1;
                 if finalize && n.is_multiple_of(32) {
                     eprintln!("Replayed {n}/{fresh} parents");

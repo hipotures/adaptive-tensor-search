@@ -48,6 +48,7 @@ pkg="$job/source/ats/crates/ss4-core"
 binary=$stage
 if [[ $stage == level7 ]]; then binary=continuation; fi
 cp "$pkg/worker.sh" "$pkg/$binary/audit.mjs" .
+if [[ $binary == continuation ]]; then cp "$pkg/continuation/prefixes.mjs" .; fi
 features=()
 if [[ $stage == continuation && ${SS4_CUDA:-0} == 1 ]]; then
     features=(--features gpu)

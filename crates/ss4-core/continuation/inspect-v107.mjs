@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {prefixes} from './prefixes.mjs'
 import assert from 'node:assert/strict'
 const get=x=>JSON.parse(fs.readFileSync(x))
 const summary=get('results/summary.json'),deep=get('results/deep.json').data.checks
@@ -19,8 +20,7 @@ for(const parent of p){
  const name=parent.name,dir='results/'+name+'/',before=get('seed/'+name+'/map.json'),after=get(dir+'map.json')
  const reasons={},a={},masks={},skipped={},source={},later={}
  let satMS=0
- for(const file of fs.readdirSync(dir).filter(v=>v.startsWith('prefix-'))){
-   const {id,attempts,capacity,prefix_model}=get(dir+file).data
+ for(const [file,{id,attempts,capacity,prefix_model}] of prefixes(dir)){
    const as=attempts.map((t,i)=>{
      tries[i]++
      const models=t.models.length
@@ -42,7 +42,7 @@ for(const parent of p){
      const reason=prefix_model?'Verified prefix model':as.some(x=>x.sat)?'SAT unknown':as.every(x=>x.models)?'Models in all directions':'No decision'
      inc(reasons,reason);inc(a,id%32)
      inc(skipped,as.map(x=>x.mask).join(','))
-     stops.push({name,id,A:id%32,B:id>>5,reason,attempts:as,file:dir+file})
+     stops.push({name,id,A:id%32,B:id>>5,reason,attempts:as,file})
    }
  }
  rows.push({name,reasons,a,skipped,masks,source,later,satMS})

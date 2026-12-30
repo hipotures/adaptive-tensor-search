@@ -1,10 +1,12 @@
 //! Workers own complete prefixes. The coordinator alone updates the maps,
-//! after the checkpoint writer has committed the corresponding record.
+//! handing each fresh record to the segment clock before advancing.
 use super::*;
 use std::sync::{mpsc, Mutex};
 
 #[derive(Default, Serialize)]
 pub struct Runtime {
+    #[serde(skip)]
+    pub clock: checkpoint::Clock,
     pub workers: usize,
     pub tasks: Vec<usize>,
     pub saved: usize,
@@ -23,7 +25,7 @@ fn schedule(
     for i in 0..all.iter().map(|p| p.queue.len()).max().unwrap_or(0) {
         for (j, p) in all.iter().enumerate() {
             if let Some(&id) = p.queue.get(i) {
-                if Path::new(&format!("results/{}/prefix-{id:05}.json", p.name)).exists() {
+                if p.has_prefix(id) {
                     prior.push_back((j, id));
                 } else if select(j, p, id) {
                     new.push_back((j, id));
@@ -73,6 +75,7 @@ pub fn run(
     }
     #[cfg(feature = "gpu")]
     let hit = Path::new("results/gpu-hit.json").exists();
+    rt.clock.finish();
     let paused = stopping() && !hit;
     let phase = if hit {
         "Verified GPU witness"
@@ -130,18 +133,7 @@ pub fn dispatch_selected(
     rt.tasks.resize(rt.workers, 0);
     let mut last = Instant::now();
     std::thread::scope(|scope| {
-        // Bound both memory and the number of uncommitted results at a stop.
-        let (send, write) = mpsc::sync_channel::<(usize, usize, Record, bool, u64)>(2 * workers);
-        let (ack, done) = mpsc::sync_channel(workers);
-        scope.spawn(move || {
-            for (worker, j, r, fresh, ns) in write {
-                if fresh {
-                    let path = format!("results/{}/prefix-{:05}.json", r.name, r.id);
-                    sealed(&path, &serde_json::to_value(&r).unwrap());
-                }
-                ack.send((worker, j, r, fresh, ns)).unwrap();
-            }
-        });
+        let (send, done) = mpsc::sync_channel(2 * workers);
         for worker in 0..workers {
             let tx = send.clone();
             let queue = &jobs;
@@ -154,13 +146,19 @@ pub fn dispatch_selected(
                     };
                     let tick = Instant::now();
                     let (r, fresh) = source[j].compute(id, front, deadline, &leaves[j]);
-                    tx.send((worker, j, r, fresh, tick.elapsed().as_nanos() as u64))
-                        .unwrap();
+                    let ns = tick.elapsed().as_nanos() as u64;
+                    let bytes =
+                        fresh.then(|| checkpoint::encode(&serde_json::to_value(&r).unwrap()));
+                    tx.send((worker, j, r, bytes, ns)).unwrap();
                 }
             });
         }
         drop(send);
-        for (worker, j, r, fresh, ns) in done {
+        for (worker, j, r, bytes, ns) in done {
+            let fresh = bytes.is_some();
+            if let Some(raw) = bytes {
+                rt.clock.prefix(&r, raw);
+            }
             all[j].accept(&r, ns);
             rt.tasks[worker] += 1;
             rt.saved += fresh as usize;

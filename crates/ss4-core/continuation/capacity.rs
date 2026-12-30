@@ -298,7 +298,8 @@ pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value
 pub fn replay(parents: &[Parent]) {
     let summary = read("results/summary.json");
     let mut rows = vec![];
-    for p in parents {
+    for source in parents {
+        let p = &source.clone().with_index();
         let dir = format!("results/{}", p.name);
         let map: Vec<u8> = serde_json::from_value(read(&format!("{dir}/map.json"))).unwrap();
         let data = summary["parents"]
@@ -318,11 +319,10 @@ pub fn replay(parents: &[Parent]) {
             if !matches!(state, 8 | 9) && !saved.contains(&id) {
                 continue;
             }
-            let file = format!("{dir}/prefix-{id:05}.json");
-            if !Path::new(&file).exists() && state == 8 && p.map[id] == 8 {
+            if !p.has_prefix(id) && state == 8 && p.map[id] == 8 {
                 continue;
             }
-            let r: Record = serde_json::from_value(unseal(&file)).unwrap();
+            let r = p.prefix(id);
             let (t, axis) = p.image(id);
             assert_eq!(
                 (&r.name, r.id, r.axis, &r.hash),

@@ -1,0 +1,290 @@
+//! A single monotonic clock spans all passes, parents and waves. Workers
+//! encode records in parallel. Only the timer and final drain publish them.
+use super::*;
+use std::io::{BufWriter, Read};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
+
+const PERIOD: Duration = Duration::from_secs(60);
+const MAGIC: &[u8; 8] = b"SS4PFX01";
+const HEADER: usize = MAGIC.len() + 4 * TOTAL;
+
+pub fn encode(value: &Value) -> Vec<u8> {
+    let mut bytes = br#"{"data":"#.to_vec();
+    serde_json::to_writer(&mut bytes, value).unwrap();
+    let sha = digest(&bytes[8..]);
+    write!(&mut bytes, ",\"sha\":\"{sha}\"}}").unwrap();
+    bytes
+}
+
+// Hold the original inode open across atomic replacements. A running
+// pass always reads the exact snapshot it started with.
+#[derive(Default)]
+pub struct Index {
+    pack: Option<fs::File>,
+    offsets: BTreeMap<usize, (u64, usize)>,
+}
+impl Index {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("prefixes.bin");
+        let mut file = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => panic!("prefix index: {e}"),
+        };
+        let mut header = vec![0; HEADER];
+        file.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..8], MAGIC);
+        let mut pos = HEADER as u64;
+        let mut offsets = BTreeMap::new();
+        for (i, n) in header[8..].chunks_exact(4).enumerate() {
+            let len = u32::from_le_bytes(n.try_into().unwrap()) as usize;
+            if len > 0 {
+                offsets.insert(i, (pos, len));
+                pos += len as u64;
+            }
+        }
+        assert_eq!(
+            pos,
+            file.metadata().unwrap().len(),
+            "invalid prefix pack size"
+        );
+        Self {
+            pack: Some(file),
+            offsets,
+        }
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = usize> + '_ {
+        self.offsets.keys().copied()
+    }
+    fn bytes(&self, id: usize) -> Vec<u8> {
+        let (offset, len) = self.offsets[&id];
+        let mut bytes = vec![0; len];
+        self.pack
+            .as_ref()
+            .unwrap()
+            .read_exact_at(&mut bytes, offset)
+            .unwrap();
+        bytes
+    }
+    fn merge(&self, dir: &Path, updates: BTreeMap<usize, Vec<u8>>) {
+        let mut lengths = vec![0u32; TOTAL];
+        for (&id, &(_, len)) in &self.offsets {
+            lengths[id] = len.try_into().unwrap();
+        }
+        for (&id, bytes) in &updates {
+            lengths[id] = bytes.len().try_into().unwrap();
+        }
+        publish(&dir.join("prefixes.bin"), |out| {
+            out.write_all(MAGIC).unwrap();
+            for len in &lengths {
+                out.write_all(&len.to_le_bytes()).unwrap();
+            }
+            for (id, len) in lengths.into_iter().enumerate() {
+                if let Some(bytes) = updates.get(&id) {
+                    out.write_all(bytes).unwrap();
+                } else if len != 0 {
+                    out.write_all(&self.bytes(id)).unwrap();
+                }
+            }
+        });
+    }
+}
+impl Parent {
+    // Limit live file descriptors to active search or audit tasks.
+    pub fn with_index(mut self) -> Self {
+        self.index = Index::load(&Path::new("results").join(&self.name)).into();
+        self
+    }
+    pub fn has_prefix(&self, id: usize) -> bool {
+        self.index.offsets.contains_key(&id)
+            || Path::new(&format!("results/{}/prefix-{id:05}.json", self.name)).exists()
+    }
+    pub fn prefix(&self, id: usize) -> Record {
+        let bytes = if self.index.offsets.contains_key(&id) {
+            self.index.bytes(id)
+        } else {
+            fs::read(format!("results/{}/prefix-{id:05}.json", self.name)).unwrap()
+        };
+        let r = audit::record(&bytes);
+        assert_eq!((&r.name, r.id), (&self.name, id));
+        r
+    }
+}
+
+// Temporary files are invisible to the legacy prefix and screen readers.
+fn publish(path: &Path, write: impl FnOnce(&mut BufWriter<fs::File>)) {
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp",
+        path.file_name().unwrap().to_str().unwrap()
+    ));
+    let mut out = BufWriter::with_capacity(256 * 1024, fs::File::create(&tmp).unwrap());
+    write(&mut out);
+    out.flush().unwrap();
+    out.get_ref().sync_all().unwrap();
+    drop(out);
+    fs::rename(tmp, path).unwrap();
+}
+
+#[derive(Default)]
+struct Batch {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    prefixes: BTreeMap<PathBuf, BTreeMap<usize, Vec<u8>>>,
+    waves: BTreeMap<PathBuf, Vec<u8>>,
+}
+fn sync(path: &Path) {
+    fs::File::open(path).unwrap().sync_all().unwrap();
+}
+impl Batch {
+    fn flush(self, root: &Path) {
+        let mut dirs = std::collections::BTreeSet::new();
+        // Screens (including the selected plan at offset zero) precede
+        // their prefixes. Only durable prerequisites may justify a wave.
+        for (path, bytes) in self.files {
+            publish(&path, |out| out.write_all(&bytes).unwrap());
+            dirs.insert(path.parent().unwrap().to_owned());
+        }
+        // Persist screen renames before making a pack visible on restart.
+        for dir in dirs.iter() {
+            sync(dir);
+        }
+        dirs.clear();
+        for (dir, updates) in self.prefixes {
+            Index::load(&dir).merge(&dir, updates);
+            dirs.insert(dir);
+        }
+        for dir in dirs {
+            sync(&dir);
+        }
+        for log in ["starts.jsonl", "cuda.jsonl"] {
+            let path = root.join(log);
+            if path.exists() {
+                sync(&path);
+            }
+        }
+        sync(root);
+        for (path, bytes) in self.waves {
+            publish(&path, |out| out.write_all(&bytes).unwrap());
+            // Keep the published waves a contiguous prefix even on power loss.
+            sync(root);
+        }
+    }
+}
+
+pub struct Clock {
+    pending: Arc<Mutex<Batch>>,
+    stop: mpsc::Sender<()>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+impl Default for Clock {
+    fn default() -> Self {
+        Self::start("results".into())
+    }
+}
+impl Clock {
+    fn start(root: PathBuf) -> Self {
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let work = pending.clone();
+        let (stop, rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut last = Instant::now();
+            loop {
+                let drain = match rx.recv_timeout(PERIOD.saturating_sub(last.elapsed())) {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => false,
+                    Ok(()) => true,
+                };
+                let batch = std::mem::take(&mut *work.lock().unwrap());
+                last = Instant::now();
+                batch.flush(&root);
+                if drain {
+                    return;
+                }
+            }
+        });
+        Self {
+            pending,
+            stop,
+            writer: Some(writer),
+        }
+    }
+    fn batch(&self) -> std::sync::MutexGuard<'_, Batch> {
+        assert!(
+            !self.writer.as_ref().unwrap().is_finished(),
+            "checkpoint writer failed"
+        );
+        self.pending.lock().unwrap()
+    }
+    pub fn file(&self, path: &str, bytes: Vec<u8>) {
+        self.batch().files.insert(path.into(), bytes);
+    }
+    pub fn prefix(&self, r: &Record, bytes: Vec<u8>) {
+        let dir = PathBuf::from("results").join(&r.name);
+        let legacy = dir.join(format!("prefix-{:05}.json", r.id));
+        if legacy.try_exists().unwrap() {
+            self.batch().files.insert(legacy, bytes);
+        } else {
+            self.batch()
+                .prefixes
+                .entry(dir)
+                .or_default()
+                .insert(r.id, bytes);
+        }
+    }
+    pub fn wave(&self, path: &str, data: &Value) {
+        let bytes = encode(data);
+        self.batch().waves.insert(path.into(), bytes);
+    }
+    pub fn finish(&mut self) {
+        let _ = self.stop.send(());
+        self.writer.take().unwrap().join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sandbox(label: &str) -> PathBuf {
+        let p = env::temp_dir().join(format!("ss4-{label}-{}", std::process::id()));
+        fs::create_dir(&p).unwrap();
+        p
+    }
+    #[test]
+    fn data_volume_never_triggers_a_checkpoint() {
+        assert_eq!(PERIOD, Duration::from_secs(60));
+        let root = sandbox("clock");
+        let mut clock = Clock::start(root.clone());
+        let target = root.join("map.json");
+        let wave = root.join("wave-00000.json");
+        for i in 0..10000 {
+            clock.file(target.to_str().unwrap(), serde_json::to_vec(&i).unwrap());
+        }
+        clock.wave(wave.to_str().unwrap(), &json!({"pending":0}));
+        assert!(!wave.exists() && !target.exists());
+        clock.finish();
+        assert_eq!(read(target.to_str().unwrap()), 9999);
+        assert_eq!(unseal(wave.to_str().unwrap())["pending"], 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn sparse_merge_preserves_seals_holes_and_live_readers() {
+        let dir = sandbox("merge");
+        let a = encode(&json!({"id":4,"sat":[]}));
+        let b = encode(&json!({"id":TOTAL-1}));
+        let c = encode(&json!({"id":4,"sat":["unknown"]}));
+        Index::default().merge(
+            &dir,
+            BTreeMap::from([(4, a.clone()), (TOTAL - 1, b.clone())]),
+        );
+        let first = Index::load(&dir);
+        first.merge(&dir, BTreeMap::from([(4, c.clone())]));
+        let second = Index::load(&dir);
+        assert_eq!(first.bytes(4), a);
+        assert_eq!(second.bytes(4), c);
+        assert_eq!(second.bytes(TOTAL - 1), b);
+        assert_eq!(second.ids().collect::<Vec<_>>(), [4, TOTAL - 1]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
