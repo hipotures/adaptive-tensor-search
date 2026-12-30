@@ -6,7 +6,16 @@ use reduce::mixed::{sample_index, small_rank_count};
 
 pub const NODES: usize = 65536;
 pub const SAT_MS: u64 = 500;
-pub const THREADS: usize = 12;
+pub fn threads() -> usize {
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        if Path::new("level7.json").exists() {
+            16
+        } else {
+            12
+        }
+    })
+}
 pub const EXTRA: usize = 2;
 pub fn tree() -> ReductionTree {
     ReductionTree {
@@ -102,7 +111,7 @@ pub fn fingerprint(t: &TensorF2) -> String {
 pub fn evaluate(items: &[(usize, TensorF2)], goal: usize) -> Vec<Row> {
     std::thread::scope(|scope| {
         let jobs = items
-            .chunks(items.len().div_ceil(THREADS).max(1))
+            .chunks(items.len().div_ceil(threads()).max(1))
             .map(|slice| {
                 scope.spawn(move || {
                     slice
@@ -238,7 +247,7 @@ pub fn solve_remaining(plan: &Mixed, attempt: &mut Attempt, goal: usize, deadlin
         }
         let t = plan.child(i).unwrap();
         assert_eq!(tensor(&t), attempt.witnesses[&i]);
-        let s = confirm(&t, goal, i, SAT_MS, THREADS);
+        let s = confirm(&t, goal, i, SAT_MS, threads());
         let excluded = s.excluded();
         attempt.sat.push(s);
         if !excluded {

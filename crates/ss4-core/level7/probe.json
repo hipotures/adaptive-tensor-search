@@ -1,0 +1,785 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "EXPID",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Level 7 · Three residual orbits",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 10,
+    "budget_s": 600
+  },
+  "title": "SS4 · Level 7 · 11,068 remaining parents",
+  "description": "Continuation from v10.3 with ten later parent exclusions inherited separately. Each wave takes one pivot per available orbit. A complete grid or a verified parent implication closes a pivot. Cell models are local. Only CUDA walks on original residuals can supply a full witness here. Counts include prior waves. GPU counters and new files refer to this run.",
+  "datasets": [
+    {
+      "id": "matrix",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "a",
+          "label": "A image",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "n",
+          "label": "Unresolved B prefixes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "device",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "orbit",
+          "label": "CUDA orbit",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "best",
+          "label": "Best verified full rank",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "current",
+          "label": "Latest minimum full rank",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "flips",
+          "label": "CUDA flips",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "ranks",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "best",
+          "label": "Best verified",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "current",
+          "label": "Current minimum",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "metrics",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "closed",
+          "label": "New parents excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "completed",
+          "label": "Parents processed",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "remaining",
+          "label": "Parents to process",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "screened",
+          "label": "AB images screened",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "AB cells excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "deferred",
+          "label": "Processed cells without exclusion",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "proofs",
+          "label": "Nested parent exclusions",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "checked",
+          "label": "B leaf checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "capacity",
+          "label": "Prefix capacity cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "SAT checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "saved",
+          "label": "New prefix records",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "detail",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "phase",
+          "label": "Status",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "size",
+          "label": "Grid size",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "before",
+          "label": "Direct cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "left",
+          "label": "Pending",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "open",
+          "label": "Without cut",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "capacity",
+          "label": "Multiplicity",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "SAT",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "Inconclusive",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "completed",
+          "label": "Processed",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "screened",
+          "label": "Screened",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "gpuorbit",
+      "kind": "kpi",
+      "title": "CUDA orbit",
+      "datasets": [
+        "device"
+      ],
+      "field": "orbit",
+      "reduce": "last"
+    },
+    {
+      "id": "gpubest",
+      "kind": "kpi",
+      "title": "Best verified full rank",
+      "datasets": [
+        "device"
+      ],
+      "field": "best",
+      "reduce": "last"
+    },
+    {
+      "id": "gpucurrent",
+      "kind": "kpi",
+      "title": "Latest minimum full rank",
+      "datasets": [
+        "device"
+      ],
+      "field": "current",
+      "reduce": "last"
+    },
+    {
+      "id": "gpuflips",
+      "kind": "kpi",
+      "title": "CUDA flips",
+      "datasets": [
+        "device"
+      ],
+      "field": "flips",
+      "reduce": "last"
+    },
+    {
+      "id": "rankPlot",
+      "title": "Full rank on CUDA · target 31 · sampled after each batch",
+      "kind": "chart",
+      "datasets": [
+        "ranks"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "Seconds"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Best verified full rank",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "best"
+            },
+            "step": "end",
+            "showSymbol": true
+          },
+          {
+            "name": "Latest minimum full rank",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "current"
+            },
+            "step": "end",
+            "showSymbol": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "atlas",
+      "title": "Active wave · B images without an exclusion per A image · last snapshot",
+      "kind": "chart",
+      "datasets": [
+        "matrix"
+      ],
+      "option": {
+        "grid": {
+          "bottom": 75
+        },
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "category"
+        },
+        "visualMap": {
+          "dimension": 2,
+          "min": 0,
+          "max": 512,
+          "orient": "horizontal",
+          "left": "center",
+          "bottom": 0
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "a",
+              "y": "parent",
+              "value": "n"
+            },
+            "label": {
+              "show": false
+            },
+            "progressive": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "parents",
+      "kind": "table",
+      "title": "Most recent 12 parents · pending includes unscreened cells",
+      "datasets": [
+        "detail"
+      ]
+    },
+    {
+      "id": "phase",
+      "kind": "kpi",
+      "title": "Phase",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "phase",
+      "reduce": "last"
+    },
+    {
+      "id": "closed",
+      "kind": "kpi",
+      "title": "New parents excluded",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "closed",
+      "reduce": "last"
+    },
+    {
+      "id": "completed",
+      "kind": "kpi",
+      "title": "Parents processed",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "completed",
+      "reduce": "last"
+    },
+    {
+      "id": "remaining",
+      "kind": "kpi",
+      "title": "Parents to process",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "remaining",
+      "reduce": "last"
+    },
+    {
+      "id": "screened",
+      "kind": "kpi",
+      "title": "AB images screened",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "screened",
+      "reduce": "last"
+    },
+    {
+      "id": "cuts",
+      "kind": "kpi",
+      "title": "AB cells excluded",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "cuts",
+      "reduce": "last"
+    },
+    {
+      "id": "deferred",
+      "kind": "kpi",
+      "title": "Processed cells without exclusion",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "deferred",
+      "reduce": "last"
+    },
+    {
+      "id": "proofs",
+      "kind": "kpi",
+      "title": "Nested parent exclusions",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "proofs",
+      "reduce": "last"
+    },
+    {
+      "id": "checked",
+      "kind": "kpi",
+      "title": "B leaf checks",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "checked",
+      "reduce": "last"
+    },
+    {
+      "id": "capacity",
+      "kind": "kpi",
+      "title": "Prefix capacity cuts",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "capacity",
+      "reduce": "last"
+    },
+    {
+      "id": "sat",
+      "kind": "kpi",
+      "title": "SAT checks",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "sat",
+      "reduce": "last"
+    },
+    {
+      "id": "saved",
+      "kind": "kpi",
+      "title": "New prefix records",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "saved",
+      "reduce": "last"
+    },
+    {
+      "id": "progress",
+      "title": "Parents · cumulative",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "Seconds"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Parents processed",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "completed"
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "solid"
+            }
+          },
+          {
+            "name": "New parents excluded",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "closed"
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "dashed"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "cells",
+      "title": "AB images · cumulative",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "Seconds"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "AB images screened",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "screened"
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "solid"
+            }
+          },
+          {
+            "name": "AB cells excluded",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "cuts"
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "dashed"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "Level 7 · conditional on inherited exclusions",
+      "panels": [
+        {
+          "title": "Queue",
+          "columns": 4,
+          "widgets": [
+            "phase",
+            "closed",
+            "completed",
+            "remaining",
+            "screened",
+            "cuts",
+            "deferred",
+            "proofs",
+            "checked",
+            "capacity",
+            "sat",
+            "saved"
+          ]
+        },
+        {
+          "title": "Coverage",
+          "columns": 2,
+          "widgets": [
+            "progress",
+            "cells"
+          ]
+        },
+        {
+          "title": "Unprojected residuals · 4096 walkers",
+          "columns": 4,
+          "widgets": [
+            "gpuorbit",
+            "gpubest",
+            "gpucurrent",
+            "gpuflips"
+          ]
+        },
+        {
+          "title": "Full rank",
+          "columns": 1,
+          "widgets": [
+            "rankPlot"
+          ]
+        },
+        {
+          "title": "Orbit and pivot detail",
+          "columns": 1,
+          "widgets": [
+            "parents",
+            "atlas"
+          ]
+        }
+      ]
+    }
+  ]
+}

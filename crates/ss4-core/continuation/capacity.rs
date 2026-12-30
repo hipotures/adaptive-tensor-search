@@ -153,7 +153,7 @@ fn cell(plan: &Mixed, i: usize, j: usize) -> usize {
 
 /// The proof refers to the current map. Never backfill any missing cells.
 pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
-    assert_eq!(map.len(), TOTAL);
+    assert_eq!(map.len(), plan.branches());
     let remaining = map.iter().filter(|&&s| !cut(s)).count();
     if remaining == 0 || remaining > 64 {
         return None;
@@ -161,7 +161,11 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
     let first = plan.first()?;
     assert_eq!(
         first.branches(),
-        if plan.stages()[0].0 == 0 { 32 } else { 512 }
+        if plan.stages()[0].0 == 0 {
+            32
+        } else {
+            plan.branches() / 32
+        }
     );
     let mut outer = Capacity::new(&first, 20)?;
     for i in 0..first.branches() {

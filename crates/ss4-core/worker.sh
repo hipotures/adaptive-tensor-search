@@ -14,6 +14,10 @@ case $stage in
         export SECONDS_LIMIT=3600
         args=(--run)
         ;;
+    level7)
+        taskset -cp 0-15 "$" >affinity.log
+        if [[ -d resume ]]; then cp -a --reflink=auto resume results; fi
+        ;;
     adaptive|sample|continuation)
         taskset -cp 0-5,8-13 "$$" >affinity.log
         if [[ -d resume ]]; then cp -r resume results; fi
@@ -30,7 +34,7 @@ if [[ -d results ]]; then
     if command -v node >/dev/null; then
         if ((rc == 0)) || [[ $stage == hybrid && $rc == 75 ]]; then
             node audit.mjs >results/audit.log || rc=$?
-            if [[ $stage == sample || $stage == continuation ]]; then
+            if [[ $stage == sample || $stage == continuation || $stage == level7 ]]; then
                 mv results/audit.log results/audit.json
             fi
         fi

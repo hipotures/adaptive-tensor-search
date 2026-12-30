@@ -8,8 +8,8 @@ nodus=$(realpath "$ats/../nodus")
 stage=${1:-}
 case "$stage" in
     hybrid) [[ $# == 1 || $# == 2 ]] ;;
-    diag|compare|adaptive|sample|continuation) [[ $# == 2 ]] ;;
-    *) echo "Usage: $0 hybrid [stopped-job] | {diag|compare|adaptive|sample|continuation} previous-job" >&2; exit 64 ;;
+    diag|compare|adaptive|sample|continuation|level7) [[ $# == 2 ]] ;;
+    *) echo "Usage: $0 hybrid [stopped-job] | {diag|compare|adaptive|sample|continuation|level7} previous-job" >&2; exit 64 ;;
 esac
 verify() (
     cd "$1"
@@ -37,12 +37,30 @@ mkdir -p source/{ats,nodus} isolated/spool
 git -C "$ats" archive HEAD crates/ss4-core crates/fmm | tar -x -C source/ats
 git -C "$nodus" archive "$rev" src Cargo.toml Cargo.lock README.md LICENSE | tar -x -C source/nodus
 pkg="$job/source/ats/crates/ss4-core"
-cp "$pkg/worker.sh" "$pkg/$stage/audit.mjs" .
+binary=$stage
+if [[ $stage == level7 ]]; then binary=continuation; fi
+cp "$pkg/worker.sh" "$pkg/$binary/audit.mjs" .
 features=()
 if [[ $stage == continuation && ${SS4_CUDA:-0} == 1 ]]; then
     features=(--features gpu)
 fi
 case "$stage" in
+    level7)
+        features=(--features gpu)
+        if [[ $(cat "$prev/stage") == level7 ]]; then
+            [[ ! -e "$prev/results/witness.json" ]]
+            jq -e '(.phase=="Paused" or .phase=="Time budget reached") and .fixture==false' "$prev/results/summary.json"
+            cp "$prev/level7.json" .
+            cp -a --reflink=auto "$prev/results" resume
+        else
+            [[ $(cat "$prev/stage") == continuation ]]
+            verify "${SS4_V103:?set SS4_V103 to the original hybrid checkpoint}"
+            verify "${SS4_V105:?set SS4_V105 to the single-parent archive}"
+            (cd "$prev"; node audit.mjs | cmp - results/audit.json)
+            node "$pkg/level7/queue.mjs" "$SS4_V103" "$SS4_V105" "$prev"
+        fi
+        cp level7.json isolated/
+        ;;
     hybrid)
         features=(--features gpu)
         if [[ -n ${prev:-} ]]; then
@@ -91,10 +109,10 @@ export CARGO_TARGET_DIR="$here/target/snapshot"
     fi
 } >provenance.txt
 (cd "$pkg/reference"; node verify-tables.mjs)
-(cd "$pkg"; cargo build --offline --locked --release "${features[@]}" --bin "ss4-$stage")
-cp "$CARGO_TARGET_DIR/release/ss4-$stage" checker
+(cd "$pkg"; cargo build --offline --locked --release "${features[@]}" --bin "ss4-$binary")
+cp "$CARGO_TARGET_DIR/release/ss4-$binary" checker
 if [[ -f resume.bin ]]; then ./checker --inspect resume.bin; fi
-if [[ $stage == continuation ]]; then ./checker --validate-only; fi
+if [[ $binary == continuation ]]; then ./checker --validate-only; fi
 for f in reductions.json baseline.jsonl selected.json policy.json sample.json; do
     if [[ -f $f ]]; then cp "$f" isolated/; fi
 done

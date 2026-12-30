@@ -23,21 +23,78 @@ function model(t,terms,cap=17){
  }
  assert.deepEqual(t.bits,x)
 }
-const s=read('results/summary.json'),old=read('seed/summary.json'),refs=read('frontier.json').frontier
+const sweep=fs.existsSync('level7.json')
+const s=read('results/summary.json')
+const cut=r=>['h','flattening','koszul','centroid','quotient'].includes(r.reason)
+let refs=[],deep
+if(sweep){
+ const queue=read('level7.json')
+ assert.equal(s.seed,sha(fs.readFileSync('level7.json')))
+ assert.equal(s.fixture,process.argv.includes('--fixture'))
+ assert.equal(s.queued,11068)
+ const names=queue.waves.flat()
+ assert.equal(names.length,s.queued)
+ assert.equal(new Set([...queue.excluded,...names]).size,11078)
+ assert.deepEqual(s.parents.map(p=>p.name),names.slice(0,s.parents.length))
+ let first=0
+ for(const [i,wave] of queue.waves.entries()){
+   if(first>=s.parents.length)break
+   const rows=s.parents.slice(first,first+wave.length)
+   assert.equal(rows.length,wave.length)
+   if(rows.every(p=>p.pending===0)){
+     const data=unpack('results/wave-'+String(i).padStart(5,'0')+'.json')
+     assert.deepEqual(data,{seed:s.seed,names:wave,rows})
+   }else assert.equal(first+wave.length,s.parents.length)
+   first+=wave.length
+ }
+}else{
+const old=read('seed/summary.json'); refs=read('frontier.json').frontier
 assert.equal(s.fixture,old.fixture)
 assert.equal(s.fixture,process.argv.includes('--fixture'))
 assert.deepEqual(s.parents.map(p=>p.name),old.parents.map(p=>p.name))
-const deep=unpack('results/deep.json')
+deep=unpack('results/deep.json')
 assert.equal(deep.seed,sha(fs.readFileSync('frontier.json')))
 assert.equal(deep.limit,65536)
 assert.equal(deep.checks.length,refs.length)
 if(!s.fixture)assert.equal(refs.length,26)
-const cut=r=>['h','flattening','koszul','centroid','quotient'].includes(r.reason)
 assert.equal(s.dfs_cuts,deep.checks.filter(cut).length)
 assert.equal(s.dfs_models,deep.checks.filter(r=>r.model).length)
 for(const [i,r] of deep.checks.entries()){
  assert.equal(r.id,i)
  if(r.model)model(refs[i].tensor,r.model)
+}
+}
+function screen(p,base){
+ assert([8192,16384].includes(p.size))
+ assert.equal(p.size,2**(p.stages[0][2]+p.stages[1][2]))
+ const map=Array(p.size).fill(0), hashes=[]
+ for(const file of fs.readdirSync(base).filter(x=>x.startsWith('screen-'))){
+   const {spec,rows}=unpack(base+file)
+   const {offset,count}=spec
+   assert.equal(file,'screen-'+String(offset).padStart(5,'0')+'.json')
+   assert.equal(offset%1024,0)
+   assert.equal(count,s.fixture?64:1024)
+   assert.deepEqual(spec,{offset,count,nodes:16384,stages:p.stages,name:p.name})
+   assert.equal(rows.length,count)
+   for(const [id,state,reason,nodes,hash,w] of rows){
+      assert(id>=offset&&id<offset+count&&map[id]===0)
+      assert(nodes<=16384)
+      assert.equal(cut({reason}),state===1)
+      if(state===5){
+        assert.equal(reason,'model')
+        assert.equal(sha(canonical(w[0])),hash)
+        model(w[0],w[1],18)
+      }else{
+        assert.equal(w,null)
+        assert(state===1||([7,10].includes(state)&&['nodes','light','gap','dims'].includes(reason)))
+      }
+      map[id]=state
+      hashes[id]=hash
+   }
+ }
+ assert.deepEqual(map,read(base+'initial.json'))
+ for(const [v,k] of [[5,'direct_models'],[0,'unscreened'],[10,'unsupported']])assert.equal(map.filter(x=>x===v).length,p[k])
+ return {map,hashes}
 }
 const report=[]
 // Replay saved inferences on regenerated tensors, including every tighter
@@ -48,16 +105,17 @@ if(s.parents.some(p=>p.capacity_ids?.length||p.capacity_parent)){
 }
 for(const p of s.parents){
  const base='results/'+p.name+'/'
- const expected=read('seed/'+p.name+'/map.json')
+ const {map:expected,hashes}=sweep?screen(p,base):{map:read('seed/'+p.name+'/map.json')}
  const list=fs.readdirSync(base).filter(x=>x.startsWith('prefix-'))
  const c={reopened:0,repaired:0,resumed:0,deferred:0,attempts:0,checked:0,models:0,limits:0,switched:0,by_switch:0,by_sat:0,sat:0,unknown:0,sat_cuts:0}
  const blocked=[],capacity=[]
- const cuts=()=>expected.filter(v=>v>0&&v<=6).length
+ const cuts=()=>expected.filter(v=>v>=1&&v<=4||v===6).length
  assert.equal(p.before,cuts())
  for(const file of list){
    const rec=unpack(base+file)
    const {id,axis,attempts}=rec
    assert.equal(rec.name,p.name)
+   if(sweep)assert.equal(rec.hash,hashes[id])
    assert.equal(file,'prefix-'+String(id).padStart(5,'0')+'.json')
    assert([7,8].includes(expected[id]))
    const warm=expected[id]===8
@@ -141,8 +199,11 @@ for(const p of s.parents){
  assert.deepEqual(expected,read(base+'map.json'))
  assert.equal(cuts(),p.cuts)
  assert.deepEqual(capacity.sort((a,b)=>a-b),[...(p.capacity_ids??[])].sort((a,b)=>a-b))
- assert.equal(p.phase==='Closed',p.cuts===16384||!!p.capacity_parent)
- if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
+ assert.equal(p.phase==='Closed',p.cuts===(p.size??16384)||!!p.capacity_parent)
+ if(sweep){
+   assert.equal(p.pending,expected.filter(x=>x===0||x===7).length)
+   assert.equal(p.cuts+p.pending+c.deferred+p.direct_models+p.unsupported,p.size)
+ }else if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
  report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,blocked,...c})
 }
 
@@ -151,8 +212,8 @@ if (s.runtime) {
  const rt=s.runtime
  assert.equal(rt.tasks.length,rt.workers)
  const processed=report.reduce((n,p)=>n+p.reopened+p.resumed,0)
- assert.equal(rt.saved+rt.replayed,processed)
- assert.equal(rt.tasks.reduce((n,x)=>n+x,0),processed)
+ assert.equal(rt.saved+rt.replayed+(s.prior_records??0),processed)
+ assert.equal(rt.tasks.reduce((n,x)=>n+x,0),rt.saved+rt.replayed)
  if(rt.gpu){
    const lines=name=>fs.readFileSync('results/'+name+'.jsonl','utf8').trim().split('\n').map(x=>JSON.parse(x))
    const starts=lines('starts'),events=lines('cuda').slice(-rt.gpu.batches)

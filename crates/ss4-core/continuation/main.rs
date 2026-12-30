@@ -4,6 +4,9 @@ mod capacity;
 #[cfg(feature = "gpu")]
 mod device;
 mod display;
+#[cfg(feature = "gpu")]
+#[path = "../level7/run.rs"]
+mod level7;
 mod scheduler;
 use nodus::tensor_f2::{
     centroid,
@@ -166,7 +169,7 @@ impl Parent {
         let j = if self.plan.stages()[0].0 == 0 {
             id
         } else {
-            id % 32 * 512 + id / 32
+            id % 32 * (self.plan.branches() / 32) + id / 32
         };
         let (t, perm) = self.plan.image(j).unwrap();
         (t, perm.iter().position(|&x| x == 1).unwrap())
@@ -341,7 +344,7 @@ impl Parent {
         } else {
             None
         };
-        let phase = if cuts == TOTAL || nested.is_some() {
+        let phase = if cuts == self.plan.branches() || nested.is_some() {
             "Closed"
         } else if self.queue.is_empty() {
             "Open"
@@ -403,6 +406,11 @@ fn main() {
         }
         signal(15, stop);
         signal(2, stop);
+    }
+    #[cfg(feature = "gpu")]
+    if Path::new("level7.json").exists() {
+        level7::run(start, deadline, fixture, replay);
+        return;
     }
     let source = read("seed/summary.json");
     assert_eq!(source["fixture"], fixture);

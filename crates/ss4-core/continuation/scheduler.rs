@@ -32,7 +32,7 @@ fn schedule(all: &[Parent]) -> VecDeque<(usize, usize)> {
     prior
 }
 
-fn stopping() -> bool {
+pub fn stopping() -> bool {
     STOP.load(Ordering::Relaxed) || Path::new(".a2/stop").exists() || Path::new("STOP").exists()
 }
 
@@ -44,13 +44,69 @@ pub fn run(
     rt: &mut Runtime,
     view: &mut display::View,
 ) {
-    let jobs = Mutex::new(schedule(all));
-    let inputs = all.to_vec();
-    let workers = THREADS.min(jobs.lock().unwrap().len()).max(1);
-    rt.workers = workers;
-    rt.tasks = vec![0; workers];
     #[cfg(feature = "gpu")]
     let gpu = device::Worker::start(all, start, deadline);
+    dispatch(all, front, deadline, rt, |all, rt| {
+        #[cfg(feature = "gpu")]
+        {
+            rt.gpu = gpu.refresh(all);
+        }
+        emit(
+            all,
+            start,
+            "running",
+            false,
+            view,
+            front,
+            "Parallel prefixes",
+            rt,
+        );
+    });
+    #[cfg(not(feature = "gpu"))]
+    let hit = false;
+    #[cfg(feature = "gpu")]
+    {
+        rt.gpu = Some(gpu.finish());
+    }
+    #[cfg(feature = "gpu")]
+    let hit = Path::new("results/gpu-hit.json").exists();
+    let paused = stopping() && !hit;
+    let phase = if hit {
+        "Verified GPU witness"
+    } else if paused {
+        "Paused"
+    } else if all.iter().any(|p| !p.queue.is_empty()) {
+        "Budget reached"
+    } else {
+        "Finished"
+    };
+    emit(
+        all,
+        start,
+        if paused { "interrupted" } else { "completed" },
+        true,
+        view,
+        front,
+        phase,
+        rt,
+    );
+    if paused {
+        std::process::exit(75)
+    }
+}
+
+pub fn dispatch(
+    all: &mut [Parent],
+    front: &[Row],
+    deadline: Instant,
+    rt: &mut Runtime,
+    mut report: impl FnMut(&[Parent], &mut Runtime),
+) {
+    let jobs = Mutex::new(schedule(all));
+    let inputs = all.to_vec();
+    let workers = threads().min(jobs.lock().unwrap().len()).max(1);
+    rt.workers = rt.workers.max(workers);
+    rt.tasks.resize(rt.workers, 0);
     let mut last = Instant::now();
     std::thread::scope(|scope| {
         // Bound both memory and the number of uncommitted results at a stop.
@@ -88,53 +144,9 @@ pub fn run(
             rt.saved += fresh as usize;
             rt.replayed += (!fresh) as usize;
             if last.elapsed() >= Duration::from_millis(300) {
-                #[cfg(feature = "gpu")]
-                {
-                    rt.gpu = gpu.refresh(all);
-                }
-                emit(
-                    all,
-                    start,
-                    "running",
-                    false,
-                    view,
-                    front,
-                    "Parallel prefixes",
-                    rt,
-                );
+                report(all, rt);
                 last = Instant::now();
             }
         }
     });
-    #[cfg(not(feature = "gpu"))]
-    let hit = false;
-    #[cfg(feature = "gpu")]
-    {
-        rt.gpu = Some(gpu.finish());
-    }
-    #[cfg(feature = "gpu")]
-    let hit = Path::new("results/gpu-hit.json").exists();
-    let paused = stopping() && !hit;
-    let phase = if hit {
-        "Verified GPU witness"
-    } else if paused {
-        "Paused"
-    } else if all.iter().any(|p| !p.queue.is_empty()) {
-        "Budget reached"
-    } else {
-        "Finished"
-    };
-    emit(
-        all,
-        start,
-        if paused { "interrupted" } else { "completed" },
-        true,
-        view,
-        front,
-        phase,
-        rt,
-    );
-    if paused {
-        std::process::exit(75)
-    }
 }

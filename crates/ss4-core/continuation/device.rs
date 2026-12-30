@@ -21,7 +21,7 @@ fn guides(all: &[Parent]) -> Vec<guide::Guide> {
         .map(|p| p.stats.resumed + p.stats.reopened)
         .sum::<usize>();
     for p in all {
-        if p.queue.is_empty() && p.stats.deferred == 0 {
+        if p.queue.is_empty() && p.stats.deferred == 0 && !p.map.contains(&0) {
             continue;
         }
         let (orbit, pivot) = p.name.split_once('-').unwrap();
@@ -98,7 +98,11 @@ impl Worker {
                 };
                 let until = deadline
                     .min(Instant::now() + Duration::from_millis(if fixture { 80 } else { 5000 }));
-                let seed = 0x7a00_0000_0000_0000 + slot;
+                let seed = if Path::new("level7.json").exists() {
+                    0x7a07_0000_0000_0000
+                } else {
+                    0x7a00_0000_0000_0000
+                } + slot;
                 let slice = run_slice(&plan, &mut seen, seed, until, &flag, slot, start, 0);
                 if let Some(terms) = &slice.hit {
                     save("results/witness.json", terms);
@@ -137,7 +141,10 @@ impl Worker {
             );
         }
         let mut state = self.state.lock().unwrap();
-        state.guides = guides(all);
+        let next = guides(all);
+        if !next.is_empty() {
+            state.guides = next;
+        }
         state.latest.clone()
     }
     pub fn finish(mut self) -> Value {

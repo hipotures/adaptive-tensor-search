@@ -76,3 +76,21 @@ Use `SS4_CUDA=1 ./prepare.sh continuation /absolute/path/to/sample-job` for the 
 A dedicated GPU thread rotates among the unprojected SS4 residuals for parents with pending or deferred cells. Every batch uses 4096 walkers for up to five seconds. Fresh starts use the current CPU pivot list and random perturbations. The CPU never consumes negative GPU evidence. Each launch checks the best residual rank against 22. A hit is restored with the nine fixed terms and checked against the full tensor before being saved. The CPU finishes in-flight records and drains the writer. GPU work ends at the search deadline, a verified hit, a stop or exhaustion of the CPU queue.
 
 Inspect results/starts.jsonl, results/cuda.jsonl and the runtime object in results/summary.json. GPU ranks in Visualis include the fixed terms. The latest minimum is a snapshot of the active walkers. The best is cumulative for this execution. A witness is also checked coefficient by coefficient by the JavaScript audit.
+
+## Level 7 sweep
+
+The level7 stage of ss4-continuation takes the open pivot cursors from the pinned v10.3 hybrid checkpoint. Of 11,078 open parents, one was closed in v10.5 and nine by the phase 2 run. The queue inherits these ten conditional exclusions. It orders the remaining 11,068 names deterministically by a hash within each orbit. Each wave selects one parent from each nonempty orbit. Its coverage does not change the original hybrid checkpoint or the separate SAT partition.
+
+Set CUDA_HOME and FMM_PREBUILT_GPU_LIB as above. Prepare the first run with the three archived job directories. Pass the previous level7 directory alone to prepare another segment.
+
+```bash
+export SS4_V103=/path/to/hybrid-v103 SS4_V105=/path/to/adaptive-v105
+./prepare.sh level7 /path/to/phase2-continuation
+./prepare.sh level7 /path/to/previous-level7
+```
+
+Use the 16r_1g profile on this host. Each timed segment has a 587-second search guard and a nominal 600-second dashboard budget. The worker uses CPUs 0–15, 16 prefix workers and at most one 16-thread SAT portfolio. GPU batches follow the active orbits and pivot hints with a separate seed range. The ten-second dashboard displays cumulative parent coverage, the active wave and segment GPU ranks. Final hashing and audit run outside the search timer.
+
+Before launch, the checker reconstructs each parent from its original pivot and checks the compact dimensions. There are 11,002 grids of 32 × 512 and 66 grids of 32 × 256. Select a mixed AB or BA plan, using coordinate projections if the preferred plan uses C. Index cells as A + 32 B. The first screen uses 16,384 DFS nodes at cap 18. A verified model stays local. Only unresolved cells with a supported B width enter the 65,536-node continuation and phase 2 checks. In these grids 0 denotes unscreened, 1 direct exclusion, 5 direct model, 6 refinement exclusion, 7 pending refinement, 8 or 9 deferred and 10 unsupported. Missing decisions never count as exclusions.
+
+The run seals screen blocks of 1,024 cells, individual prefix records and each complete wave. A subsequent segment skips completed waves, including those with unresolved parents, and recovers partial work in the next wave. Pending and deferred counts remain separate. Use node audit.mjs in the prepared directory to validate coverage, local models, certificates, GPU counters and checksums. The audit relies on recorded algebraic decisions and does not reprove every negative result.
