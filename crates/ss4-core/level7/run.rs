@@ -172,21 +172,100 @@ fn refine(
             pass.check(p, deadline);
         }
     }
-    // A successful parent inference discharges the whole SAT queue.
-    // Recheck the parent after every newly closed cell.
-    let mut memo = deferred::Memo::default();
-    for j in 0..all.len() {
-        while running() && all[j].queue.is_empty() && passes[j].proof.is_none() {
-            let Some(&id) = all[j].sat_queue.keys().next() else {
+    passes
+}
+
+// Keep the full portfolio for each SAT query. Interleave short SAT turns
+// with new independent waves instead of oversubscribing the same CPUs.
+const SAT_WINDOW: usize = 4;
+struct SatWave {
+    index: usize,
+    start: usize,
+    parents: Vec<Parent>,
+    passes: Vec<Refinement>,
+    memo: deferred::Memo,
+}
+
+fn sat_only(rows: &[Value]) -> bool {
+    rows.iter().any(|r| r["phase"] == "SAT")
+        && rows
+            .iter()
+            .all(|r| r["pending"] == 0 || r["phase"] == "SAT")
+}
+
+fn save_rows(
+    parents: &[Parent],
+    passes: Option<&[Refinement]>,
+    clock: &checkpoint::Clock,
+) -> Vec<Value> {
+    parents
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            clock.file(
+                &format!("results/{}/map.json", p.name),
+                serde_json::to_vec(&p.map).unwrap(),
+            );
+            describe(p, passes.map(|v| &v[i]))
+        })
+        .collect()
+}
+
+fn seal_wave(
+    index: usize,
+    seed: &str,
+    names: &[String],
+    rows: &[Value],
+    clock: &checkpoint::Clock,
+) {
+    assert_eq!(names.len(), rows.len());
+    assert!(rows
+        .iter()
+        .zip(names)
+        .all(|(r, n)| r["pending"] == 0 && r["name"] == *n));
+    clock.wave(
+        &format!("results/wave-{index:05}.json"),
+        &json!({"seed":seed,"names":names,"rows":rows}),
+    );
+}
+
+fn sat_turn(
+    waiting: &mut VecDeque<SatWave>,
+    done: &mut [Value],
+    waves: &[Vec<String>],
+    seed: &str,
+    deadline: Instant,
+    clock: &checkpoint::Clock,
+) {
+    let Some(mut wave) = waiting.pop_front() else {
+        return;
+    };
+    let until = deadline.min(Instant::now() + Duration::from_millis(SAT_MS));
+    for (p, pass) in wave.parents.iter_mut().zip(&mut wave.passes) {
+        while pass.proof.is_none() && Instant::now() < until && !scheduler::stopping() {
+            let Some(&id) = p.sat_queue.keys().next() else {
                 break;
             };
-            if all[j].refine_sat(id, &mut memo, deadline, &rt.clock) {
-                passes[j].check(&all[j], deadline);
+            assert!(p.queue.is_empty());
+            if p.refine_sat(id, &mut wave.memo, until, clock) {
+                pass.check(p, deadline);
             }
-            report(all, rt);
         }
     }
-    passes
+    let rows = save_rows(&wave.parents, Some(&wave.passes), clock);
+    let range = wave.start..wave.start + rows.len();
+    assert!(done[range.clone()]
+        .iter()
+        .zip(&rows)
+        .all(|(a, b)| a["name"] == b["name"]));
+    if sat_only(&rows) {
+        waiting.push_back(wave);
+    } else {
+        seal_wave(wave.index, seed, &waves[wave.index], &rows, clock);
+    }
+    for (slot, row) in done[range].iter_mut().zip(rows) {
+        *slot = row;
+    }
 }
 
 fn describe(p: &Parent, pass: Option<&Refinement>) -> Value {
@@ -332,6 +411,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let mut gpu = None;
     let screen_pool = screen::pool();
     let mut skipped = 0;
+    let mut waiting = VecDeque::new();
     let mut last = Instant::now();
     for (i, wave) in waves.iter().enumerate() {
         let path = format!("results/wave-{i:05}.json");
@@ -340,6 +420,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             assert_eq!(data["seed"], seed);
             assert_eq!(data["names"], json!(wave));
             let rows = data["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), wave.len());
             assert_eq!(rows.len(), wave.len());
             for (row, name) in rows.iter().zip(wave) {
                 assert_eq!(row["name"], *name);
@@ -402,26 +483,37 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
                 show(&mut view, rt, start, &done, all, "B refinement", "running");
             })
         });
-        let rows = active
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                rt.clock.file(
-                    &format!("results/{}/map.json", p.name),
-                    serde_json::to_vec(&p.map).unwrap(),
-                );
-                describe(p, passes.as_ref().map(|v| &v[i]))
-            })
-            .collect::<Vec<_>>();
+        let rows = save_rows(&active, passes.as_deref(), &rt.clock);
         let finished = rows.iter().all(|p| p["pending"] == 0);
         if finished {
-            rt.clock
-                .wave(&path, &json!({"seed":seed,"names":wave,"rows":rows}));
-        }
-        done.extend(rows);
-        if !finished || fixture {
+            seal_wave(i, &seed, wave, &rows, &rt.clock);
+        } else if !fixture && sat_only(&rows) {
+            waiting.push_back(SatWave {
+                index: i,
+                start: done.len(),
+                parents: active,
+                passes: passes.unwrap(),
+                memo: deferred::Memo::default(),
+            });
+        } else {
+            done.extend(rows);
             break;
         }
+        done.extend(rows);
+        if fixture {
+            break;
+        }
+        while !waiting.is_empty() && Instant::now() < deadline && !scheduler::stopping() {
+            sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
+            show(&mut view, &rt, start, &done, &[], "SAT", "running");
+            if waiting.len() < SAT_WINDOW {
+                break;
+            }
+        }
+    }
+    while !waiting.is_empty() && Instant::now() < deadline && !scheduler::stopping() {
+        sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
+        show(&mut view, &rt, start, &done, &[], "SAT", "running");
     }
     if let Some(gpu) = gpu {
         rt.gpu = Some(gpu.finish());
@@ -452,6 +544,53 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expired_sat_turn_preserves_old_slots_and_later_results() {
+        let mut roots = Roots::new();
+        let mut p = parent("0123467-221", &mut roots, false);
+        p.sat_policy = deferred::Policy::Deferred;
+        p.map.fill(6);
+        p.map[0] = 9;
+        p.sat_queue.insert(0, vec![]);
+        let names = vec![vec![p.name.clone()], vec!["later".to_string()]];
+        let passes = vec![Refinement::default()];
+        let later = json!({"name":"later","phase":"Closed","pending":0});
+        let mut done = vec![describe(&p, Some(&passes[0])), later.clone()];
+        let mut waiting = VecDeque::from([SatWave {
+            index: 0,
+            start: 0,
+            parents: vec![p],
+            passes,
+            memo: deferred::Memo::default(),
+        }]);
+        let clock = checkpoint::Clock::default();
+        sat_turn(
+            &mut waiting,
+            &mut done,
+            &names,
+            "seed",
+            Instant::now(),
+            &clock,
+        );
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(done[0]["pending"], 1);
+        assert_eq!(done[1], later);
+        // An inconclusive answer ends the SAT attempt, leaving the parent open.
+        waiting[0].parents[0].sat_queue.clear();
+        sat_turn(
+            &mut waiting,
+            &mut done,
+            &names,
+            "seed",
+            Instant::now(),
+            &clock,
+        );
+        assert!(waiting.is_empty());
+        assert_eq!(done[0]["phase"], "Open");
+        assert_eq!(done[0]["pending"], 0);
+        assert_eq!(done[1], later);
+    }
+
     #[test]
     fn pilot_uses_only_completed_sample_and_the_actual_order() {
         let mut roots = Roots::new();

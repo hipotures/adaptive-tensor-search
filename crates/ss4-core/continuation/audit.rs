@@ -503,7 +503,41 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
     report
 }
 
-fn waves(s: &Value, rows: &[Value]) -> usize {
+fn sealed_rows(
+    waves: &[Value],
+    rows: &[Value],
+    mut verify: impl FnMut(usize, &Value, &[Value]),
+) -> Vec<bool> {
+    let mut sealed = Vec::with_capacity(rows.len());
+    for (i, wave) in waves.iter().enumerate() {
+        let start = sealed.len();
+        if start == rows.len() {
+            break;
+        }
+        let group = wave.as_array().unwrap();
+        let end = start + group.len();
+        let chunk = &rows[start..end];
+        for (row, name) in chunk.iter().zip(group) {
+            assert_eq!(row["name"], *name);
+        }
+        let finished = chunk.iter().all(|r| r["pending"] == 0);
+        if finished {
+            verify(i, wave, chunk);
+        } else if end != rows.len() {
+            // Only deferred SAT can be overtaken by a later wave.
+            for row in chunk.iter().filter(|r| r["pending"] != 0) {
+                assert_eq!(row["phase"], "SAT");
+                assert_eq!(row["unscreened"], 0);
+                assert_eq!(num(&row["pending"]), num(&row["sat_pending"]));
+            }
+        }
+        sealed.resize(end, finished);
+    }
+    assert_eq!(sealed.len(), rows.len());
+    sealed
+}
+
+fn waves(s: &Value, rows: &[Value]) -> Vec<bool> {
     let raw = fs::read("level7.json").unwrap();
     assert_eq!(s["seed"], digest(&raw));
     let queue: Value = serde_json::from_slice(&raw).unwrap();
@@ -524,29 +558,13 @@ fn waves(s: &Value, rows: &[Value]) -> usize {
             .len(),
         11078
     );
-    let mut start = 0;
-    for (i, wave) in waves.iter().enumerate() {
-        if start == rows.len() {
-            break;
-        }
-        let group = wave.as_array().unwrap();
-        let end = start + group.len();
-        let chunk = &rows[start..end];
-        for (row, name) in chunk.iter().zip(group) {
-            assert_eq!(row["name"], *name);
-        }
-        if chunk.iter().any(|r| r["pending"] != 0) {
-            assert_eq!(end, rows.len());
-            return start;
-        }
+    sealed_rows(waves, rows, |i, wave, chunk| {
+        assert!(Path::new(&format!("results/wave-{i:05}.json")).is_file());
         assert_eq!(
             unseal(&format!("results/wave-{i:05}.json")),
             json!({"seed":s["seed"],"names":wave,"rows":chunk})
         );
-        start = end;
-    }
-    assert_eq!(start, rows.len());
-    start
+    })
 }
 
 pub(super) fn run(fixture: bool) {
@@ -564,7 +582,11 @@ pub(super) fn run(fixture: bool) {
     assert_eq!(summary["fixture"], fixture);
     let sweep = Path::new("level7.json").exists();
     let rows = summary["parents"].as_array().unwrap();
-    let complete = if sweep { waves(&summary, rows) } else { 0 };
+    let complete = if sweep {
+        waves(&summary, rows)
+    } else {
+        vec![false; rows.len()]
+    };
     let warm = (!sweep).then(|| Warm::load(&summary));
     let source = (!sweep).then(|| read("seed/summary.json"));
     if let Some(src) = &source {
@@ -589,7 +611,7 @@ pub(super) fn run(fixture: bool) {
         checkpoint();
         let name = row["name"].as_str().unwrap();
         assert!(name.bytes().all(|c| c.is_ascii_digit() || c == b'-'));
-        if i < complete {
+        if complete[i] {
             if let Some(report) = index.as_mut().and_then(|idx| idx.reuse(row)) {
                 reused += 1;
                 parents.push(Ok(report));
@@ -663,7 +685,7 @@ pub(super) fn run(fixture: bool) {
             "Verified {} parents, reused {reused} sealed parent audits",
             rows.len()
         );
-        index.finish(&rows[..complete], &reports);
+        index.finish(rows, &reports, &complete);
         eprintln!(
             "Audit and manifest completed in {:.2}s",
             start.elapsed().as_secs_f64()
@@ -676,6 +698,30 @@ pub(super) fn run(fixture: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_sat_can_precede_a_later_seal() {
+        let waves = [json!(["a", "b"]), json!(["c"]), json!(["d"])];
+        let mut rows = [
+            json!({"name":"a","pending":2,"sat_pending":2,"unscreened":0,"phase":"SAT"}),
+            json!({"name":"b","pending":0}),
+            json!({"name":"c","pending":0}),
+            json!({"name":"d","pending":1,"phase":"Prefixes"}),
+        ];
+        assert_eq!(
+            sealed_rows(&waves, &rows, |i, _, _| assert_eq!(i, 1)),
+            [false, false, true, false]
+        );
+        for (field, invalid) in [
+            ("phase", json!("Prefixes")),
+            ("sat_pending", json!(1)),
+            ("unscreened", json!(1)),
+            ("name", json!("b")),
+        ] {
+            let old = std::mem::replace(&mut rows[0][field], invalid);
+            assert!(std::panic::catch_unwind(|| sealed_rows(&waves, &rows, |_, _, _| {})).is_err());
+            rows[0][field] = old;
+        }
+    }
     #[test]
     fn exact_record_bytes_are_required() {
         let data = br#"{"attempts":[],"axis":1,"hash":"","id":42,"ms":0,"name":"p"}"#;

@@ -45,7 +45,13 @@ if(sweep){
    if(rows.every(p=>p.pending===0)){
      const data=unpack('results/wave-'+String(i).padStart(5,'0')+'.json')
      assert.deepEqual(data,{seed:s.seed,names:wave,rows})
-   }else assert.equal(first+wave.length,s.parents.length)
+   }else if(first+wave.length<s.parents.length){
+     for(const row of rows.filter(p=>p.pending!==0)){
+       assert.equal(row.phase,'SAT')
+       assert.equal(row.unscreened,0)
+       assert.equal(row.pending,row.sat_pending)
+     }
+   }
    first+=wave.length
  }
 }else{

@@ -167,7 +167,7 @@ impl Batch {
         sync(root);
         for (path, bytes) in self.waves {
             publish(&path, |out| out.write_all(&bytes).unwrap());
-            // Keep the published waves a contiguous prefix even on power loss.
+            // Each wave is independently durable. Earlier SAT work may remain open.
             sync(root);
         }
     }

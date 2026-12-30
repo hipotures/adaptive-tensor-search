@@ -109,9 +109,14 @@ impl Index {
         let entry = &self.prior["parents"][row["name"].as_str()?];
         (entry["key"] == self.key(row)).then(|| entry["report"].clone())
     }
-    pub(super) fn finish(mut self, rows: &[Value], reports: &[Value]) {
+    pub(super) fn finish(mut self, rows: &[Value], reports: &[Value], sealed: &[bool]) {
         let mut parents = BTreeMap::new();
-        for (row, report) in rows.iter().zip(reports) {
+        assert_eq!(rows.len(), reports.len());
+        assert_eq!(rows.len(), sealed.len());
+        for ((row, report), &complete) in rows.iter().zip(reports).zip(sealed) {
+            if !complete {
+                continue;
+            }
             parents.insert(
                 row["name"].as_str().unwrap(),
                 json!({"key":self.key(row),"report":report}),
