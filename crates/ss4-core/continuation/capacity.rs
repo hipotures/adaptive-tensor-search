@@ -268,6 +268,31 @@ fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -
     Some(json!({"outer":proof(result),"rows":details}))
 }
 
+pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value> {
+    let adaptive = data["adaptive_capacity"] == true;
+    let nested = if data["capacity_parent"]["engine"] == 1 {
+        if adaptive {
+            adaptive_parent(&p.plan, map, None)
+        } else {
+            parent(&p.plan, map)
+        }
+    } else if data["nested_capacity"] == true || !data["capacity_parent"].is_null() {
+        reduce::with_legacy_search(|| nested(&p.plan, map, adaptive, None))
+    } else if adaptive {
+        adaptive_parent(&p.plan, map, None)
+    } else {
+        parent(&p.plan, map)
+    };
+    if let Some(old) = data.get("capacity_parent") {
+        // Older runs can gain a new proof on replay. A previously
+        // established proof must still match.
+        if !old.is_null() || data["nested_capacity"] == true {
+            assert_eq!(old, &json!(nested));
+        }
+    }
+    nested
+}
+
 /// Read-only replay. Archived cuts remain premises. Reconstruct the masks,
 /// tensors and child fingerprints and re-evaluate every tightened cap.
 pub fn replay(parents: &[Parent]) {
@@ -323,27 +348,7 @@ pub fn replay(parents: &[Parent]) {
                 open.push(id);
             }
         }
-        let adaptive = data["adaptive_capacity"] == true;
-        let nested = if data["capacity_parent"]["engine"] == 1 {
-            if adaptive {
-                adaptive_parent(&p.plan, &map, None)
-            } else {
-                parent(&p.plan, &map)
-            }
-        } else if data["nested_capacity"] == true || !data["capacity_parent"].is_null() {
-            reduce::with_legacy_search(|| nested(&p.plan, &map, adaptive, None))
-        } else if adaptive {
-            adaptive_parent(&p.plan, &map, None)
-        } else {
-            parent(&p.plan, &map)
-        };
-        if let Some(old) = data.get("capacity_parent") {
-            // Older runs can gain a new proof on replay. A previously
-            // established proof must still match.
-            if !old.is_null() || data["nested_capacity"] == true {
-                assert_eq!(old, &json!(nested));
-            }
-        }
+        let nested = check_parent(p, &map, data);
         rows.push(json!({"name":p.name,"prefixes":derived,"prefix_models":models,"open":open,"capacity_parent":nested}));
     }
     println!(

@@ -1,5 +1,6 @@
 //! Stratified mixed projection diagnostic. Parent decisions stay local.
 #![allow(dead_code)]
+mod audit;
 mod cache;
 mod capacity;
 #[cfg(feature = "gpu")]
@@ -153,7 +154,12 @@ impl Parent {
             }
         }
         assert_eq!(ids.is_empty(), old.is_none());
-        if !env::args().any(|a| matches!(a.as_str(), "--validate-only" | "--replay-capacity")) {
+        if !env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--validate-only" | "--replay-capacity" | "--audit" | "--finalize"
+            )
+        }) {
             fs::create_dir_all(format!("results/{name}")).unwrap();
         }
         Self {
@@ -403,8 +409,10 @@ fn main() {
     let start = Instant::now();
     let fixture = env::args().any(|x| x == "--fixture");
     let replay = env::args().any(|x| x == "--replay-capacity");
+    let audit = env::args().any(|a| matches!(a.as_str(), "--audit" | "--finalize" | "--manifest"));
     assert!(
-        fixture
+        audit
+            || fixture
             || replay
             || env::args().any(|a| a == "--validate-only")
             || env::var("A2_RUN_ID").is_ok()
@@ -415,6 +423,9 @@ fn main() {
         }
         signal(15, stop);
         signal(2, stop);
+    }
+    if audit {
+        return audit::run(fixture);
     }
     #[cfg(feature = "gpu")]
     if Path::new("level7.json").exists() {

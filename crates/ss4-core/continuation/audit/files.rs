@@ -1,0 +1,157 @@
+//! Bind cached audit results to the sealed resume input. All file bytes
+//! are hashed again. A changed parent always takes the full audit path.
+use super::*;
+use std::io::Read;
+type Hashes = BTreeMap<String, String>;
+fn paths(dir: &str, out: &mut Vec<String>) {
+    for f in fs::read_dir(dir).unwrap() {
+        let f = f.unwrap();
+        let path = f.path().into_os_string().into_string().unwrap();
+        let ty = f.file_type().unwrap();
+        if ty.is_dir() {
+            paths(&path, out);
+        } else {
+            assert!(ty.is_file() && !path.contains(['\n', '\\']));
+            out.push(path);
+        }
+    }
+}
+fn file_hash(path: &Path) -> String {
+    let mut f = fs::File::open(path).unwrap();
+    let mut sha = Sha256::new();
+    let mut buf = [0; 65536];
+    loop {
+        let n = f.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    format!("{:x}", sha.finalize())
+}
+pub(super) fn hashes() -> Hashes {
+    let mut files = vec![];
+    paths("results", &mut files);
+    for f in ["stdout.log", "affinity.log"] {
+        if Path::new(f).exists() {
+            files.push(f.to_string());
+        }
+    }
+    let sums = parallel(files.len(), |i| file_hash(Path::new(&files[i])));
+    files.into_iter().zip(sums).collect()
+}
+fn atomic(path: &str, bytes: &[u8]) {
+    let tmp = format!("{path}.tmp");
+    let mut file = fs::File::create(&tmp).unwrap();
+    file.write_all(bytes).unwrap();
+    file.sync_all().unwrap();
+    checkpoint();
+    fs::rename(tmp, path).unwrap();
+    fs::File::open(".").unwrap().sync_all().unwrap();
+}
+pub(super) fn publish(hashes: Hashes) {
+    let mut text = String::new();
+    for (path, hash) in hashes {
+        text.push_str(&format!("{hash}  {path}\n"));
+    }
+    atomic("results.sha256", text.as_bytes());
+}
+fn prior(scope: &Value) -> Value {
+    let path = "resume/audit-index.json";
+    if !Path::new(path).exists() {
+        return Value::Null;
+    }
+    let raw = fs::read(path).unwrap();
+    let entry = format!("{}  ./{path}", digest(&raw));
+    let Ok(manifest) = fs::read_to_string("inputs.sha256") else {
+        return Value::Null;
+    };
+    if !manifest.lines().any(|s| s == entry) {
+        return Value::Null;
+    }
+    let index: Value = serde_json::from_slice(&raw).unwrap();
+    if index["scope"] != *scope {
+        return Value::Null;
+    }
+    index
+}
+pub(super) struct Index {
+    sums: Hashes,
+    scope: Value,
+    prior: Value,
+}
+impl Index {
+    pub(super) fn new(summary: &Value) -> Self {
+        let scope = json!({"version":1,"seed":summary["seed"],"fixture":summary["fixture"],
+             "checker":file_hash(&env::current_exe().unwrap())});
+        Self {
+            sums: hashes(),
+            prior: prior(&scope),
+            scope,
+        }
+    }
+    fn key(&self, row: &Value) -> String {
+        let prefix = format!("results/{}/", row["name"].as_str().unwrap());
+        let mut h = Sha256::new();
+        h.update(serde_json::to_vec(row).unwrap());
+        for (path, sum) in self
+            .sums
+            .range(prefix.clone()..)
+            .take_while(|(path, _)| path.starts_with(&prefix))
+        {
+            h.update(path.as_bytes());
+            h.update([0]);
+            h.update(sum.as_bytes());
+        }
+        format!("{:x}", h.finalize())
+    }
+    pub(super) fn reuse(&mut self, row: &Value) -> Option<Value> {
+        let entry = &self.prior["parents"][row["name"].as_str()?];
+        (entry["key"] == self.key(row)).then(|| entry["report"].clone())
+    }
+    pub(super) fn finish(mut self, rows: &[Value], reports: &[Value]) {
+        let mut parents = BTreeMap::new();
+        for (row, report) in rows.iter().zip(reports) {
+            parents.insert(
+                row["name"].as_str().unwrap(),
+                json!({"key":self.key(row),"report":report}),
+            );
+        }
+        let index = json!({"scope":self.scope,"parents":parents});
+        for (path, value) in [
+            ("results/audit.json", json!(reports)),
+            ("results/audit-index.json", index),
+        ] {
+            save(path, &value);
+            self.sums
+                .insert(path.to_string(), file_hash(Path::new(path)));
+        }
+        publish(self.sums);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reuse_depends_on_every_parent_file_and_the_full_row() {
+        let mut index = Index {
+            sums: Hashes::new(),
+            scope: Value::Null,
+            prior: json!({}),
+        };
+        let row = json!({"name":"1-3","cuts":7});
+        let path = "results/1-3/map.json".to_string();
+        index.sums.insert(path.clone(), digest(b"original"));
+        index.prior = json!({"parents":{"1-3":{"key":index.key(&row),"report":{"gain":5}}}});
+        index
+            .sums
+            .insert("results/1-30/map.json".into(), digest(b"another parent"));
+        assert_eq!(index.reuse(&row).unwrap()["gain"], 5);
+        assert!(index.reuse(&json!({"name":"1-3","cuts":8})).is_none());
+        index.sums.insert(path.clone(), digest(b"changed"));
+        assert!(index.reuse(&row).is_none());
+        index.sums.remove(&path);
+        assert!(index.reuse(&row).is_none());
+    }
+}

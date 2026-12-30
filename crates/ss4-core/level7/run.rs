@@ -15,7 +15,7 @@ fn compact(name: &str, roots: &mut Roots) -> TensorF2 {
     let t = centroid::concise(&t).unwrap().tensor;
     t
 }
-fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
+pub(super) fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
     let t = compact(name, roots);
     assert!(matches!(t.dims, [6, 9 | 10, 14]));
     let cap = 20;
