@@ -5,8 +5,7 @@ use crate::core::{self, Case, SearchRing};
 use crate::policy::Method;
 use crate::search_policy::SearchPolicy;
 use crate::ss4_policy::{
-    apply_bridge_2to4, apply_tau, verify_ss4, R32Class, Ss4EscapePolicy, ELLIPTIC_VECS,
-    SS4_FORMAT,
+    apply_bridge_2to4, apply_tau, verify_ss4, R32Class, Ss4EscapePolicy, ELLIPTIC_VECS, SS4_FORMAT,
 };
 use crate::telemetry::{self, Publisher};
 use crate::trap_report::{self, ReportMeta};
@@ -14,7 +13,7 @@ use crate::Budget;
 use anyhow::{bail, Context, Result};
 use fmm::scheme::{Format, Scheme};
 use fmm::ss4_gpu::{GpuSs4Counters, GpuSs4Params, GpuSs4Search, GpuSs4WalkMetrics};
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -31,6 +30,161 @@ fn log_line<T: serde::Serialize>(f: &mut fs::File, v: &T) -> Result<()> {
     f.write_all(b"\n")?;
     f.flush()?;
     Ok(())
+}
+
+fn stream_index(walk: usize, exploit: usize, preserve_from: usize) -> usize {
+    if walk < exploit {
+        0
+    } else if walk < preserve_from {
+        1
+    } else {
+        2
+    }
+}
+
+fn is_e34(m: &GpuSs4WalkMetrics) -> bool {
+    m.rank == 34 && m.elliptic_o36 > 0
+}
+
+fn record_starts(
+    d: &mut crate::ss4_discovery::Discovery,
+    metrics: &[GpuSs4WalkMetrics],
+    exploit: usize,
+    preserve: usize,
+) {
+    for (w, wm) in metrics.iter().enumerate() {
+        if is_e34(wm) {
+            d.host[stream_index(w, exploit, metrics.len() - preserve)].initial34 += 1;
+        }
+    }
+}
+
+fn archive_transitions(
+    discovery: &mut crate::ss4_discovery::Discovery,
+    log: &mut fs::File,
+    trace: &fmm::ss4_gpu::Trace,
+    batch: &[fmm::ss4_gpu::Event],
+    metrics: &[GpuSs4WalkMetrics],
+    exploit: usize,
+    preserve: usize,
+) -> Result<Vec<Scheme>> {
+    use fmm::ss4_gpu::EVENT_CAPACITY;
+    let names = ["exploit", "soft", "preserve"];
+    let bounds = [0, exploit, metrics.len() - preserve, metrics.len()];
+    discovery.stream_rows.clear();
+    for (i, f) in trace.flow.iter().enumerate() {
+        let slice = &metrics[bounds[i]..bounds[i + 1]];
+        for (k, &n) in trace.filled[i * 5..i * 5 + 5].iter().enumerate() {
+            let omitted = n.saturating_sub(EVENT_CAPACITY as u64);
+            discovery.dropped[k] += omitted;
+            discovery.dropped_by_stream[i][k] += omitted;
+        }
+        let active = slice.iter().filter(|m| m.elliptic_o36 > 0).count();
+        let host = &discovery.host[i];
+        let open = slice.iter().filter(|m| is_e34(m)).count() as u64;
+        let entries = host.initial34 + host.cloned34 + host.restarted34 + f.enter34;
+        let exits = f.down33
+            + f.down32
+            + f.down_target
+            + f.lost34
+            + f.up34
+            + f.reset34
+            + host.interrupted34;
+        if entries != exits + open {
+            bail!(
+                "E34 accounting mismatch for {}: {entries} starts, {exits} exits, {open} active",
+                names[i]
+            )
+        }
+        let pending = slice.iter().filter(|m| m.bridge_active != 0).count() as u64;
+        if f.injected
+            != f.measured100
+                + f.replaced_bridge
+                + f.cancelled_bridge
+                + host.interrupted_bridge
+                + pending
+            || f.continuous100 > f.present100
+            || f.present100 > f.measured100
+            || f.vector100 > f.present100
+        {
+            bail!("bridge accounting mismatch for {}", names[i])
+        }
+        discovery.stream_rows.push(json!({
+            "omitted":discovery.dropped_by_stream[i].iter().sum::<u64>(),
+            "episodes":entries,"open34":open,"interrupted34":host.interrupted34,
+            "seed34":host.initial34,"cloned34":host.cloned34,"restart34":host.restarted34,
+            "bridge34":f.bridge34,"reload34":f.reload34,"natural34":f.enter34-f.bridge34-f.reload34,
+            "rejected_plus":f.rejected_plus,"trap_reloads":f.trap_reloads,
+            "measured100":f.measured100,"present100":f.present100,"vector100":f.vector100,
+            "censored":f.injected-f.measured100-pending,"pending":pending,
+            "stream":names[i],"walkers":slice.len(),"active":active,
+            "enter34":f.enter34,"down33":f.down33,"down32":f.down32,"down_target":f.down_target,
+            "lost34":f.lost34,"up34":f.up34,"reset34":f.reset34,"rejected":f.rejected,
+            "injected":f.injected,"continuous100":f.continuous100,"lost_bridge":f.lost_bridge,
+            "reloaded":f.reloaded,"hard_violations":f.hard_violations
+        }));
+        if f.hard_violations != 0 {
+            bail!("hard preservation failed in {} stream", names[i])
+        }
+    }
+    let mut rare = Vec::new();
+    let mut writer = std::io::BufWriter::new(log);
+    for e in batch {
+        let s = e.scheme().map_err(anyhow::Error::msg)?;
+        let (class, pivot) = crate::ss4_discovery::classify(&s)?;
+        let ell = crate::ss4_policy::extract_ss4_features(&s).elliptic_o36;
+        let i = e.stream as usize;
+        if i >= 3
+            || !(bounds[i]..bounds[i + 1]).contains(&(e.walk as usize))
+            || ell as u32 != e.ell_after
+        {
+            bail!("inconsistent SS4 event at walk {} step {}", e.walk, e.step);
+        }
+        let op = ["flip", "group", "plus", "bridge"]
+            .get(e.op as usize)
+            .context("unknown SS4 operator")?;
+        let probe = if e.after == 33 && ell > 0 && pivot.is_none() {
+            discovery.probe33(&s)?
+        } else {
+            Value::Null
+        };
+        serde_json::to_writer(
+            &mut writer,
+            &json!({
+                "episode":e.episode,"probe":probe,
+                "step":e.step,"walk":e.walk,"stream":names[i],"op":op,
+                "generation":e.generation,
+                "parent":(e.generation>0 && e.parent!=u32::MAX).then_some(e.parent),
+                "parent_generation":(e.generation>0 && e.parent!=u32::MAX).then_some(e.parent_generation),
+                "before":e.before,"after":e.after,"ell_before":e.ell_before,"ell_after":ell,
+                "class":class,"pivot_mode_i_j_k":pivot,"scheme":s.to_text("ss4-event","verified SS4/F2 transition")
+            }),
+        )?;
+        writeln!(writer)?;
+        discovery.captured += 1;
+        if s.rank() == 33 && ell > 0 {
+            discovery.elliptic33 += 1;
+            if pivot.is_some() {
+                discovery.pivot33 += 1
+            } else {
+                discovery.unresolved33 += 1
+            }
+        }
+        match class {
+            "target" => {
+                discovery.target += 1;
+                rare.push(s)
+            }
+            "outside_c32" => {
+                discovery.outside_c32 += 1;
+                rare.push(s)
+            }
+            "c32" => discovery.sampled_c32 += 1,
+            _ => {}
+        }
+    }
+    writer.flush()?;
+    Ok(rare)
 }
 
 fn scheme_hash(s: &Scheme) -> String {
@@ -117,6 +271,7 @@ pub fn run_ss4_escape_trial(
         initial.to_text("start", "ss4-escape start").as_bytes(),
     )?;
 
+    let mut discovery_log = fs::File::create(dir.join("discovery.jsonl"))?;
     let mut epochs_log = fs::File::create(dir.join("epochs.jsonl"))?;
     let mut trap_log = fs::File::create(dir.join("trap-telemetry.jsonl"))?;
     let mut events_log = fs::File::create(dir.join("improvements.jsonl"))?;
@@ -172,11 +327,15 @@ pub fn run_ss4_escape_trial(
         "rank": initial.rank()
     })];
     let mut saved_c32_count = 0usize;
-    let mut seen_harvest_fps: HashSet<u64> = HashSet::new();
+    let mut seen_harvest: HashSet<Vec<fmm::scheme::Term>> = HashSet::new();
 
     let arm_label = format!(
         "ss4-esc-f{}-s{}-p{}-ef{:.2}-pr{:.2}",
-        gpu_flags, b.ss4.ss4_slack, b.ss4.ss4_plateau, b.ss4.escape_frac, b.ss4.elliptic_preserve_frac
+        gpu_flags,
+        b.ss4.ss4_slack,
+        b.ss4.ss4_plateau,
+        b.ss4.escape_frac,
+        b.ss4.elliptic_preserve_frac
     );
     println!(
         "[{} / {} / {}] ss4-escape start={} target={} walkers={} (exploit={}, escape_soft={}, escape_preserve={}) budget={}s",
@@ -196,8 +355,13 @@ pub fn run_ss4_escape_trial(
     let mut last_publish = 0.0f64;
     {
         let init_metrics = gpu.eval_metrics(false).map_err(anyhow::Error::msg)?;
-        let mut init_stalls = Vec::new();
-        policy.record_gpu_snapshot(0.0, 0.0, best.rank(), &last_counters, &init_metrics, &mut init_stalls);
+        record_starts(
+            &mut policy.discovery,
+            &init_metrics,
+            exploit_walks as usize,
+            preserve_walks as usize,
+        );
+        policy.record_gpu_snapshot(0.0, 0.0, best.rank(), &last_counters, &init_metrics, &[]);
         emit_visualis(
             publi,
             m,
@@ -223,10 +387,26 @@ pub fn run_ss4_escape_trial(
         );
     }
 
+    let mut previous_metrics: Option<Vec<GpuSs4WalkMetrics>> = None;
     let mut steps = b.launch_steps;
     while t0.elapsed().as_secs_f64() < b.seconds {
         if campaign.join("STOP").exists() || Path::new(".a2/stop").exists() {
-            bail!("STOP requested; incomplete trial retained at {}", dir.display());
+            bail!(
+                "STOP requested; incomplete trial retained at {}",
+                dir.display()
+            );
+        }
+        // Select only when a new epoch starts. Snapshot totals refer to the
+        // population measured before these replacements.
+        if let Some(metrics) = previous_metrics.as_ref() {
+            apply_dual_stream_selection(
+                &mut gpu,
+                &mut policy,
+                metrics,
+                &starts,
+                exploit_walks as usize,
+                &mut rng,
+            )?;
         }
         let epoch_start = Instant::now();
         let remaining = (b.seconds - t0.elapsed().as_secs_f64()).max(0.0);
@@ -235,12 +415,17 @@ pub fn run_ss4_escape_trial(
         }
         let epoch_budget = b.quantum.min(remaining);
         let mut epoch_kernel = 0.0f64;
+        let epoch_launches = launches;
 
-        while epoch_start.elapsed().as_secs_f64() < epoch_budget
+        while time_to_target.is_none()
+            && epoch_start.elapsed().as_secs_f64() < epoch_budget
             && t0.elapsed().as_secs_f64() < b.seconds
         {
             if campaign.join("STOP").exists() || Path::new(".a2/stop").exists() {
-                bail!("STOP requested; incomplete trial retained at {}", dir.display());
+                bail!(
+                    "STOP requested; incomplete trial retained at {}",
+                    dir.display()
+                );
             }
             let r = gpu.step(steps).map_err(anyhow::Error::msg)?;
             launches += 1;
@@ -259,7 +444,11 @@ pub fn run_ss4_escape_trial(
                 let v0 = Instant::now();
                 let s = gpu.best_scheme(r.best_walk).map_err(anyhow::Error::msg)?;
                 if s.rank() != r.best_rank {
-                    bail!("GPU reported rank {} inconsistent with returned scheme {}", r.best_rank, s.rank());
+                    bail!(
+                        "GPU reported rank {} inconsistent with returned scheme {}",
+                        r.best_rank,
+                        s.rank()
+                    );
                 }
                 s.verify().map_err(anyhow::Error::msg)?;
                 if !verify_ss4(&s) {
@@ -279,7 +468,8 @@ pub fn run_ss4_escape_trial(
                 }
                 core::atomic_write(
                     &dir.join("best.scheme.txt"),
-                    best.to_text("best", "exact Rust + 1600-bit verify_ss4").as_bytes(),
+                    best.to_text("best", "exact Rust + 1600-bit verify_ss4")
+                        .as_bytes(),
                 )?;
                 log_line(
                     &mut events_log,
@@ -300,15 +490,27 @@ pub fn run_ss4_escape_trial(
             }
         }
 
+        if epoch_launches == launches {
+            break;
+        }
         // Epoch boundary: evaluate GPU metrics, harvest & classify rank <= 32 witnesses,
         // and execute dual-stream (exploit + escape) selection & migration!
         let cur_metrics = gpu.eval_metrics(false).map_err(anyhow::Error::msg)?;
         let best_metrics = gpu.eval_metrics(true).map_err(anyhow::Error::msg)?;
-        let mut stall_samples = gpu.stall_samples(65536).map_err(anyhow::Error::msg)?;
+        let (trace, batch) = gpu.drain_trace().map_err(anyhow::Error::msg)?;
 
         // 1) Harvest & classify rank <= 32 hits (prioritize rank <= 31 and non-C32-signature rank 32
         //    with NO cap so novel families or breakthroughs are never shadowed by C_32 hits).
         let v0 = Instant::now();
+        let rare = archive_transitions(
+            &mut policy.discovery,
+            &mut discovery_log,
+            &trace,
+            &batch,
+            &cur_metrics,
+            exploit_walks as usize,
+            preserve_walks as usize,
+        )?;
         let mut c32_sig_harvested = 0usize;
         let mut candidates: Vec<(u8, bool, usize)> = Vec::new();
         for (which_best, metrics_slice) in [(true, &best_metrics), (false, &cur_metrics)] {
@@ -321,14 +523,22 @@ pub fn run_ss4_escape_trial(
                 }
             }
         }
+        candidates.extend((0..rare.len()).map(|idx| (0, false, cur_metrics.len() + idx)));
         candidates.sort_unstable_by_key(|x| x.0);
         for (prio, which_best, w) in candidates {
             if prio == 2 && c32_sig_harvested >= 64 {
                 continue;
             }
-            let s = gpu.get_scheme(which_best, w as i32).map_err(anyhow::Error::msg)?;
+            let s = if w >= cur_metrics.len() {
+                rare[w - cur_metrics.len()].clone()
+            } else {
+                gpu.get_scheme(which_best, w as i32)
+                    .map_err(anyhow::Error::msg)?
+            };
             let fp = s.fingerprint();
-            if !seen_harvest_fps.insert(fp) {
+            let mut sorted = s.terms.clone();
+            sorted.sort_unstable();
+            if !seen_harvest.insert(sorted) {
                 continue;
             }
             if !verify_ss4(&s) {
@@ -342,13 +552,23 @@ pub fn run_ss4_escape_trial(
                 let save_path = match cls {
                     R32Class::Novel => {
                         let tag = if s.rank() <= 31 { "r31" } else { "r32-novel" };
-                        Some(dir.join("witnesses").join(format!("{tag}-{fp:016x}.scheme.txt")))
+                        Some(
+                            dir.join("witnesses")
+                                .join(format!("{tag}-{fp:016x}.scheme.txt")),
+                        )
                     }
                     R32Class::C32BDup | R32Class::C32ADupTau => {
                         if saved_c32_count < 16 {
                             saved_c32_count += 1;
-                            let half = if cls == R32Class::C32ADupTau { "tau" } else { "bdup" };
-                            Some(dir.join("witnesses").join(format!("r32-c32-{half}-{fp:016x}.scheme.txt")))
+                            let half = if cls == R32Class::C32ADupTau {
+                                "tau"
+                            } else {
+                                "bdup"
+                            };
+                            Some(
+                                dir.join("witnesses")
+                                    .join(format!("r32-c32-{half}-{fp:016x}.scheme.txt")),
+                            )
                         } else {
                             None
                         }
@@ -358,7 +578,8 @@ pub fn run_ss4_escape_trial(
                 if let Some(p) = save_path {
                     core::atomic_write(
                         &p,
-                        s.to_text("ss4-witness", &format!("verified {cls:?}")).as_bytes(),
+                        s.to_text("ss4-witness", &format!("verified {cls:?}"))
+                            .as_bytes(),
                     )?;
                     policy.witness_files.push(p.display().to_string());
                     if cls == R32Class::Novel {
@@ -374,19 +595,6 @@ pub fn run_ss4_escape_trial(
         }
         verify_s += v0.elapsed().as_secs_f64();
 
-        // 2) Dual-stream selection & cloning (exploit uses GPU AlgScore_OR_only + host AlgScore_C32_raw;
-        //    escape rewards elliptic factors and breaks pure Orbit-2 traps with elliptic bridges & tau restarts).
-        if t0.elapsed().as_secs_f64() < b.seconds {
-            apply_dual_stream_selection(
-                &mut gpu,
-                &policy,
-                &cur_metrics,
-                &starts,
-                exploit_walks as usize,
-                &mut rng,
-            )?;
-        }
-
         let now = t0.elapsed().as_secs_f64();
         policy.record_gpu_snapshot(
             now,
@@ -394,7 +602,7 @@ pub fn run_ss4_escape_trial(
             best.rank(),
             &last_counters,
             &cur_metrics,
-            &mut stall_samples,
+            &trace.stalls,
         );
 
         if let Some(last_trace) = policy.trace.last() {
@@ -404,6 +612,7 @@ pub fn run_ss4_escape_trial(
             &mut epochs_log,
             &json!({
                 "epoch": epoch,
+                "discovery":policy.discovery,
                 "wall_s": now,
                 "epoch_wall_s": epoch_start.elapsed().as_secs_f64(),
                 "epoch_kernel_s": epoch_kernel,
@@ -446,7 +655,11 @@ pub fn run_ss4_escape_trial(
             );
             last_publish = now;
         }
+        previous_metrics = Some(cur_metrics);
         epoch += 1;
+        if time_to_target.is_some() {
+            break;
+        }
     }
 
     if launches == 0 {
@@ -469,17 +682,8 @@ pub fn run_ss4_escape_trial(
     }
     verify_s += v0.elapsed().as_secs_f64();
 
-    let final_metrics = gpu.eval_metrics(false).map_err(anyhow::Error::msg)?;
-    let mut final_stalls = gpu.stall_samples(65536).map_err(anyhow::Error::msg)?;
+    let final_metrics = previous_metrics.context("missing last SS4 snapshot")?;
     let wall = t0.elapsed().as_secs_f64();
-    policy.record_gpu_snapshot(
-        wall,
-        kernel,
-        best.rank(),
-        &last_counters,
-        &final_metrics,
-        &mut final_stalls,
-    );
 
     // Generate standalone pure-Rust SVG `trap-report.html`.
     let report_meta = ReportMeta {
@@ -500,6 +704,8 @@ pub fn run_ss4_escape_trial(
     }
 
     let mut diag = policy.diagnostics();
+    diag["discovery_log"] = json!(dir.join("discovery.jsonl"));
+    diag["capture_limit_per_stream_kind_epoch"] = json!(fmm::ss4_gpu::EVENT_CAPACITY);
     diag["kernel_info"] = json!(gpu.kernel_info());
     diag["trap_report_html"] = json!(campaign_report.display().to_string());
     diag["attempt_trap_report_html"] = json!(attempt_report.display().to_string());
@@ -531,6 +737,7 @@ pub fn run_ss4_escape_trial(
         "running",
     );
 
+    discovery_log.sync_all()?;
     epochs_log.sync_all()?;
     trap_log.sync_all()?;
     events_log.sync_all()?;
@@ -643,7 +850,7 @@ pub fn run_ss4_escape_trial(
 
 fn apply_dual_stream_selection(
     gpu: &mut GpuSs4Search,
-    policy: &Ss4EscapePolicy,
+    policy: &mut Ss4EscapePolicy,
     metrics: &[GpuSs4WalkMetrics],
     starts: &[Scheme],
     exploit_walks: usize,
@@ -745,7 +952,7 @@ fn apply_dual_stream_selection(
 
         for (idx, &dst) in trapped.iter().enumerate() {
             if !ell_donors.is_empty() && idx % 2 == 0 {
-                let src = ell_donors[idx % ell_donors.len()];
+                let src = ell_donors[(idx / 2) % ell_donors.len()];
                 if src != dst as i32 {
                     esc_clone_pairs.push((dst as i32, src));
                     continue;
@@ -759,7 +966,10 @@ fn apply_dual_stream_selection(
             } else {
                 base.clone()
             };
-            if !policy.config.no_elliptic_bridge && cand.rank() >= 2 && cand.rank() + 2 <= 32 * gpu.slots {
+            if !policy.config.no_elliptic_bridge
+                && cand.rank() >= 2
+                && cand.rank() + 2 <= 32 * gpu.slots()
+            {
                 let i = rng.gen_range(0..cand.rank());
                 let mut j = rng.gen_range(0..(cand.rank() - 1));
                 if j >= i {
@@ -768,7 +978,7 @@ fn apply_dual_stream_selection(
                 let mode = rng.gen_range(0..2);
                 let v = ELLIPTIC_VECS[rng.gen_range(0..ELLIPTIC_VECS.len())];
                 if let Ok(bridged) = apply_bridge_2to4(&cand, i, j, mode, v) {
-                    if bridged.rank() <= 32 * gpu.slots {
+                    if bridged.rank() <= 32 * gpu.slots() {
                         cand = bridged;
                     }
                 }
@@ -794,6 +1004,28 @@ fn apply_dual_stream_selection(
         let refs: Vec<(i32, &Scheme)> = host_restarts.iter().map(|(w, s)| (*w, s)).collect();
         gpu.replace_walks(&refs, true).map_err(anyhow::Error::msg)?;
     }
+    let preserve_from = total - policy.config.preserve_walks(total as u32) as usize;
+    let host = &mut policy.discovery.host;
+    let mut interrupt = |dst: i32, clone: bool, new_e34: bool| {
+        let w = dst as usize;
+        let h = &mut host[stream_index(w, exploit_walks, preserve_from)];
+        h.interrupted34 += u64::from(is_e34(&metrics[w]));
+        h.interrupted_bridge += u64::from(metrics[w].bridge_active != 0);
+        h.cloned34 += u64::from(clone && new_e34);
+        h.restarted34 += u64::from(!clone && new_e34);
+    };
+    for &(dst, src) in exp_clone_pairs.iter().chain(&esc_clone_pairs) {
+        interrupt(dst, true, is_e34(&metrics[src as usize]));
+    }
+    for (dst, s) in &host_restarts {
+        interrupt(
+            *dst,
+            false,
+            s.rank() == 34 && crate::ss4_policy::extract_ss4_features(s).elliptic_o36 > 0,
+        );
+    }
+    policy.discovery.clones += (exp_clone_pairs.len() + esc_clone_pairs.len()) as u64;
+    policy.discovery.host_restarts += host_restarts.len() as u64;
     Ok(())
 }
 
@@ -987,13 +1219,107 @@ fn emit_visualis(
 #[cfg(test)]
 mod gpu_parity_tests {
     use super::*;
-    use crate::ss4_policy::{
-        canon_c32_scheme, extract_ss4_features, ORBIT_LUT,
-    };
+    use crate::ss4_policy::{canon_c32_scheme, extract_ss4_features, ORBIT_LUT};
     use fmm::ss4_gpu::{
         gpu_orbit_lut, SS4_FLAG_ELLIPTIC_BRIDGE, SS4_FLAG_PLUS_FILTER, SS4_FLAG_SKIP_C32_PLUS,
         SS4_FLAG_TAU_RESTART, SS4_FLAG_TRAP_BREAKER,
     };
+
+    #[test]
+    fn gpu_ss4_post_merge_guard_and_event_log() -> Result<()> {
+        use fmm::ss4_gpu::{EVENT_CAPACITY, SS4_FLAG_ELLIPTIC_PRESERVE};
+        let starts = crate::ss4_discovery::guard_inputs();
+        let p = GpuSs4Params {
+            walks: 4096,
+            probes: 16,
+            slack: 6,
+            target: 31,
+            plus_denom: 0,
+            flags: 0,
+            exploit_walks: 0,
+            preserve_walks: 2048,
+            trap_stall_steps: 0,
+            elliptic_protect_steps: 0,
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE,
+            plateau: 0,
+            seed: 20261230,
+        };
+        let mut g = GpuSs4Search::new_multi(&starts, p).unwrap();
+        assert_eq!(g.walks(), 4096);
+        assert!(g.force_bridge_2to4(&[(0, 1, 55, 0, 0x13)]).is_err());
+        assert!(g.copy_walks(&[(1, 0), (2, 1)], false, true, 0).is_err());
+        assert!(g.replace_walks(&[(-1, &starts[0])], true).is_err());
+        g.step(1).unwrap();
+        let metrics = g.eval_metrics(false).unwrap();
+        let (trace, events) = g.drain_trace().unwrap();
+        let (empty, no_events) = g.drain_trace().unwrap();
+        assert!(no_events.is_empty());
+        assert_eq!(empty.flow[2].down33, trace.flow[2].down33);
+        assert!(metrics[..2048]
+            .iter()
+            .step_by(2)
+            .any(|m| m.rank == 32 && m.elliptic_o36 == 0));
+        assert!(metrics[2048..].iter().all(|m| m.elliptic_o36 > 0));
+        assert!(metrics[2049..]
+            .iter()
+            .step_by(2)
+            .any(|m| m.rank == 33 && m.elliptic_o36 == 2));
+        assert!(trace.flow[2].rejected > 0);
+        assert!(trace.flow[2].down33 > 0);
+        assert!(trace.flow[1].lost34 > 0);
+        assert_eq!(trace.flow[2].lost34, 0);
+        assert_eq!(trace.flow[2].hard_violations, 0);
+        let mut discovery = crate::ss4_discovery::Discovery::default();
+        for i in [1, 2] {
+            discovery.host[i].initial34 = 2048;
+        }
+        let tmp = std::env::temp_dir().join(format!("ss4-{}.jsonl", telemetry::id()));
+        let mut log = fs::File::create_new(&tmp)?;
+        let rare =
+            archive_transitions(&mut discovery, &mut log, &trace, &events, &metrics, 0, 2048)?;
+        assert!(rare.is_empty());
+        assert!(discovery.pivot33 > 0);
+        assert_eq!(discovery.unresolved33, 0);
+        assert_eq!(discovery.dropped, [0; 5]);
+        assert_eq!(
+            discovery.captured + discovery.dropped.iter().sum::<u64>(),
+            trace.filled.iter().sum::<u64>()
+        );
+        assert!(events.len() <= fmm::ss4_gpu::EVENT_QUEUES * EVENT_CAPACITY);
+        for stream in [1, 2] {
+            let n = events
+                .iter()
+                .filter(|e| e.stream == stream && e.after == 33 && e.ell_after == 2)
+                .count();
+            assert!(n > 0);
+            assert_eq!(
+                n,
+                (trace.flow[stream as usize].down33 as usize).min(EVENT_CAPACITY)
+            );
+        }
+        assert_eq!(fs::read_to_string(&tmp)?.lines().count(), events.len());
+        println!("SS4 regression {}", serde_json::to_string(&discovery)?);
+        if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").map(PathBuf::from) {
+            fs::copy(&tmp, dir.join("discovery.jsonl"))?;
+            pretty(&dir.join("verification.json"), &discovery)?;
+        }
+        fs::remove_file(tmp)?;
+        // Reaching an actual configured target is the only permitted loss on a guarded move.
+        let mut goal = GpuSs4Search::new_multi(
+            &starts[..1],
+            GpuSs4Params {
+                target: 32,
+                preserve_walks: 4096,
+                ..p
+            },
+        )
+        .unwrap();
+        let hit = goal.step(1).unwrap();
+        assert_eq!(hit.best_rank, 32);
+        let verified = goal.best_scheme(hit.best_walk).unwrap();
+        assert_eq!(crate::ss4_discovery::classify(&verified)?.0, "c32");
+        Ok(())
+    }
 
     /// Bit-exact parity test:
     /// 1) GPU `__constant__ kSs4OrbitLut[1024]` == CPU `ORBIT_LUT[1024]` == exact GL(4, F2) orbits.
@@ -1005,7 +1331,10 @@ mod gpu_parity_tests {
     #[test]
     fn gpu_orbit_lut_algscore_and_bridge_match_cpu_bit_exact() {
         let gpu_lut = gpu_orbit_lut().unwrap();
-        assert_eq!(gpu_lut, ORBIT_LUT, "GPU __constant__ ORBIT_LUT differs from CPU ORBIT_LUT");
+        assert_eq!(
+            gpu_lut, ORBIT_LUT,
+            "GPU __constant__ ORBIT_LUT differs from CPU ORBIT_LUT"
+        );
 
         let c32 = canon_c32_scheme();
         let tau_c32 = apply_tau(&c32);
@@ -1048,21 +1377,48 @@ mod gpu_parity_tests {
             assert_eq!(m.b_orb2 as usize, cf.b_orb2, "walk {w} b_orb2");
             assert_eq!(m.a_hyp_o5 as usize, cf.a_hyp_o5, "walk {w} a_hyp_o5");
             assert_eq!(m.b_hyp_o5 as usize, cf.b_hyp_o5, "walk {w} b_hyp_o5");
-            assert_eq!(m.elliptic_o36 as usize, cf.elliptic_o36, "walk {w} elliptic_o36");
+            assert_eq!(
+                m.elliptic_o36 as usize, cf.elliptic_o36,
+                "walk {w} elliptic_o36"
+            );
             assert_eq!(m.dup_a as usize, cf.dup_a, "walk {w} dup_a");
             assert_eq!(m.dup_b as usize, cf.dup_b, "walk {w} dup_b");
             assert_eq!(m.dup_c as usize, cf.dup_c, "walk {w} dup_c");
             assert_eq!(m.flip_deg as usize, cf.flip_deg, "walk {w} flip_deg");
-            assert_eq!(m.alg_score_or, cf.alg_score_or_only(), "walk {w} AlgScore_OR_only");
+            assert_eq!(
+                m.alg_score_or,
+                cf.alg_score_or_only(),
+                "walk {w} AlgScore_OR_only"
+            );
             assert_eq!(m.escape_score, cf.escape_score(), "walk {w} escape_score");
-            assert_eq!(m.is_pure_orb2_trap != 0, cf.is_pure_orb2_trap(), "walk {w} pure_orb2");
-            assert_eq!(m.is_c32_exact_sig != 0, cf.is_c32_exact_sig(), "walk {w} c32_exact_sig");
-            assert_eq!(m.is_c32_funnel != 0, cf.is_c32_funnel(), "walk {w} c32_funnel");
+            assert_eq!(
+                m.is_pure_orb2_trap != 0,
+                cf.is_pure_orb2_trap(),
+                "walk {w} pure_orb2"
+            );
+            assert_eq!(
+                m.is_c32_exact_sig != 0,
+                cf.is_c32_exact_sig(),
+                "walk {w} c32_exact_sig"
+            );
+            assert_eq!(
+                m.is_c32_funnel != 0,
+                cf.is_c32_funnel(),
+                "walk {w} c32_funnel"
+            );
         }
 
         // Test GPU 2->4 elliptic bridge bit-exact tensor preservation on every walk!
         let moves: Vec<(i32, i32, i32, i32, u16)> = (0..starts.len())
-            .map(|w| (w as i32, 0, 5, (w % 2) as i32, ELLIPTIC_VECS[(w * 17) % ELLIPTIC_VECS.len()]))
+            .map(|w| {
+                (
+                    w as i32,
+                    0,
+                    5,
+                    (w % 2) as i32,
+                    ELLIPTIC_VECS[(w * 17) % ELLIPTIC_VECS.len()],
+                )
+            })
             .collect();
         g.force_bridge_2to4(&moves).unwrap();
         for w in 0..starts.len() {
@@ -1093,10 +1449,87 @@ mod gpu_parity_tests {
             seed: 999,
         };
         let mut g2 = GpuSs4Search::new_multi(&starts, p2).unwrap();
+        let initial = g2.eval_metrics(false).unwrap();
+        for (k, s) in starts.iter().enumerate() {
+            let first = g2.current_scheme(16 + k as i32).unwrap();
+            let next = g2
+                .current_scheme(16 + k as i32 + starts.len() as i32)
+                .unwrap();
+            let sorted = |mut s: Scheme| {
+                s.terms.sort_unstable();
+                s.terms
+            };
+            assert_eq!(sorted(apply_tau(&first)), sorted(next));
+            assert_eq!(first.rank(), starts[(16 + k) % starts.len()].rank());
+            assert!(verify_ss4(s));
+        }
         let r = g2.step(2000).unwrap();
+        let (trace, events) = g2.drain_trace().unwrap();
+        let config = crate::ss4_policy::Ss4EscapeConfig {
+            escape_frac: 0.75,
+            elliptic_preserve_frac: 0.5,
+            elliptic_protect_steps: 48,
+            ..Default::default()
+        };
+        let mut policy = Ss4EscapePolicy::new(config);
+        record_starts(&mut policy.discovery, &initial, 16, 24);
+        let mut rng = StdRng::seed_from_u64(101);
+        let mut log = fs::File::options().write(true).open("/dev/null").unwrap();
+        let metrics = g2.eval_metrics(false).unwrap();
+        archive_transitions(
+            &mut policy.discovery,
+            &mut log,
+            &trace,
+            &events,
+            &metrics,
+            16,
+            24,
+        )
+        .unwrap();
+        apply_dual_stream_selection(&mut g2, &mut policy, &metrics, &starts, 16, &mut rng).unwrap();
+        g2.step(2048).unwrap();
+        let (t2, e2) = g2.drain_trace().unwrap();
+        archive_transitions(
+            &mut policy.discovery,
+            &mut log,
+            &t2,
+            &e2,
+            &g2.eval_metrics(false).unwrap(),
+            16,
+            24,
+        )
+        .unwrap();
+        assert_eq!(policy.discovery.captured as usize, events.len() + e2.len());
+        assert!(policy.discovery.clones + policy.discovery.host_restarts > 0);
+        assert_eq!(trace.stalls.iter().sum::<u64>(), r.counters.stall_events);
+        assert_eq!(
+            trace.flow.iter().map(|f| f.injected).sum::<u64>(),
+            r.counters.bridge_2to4_injected
+        );
+        assert_eq!(
+            trace.flow.iter().map(|f| f.continuous100).sum::<u64>(),
+            r.counters.bridge_2to4_survived_100steps
+        );
+        for f in &trace.flow {
+            assert_eq!(f.hard_violations, 0);
+            assert!(
+                f.continuous100 <= f.present100
+                    && f.vector100 <= f.present100
+                    && f.present100 <= f.measured100
+            );
+        }
+        for e in events {
+            crate::ss4_discovery::verify(&e.scheme().unwrap()).unwrap();
+        }
         assert!(r.counters.flips > 0);
-        assert!(r.counters.bridge_2to4_injected > 0, "expected escape bridges to trigger");
-        assert!(r.counters.plus_rejected > 0 || r.counters.c32_plus_skipped > 0, "expected plus filter rejections");
+        assert!(
+            r.counters.bridge_2to4_injected > 0,
+            "expected escape bridges to trigger"
+        );
+        assert!(
+            r.counters.plus_rejected > 0 || r.counters.c32_plus_skipped > 0,
+            "expected plus filter rejections"
+        );
         assert!(
             r.counters.bridge_2to4_survived_100steps > 0,
             "expected fixed protection + hard preserve to yield 100-step bridge survivors"
@@ -1109,9 +1542,15 @@ mod gpu_parity_tests {
         );
         for w in [0, 15, 16, 48, 63, r.best_walk as usize] {
             let sc = g2.current_scheme(w as i32).unwrap();
-            assert!(verify_ss4(&sc), "walk {w} current failed verify_ss4 after 2000 steps");
+            assert!(
+                verify_ss4(&sc),
+                "walk {w} current failed verify_ss4 after 2000 steps"
+            );
             let sb = g2.best_scheme(w as i32).unwrap();
-            assert!(verify_ss4(&sb), "walk {w} best failed verify_ss4 after 2000 steps");
+            assert!(
+                verify_ss4(&sb),
+                "walk {w} best failed verify_ss4 after 2000 steps"
+            );
         }
     }
 

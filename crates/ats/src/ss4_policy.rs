@@ -79,7 +79,13 @@ const fn build_orbit_lut() -> [u8; 1024] {
             0 => 0,
             4 => 2,
             6 => 5,
-            8 => if (mask & !0x291u16) == 0 { 1 } else { 4 },
+            8 => {
+                if (mask & !0x291u16) == 0 {
+                    1
+                } else {
+                    4
+                }
+            }
             10 => 6,
             12 => 3,
             _ => 255,
@@ -376,12 +382,12 @@ impl Ss4Features {
         2 * (self.k3_dep_b as i32) + self.alg_score_or_only()
     }
 
-    /// Exact pure Orbit-2 trap predicate (`B_hyp == 0 && elliptic == 0`).
+    /// Legacy exploit reset heuristic (`B_hyp == 0 && elliptic == 0`).
     pub fn is_pure_orb2_trap(&self) -> bool {
         self.b_hyp_o5 == 0 && self.elliptic_o36 == 0
     }
 
-    /// Symmetric pure Orbit-2 predicate (`A_hyp == 0 && B_hyp == 0 && elliptic == 0`).
+    /// Legacy escape reset heuristic (`A_hyp == 0 && B_hyp == 0 && elliptic == 0`).
     pub fn is_sym_pure_orb2(&self) -> bool {
         self.a_hyp_o5 == 0 && self.b_hyp_o5 == 0 && self.elliptic_o36 == 0
     }
@@ -626,7 +632,13 @@ fn pack_canonical(scheme: &Scheme) -> Vec<PackedTerm> {
     let mut v: Vec<PackedTerm> = scheme
         .terms
         .iter()
-        .map(|t| pack_term((t[0] & 0x3ff) as u16, (t[1] & 0x3ff) as u16, (t[2] & 0xffff) as u16))
+        .map(|t| {
+            pack_term(
+                (t[0] & 0x3ff) as u16,
+                (t[1] & 0x3ff) as u16,
+                (t[2] & 0xffff) as u16,
+            )
+        })
         .collect();
     v.sort_unstable();
     v
@@ -842,7 +854,23 @@ impl Ss4C32Classifier {
                 b_ok[b as usize] = true;
             }
         }
-        Self { elems, c32_states, a_ok, b_ok }
+        Self {
+            elems,
+            c32_states,
+            a_ok,
+            b_ok,
+        }
+    }
+
+    /// Full sorted representative, not a fingerprint. Used offline after verification.
+    pub fn canonical_key(&self, scheme: &Scheme) -> Vec<u64> {
+        let a = pack_canonical(scheme);
+        let b = pack_canonical(&apply_tau(scheme));
+        self.elems
+            .iter()
+            .flat_map(|g| [g.apply_scheme(&a), g.apply_scheme(&b)])
+            .min()
+            .unwrap()
     }
 
     fn in_gl4_orbit(&self, src: &[PackedTerm]) -> bool {
@@ -1031,6 +1059,9 @@ impl Ss4EscapeConfig {
     }
 
     pub fn preserve_walks(&self, total_walks: u32) -> u32 {
+        if self.no_elliptic_bridge {
+            return 0;
+        }
         let escape = total_walks.saturating_sub(self.exploit_walks(total_walks));
         let raw = (f64::from(escape) * self.elliptic_preserve_frac.clamp(0.0, 1.0)).round() as u32;
         raw.min(escape)
@@ -1121,12 +1152,13 @@ pub struct TrapTraceSample {
 /// Complete SS4 escape policy + telemetry tracker implementing `SearchPolicy`.
 pub struct Ss4EscapePolicy {
     pub config: Ss4EscapeConfig,
+    pub discovery: crate::ss4_discovery::Discovery,
     pub trace: Vec<TrapTraceSample>,
     pub latest_by_rank: Vec<RankOrbitSummary>,
     pub cumulative_rank_acc: BTreeMap<usize, [f64; 7]>, // [samples, ao2, bo2, bhyp, ell, ell_act, trap]
     pub counters: TrapCounters,
-    pub seen_r32_fingerprints: HashMap<u64, R32Class>,
-    pub seen_r31_fingerprints: HashSet<u64>,
+    pub seen_r32_states: HashMap<Vec<PackedTerm>, R32Class>,
+    pub seen_r31_states: HashSet<Vec<PackedTerm>>,
     pub witness_files: Vec<String>,
 }
 
@@ -1134,31 +1166,32 @@ impl Ss4EscapePolicy {
     pub fn new(config: Ss4EscapeConfig) -> Self {
         Self {
             config,
+            discovery: Default::default(),
             trace: Vec::new(),
             latest_by_rank: Vec::new(),
             cumulative_rank_acc: BTreeMap::new(),
             counters: TrapCounters::default(),
-            seen_r32_fingerprints: HashMap::new(),
-            seen_r31_fingerprints: HashSet::new(),
+            seen_r32_states: HashMap::new(),
+            seen_r31_states: HashSet::new(),
             witness_files: Vec::new(),
         }
     }
 
     pub fn classify_and_record_witness(&mut self, scheme: &Scheme) -> Option<R32Class> {
         let rank = scheme.rank();
-        let fp = scheme.fingerprint();
+        let fp = pack_canonical(scheme);
         if rank <= 31 {
-            if self.seen_r31_fingerprints.insert(fp) {
+            if self.seen_r31_states.insert(fp) {
                 self.counters.r31_hits += 1;
             }
             return Some(R32Class::Novel);
         }
         if rank == 32 {
-            let class = if let Some(&cached) = self.seen_r32_fingerprints.get(&fp) {
+            let class = if let Some(&cached) = self.seen_r32_states.get(&fp) {
                 cached
             } else {
                 let c = Ss4C32Classifier::global().classify_r32(scheme);
-                self.seen_r32_fingerprints.insert(fp, c);
+                self.seen_r32_states.insert(fp, c);
                 c
             };
             match class {
@@ -1180,21 +1213,26 @@ impl Ss4EscapePolicy {
         None
     }
 
-    pub fn update_stall_percentiles(&mut self, samples: &mut [u32]) {
-        if samples.is_empty() {
-            self.counters.stall_p50 = None;
-            self.counters.stall_p90 = None;
-            self.counters.stall_p99 = None;
-            return;
-        }
-        samples.sort_unstable();
-        let pct = |q: f64| -> u64 {
-            let idx = ((samples.len() - 1) as f64 * q).round() as usize;
-            u64::from(samples[idx.min(samples.len() - 1)])
+    // Cumulative, exact nearest-rank percentiles. Last bin is overflow.
+    pub fn update_stall_percentiles(&mut self, bins: &[u64]) {
+        let count: u64 = bins.iter().sum();
+        let pct = |q: u64| {
+            if count == 0 {
+                return None;
+            }
+            let mut seen = 0_u64;
+            let target = (u128::from(count) * u128::from(q)).div_ceil(100);
+            for (i, n) in bins.iter().enumerate().take(bins.len() - 1) {
+                seen += *n;
+                if u128::from(seen) >= target {
+                    return Some(i as u64);
+                }
+            }
+            None
         };
-        self.counters.stall_p50 = Some(pct(0.50));
-        self.counters.stall_p90 = Some(pct(0.90));
-        self.counters.stall_p99 = Some(pct(0.99));
+        self.counters.stall_p50 = pct(50);
+        self.counters.stall_p90 = pct(90);
+        self.counters.stall_p99 = pct(99);
     }
 
     #[cfg(feature = "gpu")]
@@ -1205,7 +1243,7 @@ impl Ss4EscapePolicy {
         best_rank: usize,
         gpu_counters: &fmm::ss4_gpu::GpuSs4Counters,
         metrics: &[fmm::ss4_gpu::GpuSs4WalkMetrics],
-        stall_samples: &mut [u32],
+        stall_bins: &[u64],
     ) {
         self.counters.flips = gpu_counters.flips;
         self.counters.plus_accepted = gpu_counters.plus_accepted;
@@ -1220,7 +1258,7 @@ impl Ss4EscapePolicy {
         self.counters.stall_steps_sum = gpu_counters.stall_steps_sum;
         self.counters.stall_steps_max = gpu_counters.stall_steps_max;
         self.counters.stall_hist = gpu_counters.stall_hist;
-        self.update_stall_percentiles(stall_samples);
+        self.update_stall_percentiles(stall_bins);
 
         let summarize = |filter: Option<u8>| -> StreamOccupancy {
             let mut n = 0usize;
@@ -1240,7 +1278,7 @@ impl Ss4EscapePolicy {
                     ell += 1;
                 } else if m.is_c32_exact_sig != 0 {
                     funnel += 1;
-                } else if m.is_pure_orb2_trap != 0 {
+                } else if m.a_orb2 as i32 == m.rank && m.b_orb2 as i32 == m.rank {
                     trap += 1;
                 } else if m.is_c32_funnel != 0 {
                     funnel += 1;
@@ -1273,7 +1311,9 @@ impl Ss4EscapePolicy {
         for m in metrics {
             let r = m.rank.max(0) as usize;
             if TRACKED_RANKS.contains(&r) {
-                for map in [&mut cur_rank_acc, &mut self.cumulative_rank_acc] {
+                for map in std::iter::once(&mut cur_rank_acc)
+                    .chain((elapsed_s > 0.0).then_some(&mut self.cumulative_rank_acc))
+                {
                     let e = map.entry(r).or_insert([0.0; 7]);
                     e[0] += 1.0;
                     e[1] += f64::from(m.a_orb2);
@@ -1283,7 +1323,7 @@ impl Ss4EscapePolicy {
                     if m.elliptic_o36 > 0 {
                         e[5] += 1.0;
                     }
-                    if m.is_pure_orb2_trap != 0 && m.is_c32_exact_sig == 0 {
+                    if m.a_orb2 as i32 == m.rank && m.b_orb2 as i32 == m.rank {
                         e[6] += 1.0;
                     }
                 }
@@ -1292,7 +1332,10 @@ impl Ss4EscapePolicy {
         self.latest_by_rank = TRACKED_RANKS
             .iter()
             .filter_map(|&r| {
-                let e = self.cumulative_rank_acc.get(&r).or_else(|| cur_rank_acc.get(&r))?;
+                let e = self
+                    .cumulative_rank_acc
+                    .get(&r)
+                    .or_else(|| cur_rank_acc.get(&r))?;
                 if e[0] <= 0.0 {
                     return None;
                 }
@@ -1380,10 +1423,11 @@ impl SearchPolicy for Ss4EscapePolicy {
                 "exploit": s.exploit,
                 "escape": s.escape,
             })),
+            "discovery": self.discovery,
             "orbit_by_rank": self.latest_by_rank,
             "counters": self.counters,
-            "unique_r32_fingerprints": self.seen_r32_fingerprints.len(),
-            "unique_r31_fingerprints": self.seen_r31_fingerprints.len(),
+            "unique_r32_fingerprints": self.seen_r32_states.len(),
+            "unique_r31_fingerprints": self.seen_r31_states.len(),
             "witness_files": self.witness_files,
         })
     }
@@ -1396,7 +1440,7 @@ impl SearchPolicy for Ss4EscapePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
 
     #[test]
     fn orbit_lut_matches_exact_gl4_orbits_and_sizes() {
@@ -1413,6 +1457,22 @@ mod tests {
         let clf = Ss4C32Classifier::global();
         let gl4_lut = clf.compute_gl4_orbit_lut();
         assert_eq!(ORBIT_LUT, gl4_lut, "ORBIT_LUT must match GL(4, F2) orbits bit-for-bit");
+    }
+
+    #[test]
+    fn exact_stall_quantiles_and_overflow() {
+        let mut p = Ss4EscapePolicy::new(Default::default());
+        p.update_stall_percentiles(&[0, 50, 40, 9, 1]);
+        assert_eq!(
+            (
+                p.counters.stall_p50,
+                p.counters.stall_p90,
+                p.counters.stall_p99
+            ),
+            (Some(1), Some(2), Some(3))
+        );
+        p.update_stall_percentiles(&[0, 0, 1]);
+        assert!(p.counters.stall_p50.is_none());
     }
 
     #[test]

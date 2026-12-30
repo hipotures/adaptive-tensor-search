@@ -15,6 +15,7 @@ mod search_policy;
 mod slp;
 mod slp_q;
 mod ss4_policy;
+mod ss4_discovery;
 mod telemetry;
 mod trap_report;
 mod trap_view;
@@ -281,6 +282,18 @@ impl Budget{
 }
 #[derive(Subcommand)]
 enum Cmd{
+    /// Verify SS4/F2 scheme files or replay captured discovery.jsonl events on CPU.
+    Ss4Analyze {
+        #[arg(required=true)] files:Vec<PathBuf>,
+        /// Max flip states per input (0 disables exploration).
+        #[arg(long,default_value_t=512)] component_limit:usize,
+        /// Bound offline work when replaying a large log.
+        #[arg(long,default_value_t=64)] max_inputs:usize,
+        /// Replay only this length. The input bound applies after filtering.
+        #[arg(long)] only_length:Option<usize>,
+        /// Write verified inputs and reduction certificates to a new directory.
+        #[arg(long)] cases:Option<PathBuf>,
+    },
     Doctor{#[arg(long)]gpu:bool,#[arg(long,default_value_t=0)]device:u32},
     List,
     /// Create a new research session; print its ID for subsequent runs.
@@ -588,6 +601,7 @@ fn methods(s:&str)->Result<Vec<Method>>{
 fn main()->Result<()>{
     let cli=Cli::parse();
     match cli.cmd{
+        Cmd::Ss4Analyze{files,component_limit,max_inputs,only_length,cases}=>ss4_discovery::analyze(files,component_limit,max_inputs,only_length,cases),
         Cmd::SessionNew{title,planned_trials,open:_}=>{println!("{}",cli.session.create(&cli.root,&title,planned_trials)?);Ok(())},
         Cmd::PrepareBudgetData{run,out}=>time_budget::prepare(&run,&out),
         Cmd::Screen{formats,algorithms,repeats,start_dir,target,mut budget}=>{
@@ -755,7 +769,7 @@ mod publication_cli_tests{
         assert_eq!(budget.static_arm(),core::portfolio()[0]);
         budget.validate().unwrap();
         let def=telemetry::definition("default-reg-test","Default",&[Method::Static]);
-        assert!(def["datasets"].as_array().unwrap().iter().all(|d|d["id"]!="trap-kpis-v1"));
+        assert!(def["datasets"].as_array().unwrap().iter().all(|d|d["id"]!="trap-kpis-v2"));
         assert!(def["layout"].as_array().unwrap().iter().all(|s|s["title"]!="Trap & Orbit Telemetry"));
 
         // Opt-in flags parse and validate cleanly for F2, rejected for ZT.

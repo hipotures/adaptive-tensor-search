@@ -4,12 +4,12 @@
 //! FMM_PREBUILT_GPU_LIB (optional prebuilt libfmmgpu.a path).
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::SystemTime,
 };
 
 const HEADERS: &[&str] = &["cuda/walk_common.cuh", "cuda/walk_kernel.cuh"];
@@ -39,11 +39,8 @@ const UNITS: &[&str] = &[
     "cuda/walk_host.cu",
 ];
 
-fn mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 /// Deterministic 128-bit content hash (two independent FNV-1a lanes with length separation).
+#[derive(Clone)]
 struct Hash128(u64, u64);
 
 impl Hash128 {
@@ -89,22 +86,100 @@ fn resolve_target_dir(out: &Path) -> PathBuf {
     PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../target")
 }
 
-fn cuda_cache_hash(arch: &str, defs: &str, nvcc: &str) -> String {
-    let mut h = Hash128::new();
-    h.update(arch.as_bytes());
-    h.update(defs.as_bytes());
-    let ver = Command::new(nvcc)
-        .arg("--version")
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run {nvcc} --version: {e}"));
-    assert!(ver.status.success(), "{nvcc} --version failed");
-    h.update(&ver.stdout);
-    for &path in HEADERS.iter().chain(UNITS.iter()) {
-        h.update(path.as_bytes());
-        let bytes = fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
-        h.update(&bytes);
+// Discover includes with the actual compiler so a header change only affects
+// translation units using it. Memoize file digests across dependency lists.
+fn object_paths(nvcc: &str, args: &[&str], root: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let mut common = Hash128::new();
+    common.update(b"fmm-objects-v1");
+    let host = args
+        .windows(2)
+        .find(|a| matches!(a[0], "-ccbin" | "--compiler-bindir"))
+        .map(|a| a[1])
+        .or_else(|| {
+            args.iter().find_map(|s| {
+                s.strip_prefix("-ccbin=")
+                    .or_else(|| s.strip_prefix("--compiler-bindir="))
+            })
+        })
+        .map(str::to_owned)
+        .or_else(|| env::var("NVCC_CCBIN").ok())
+        .unwrap_or_else(|| "g++".into());
+    let host = if Path::new(&host).is_dir() {
+        Path::new(&host).join("g++")
+    } else {
+        PathBuf::from(host)
+    };
+    for tool in [Path::new(nvcc), host.as_path()] {
+        let v = Command::new(tool)
+            .arg("--version")
+            .output()
+            .expect("compiler version");
+        assert!(v.status.success(), "failed to identify {}", tool.display());
+        common.update(tool.as_os_str().as_encoded_bytes());
+        common.update(&v.stdout);
     }
-    h.hex()
+    for key in [
+        "TARGET",
+        "NVCC_PREPEND_FLAGS",
+        "NVCC_APPEND_FLAGS",
+        "NVCC_CCBIN",
+        "CPATH",
+        "CPLUS_INCLUDE_PATH",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+        common.update(env::var(key).unwrap_or_default().as_bytes());
+    }
+    for arg in args {
+        common.update(arg.as_bytes());
+    }
+    let mut digests = BTreeMap::new();
+    let mut archive = common.clone();
+    let mut objects = Vec::new();
+    for &unit in UNITS {
+        let deps = Command::new(nvcc)
+            .args(args)
+            .args(["-M", "-MT", "deps", unit])
+            .output()
+            .expect("nvcc dependencies");
+        assert!(
+            deps.status.success(),
+            "nvcc -M {unit}: {}",
+            String::from_utf8_lossy(&deps.stderr)
+        );
+        let paths = String::from_utf8(deps.stdout).unwrap().replace("\\\n", " ");
+        let mut h = common.clone();
+        h.update(unit.as_bytes());
+        // nvcc uses Make syntax for whitespace and dollar signs in file names.
+        for item in paths
+            .split_once(':')
+            .unwrap()
+            .1
+            .replace("\\ ", "\u{1f}")
+            .split_whitespace()
+        {
+            let path = item
+                .replace('\u{1f}', " ")
+                .replace("$$", "$")
+                .replace("\\#", "#");
+            h.update(path.as_bytes());
+            let digest = digests.entry(path).or_insert_with_key(|path| {
+                println!("cargo:rerun-if-changed={path}");
+                let mut d = Hash128::new();
+                d.update(&fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}")));
+                d.hex()
+            });
+            h.update(digest.as_bytes());
+        }
+        let key = h.hex();
+        archive.update(key.as_bytes());
+        let name = Path::new(unit).with_extension("o");
+        objects.push(
+            root.join("objects")
+                .join(key)
+                .join(name.file_name().unwrap()),
+        );
+    }
+    (root.join(archive.hex()), objects)
 }
 
 fn main() {
@@ -132,52 +207,50 @@ fn main() {
 
     let link_dir = if let Ok(prebuilt) = env::var("FMM_PREBUILT_GPU_LIB") {
         let p = PathBuf::from(&prebuilt);
-        assert!(p.is_file(), "FMM_PREBUILT_GPU_LIB does not exist: {prebuilt}");
+        assert!(
+            p.is_file(),
+            "FMM_PREBUILT_GPU_LIB does not exist: {prebuilt}"
+        );
+        println!("cargo:rerun-if-changed={}", p.display());
         if p.file_name().and_then(|n| n.to_str()) == Some("libfmmgpu.a") {
-            p.parent().expect("FMM_PREBUILT_GPU_LIB must have a parent dir").to_path_buf()
+            p.parent()
+                .expect("FMM_PREBUILT_GPU_LIB must have a parent dir")
+                .to_path_buf()
         } else {
             fs::copy(&p, &lib).expect("failed to copy FMM_PREBUILT_GPU_LIB to OUT_DIR/libfmmgpu.a");
             out
         }
     } else {
         let nvcc = format!("{cuda}/bin/nvcc");
-        let hash = cuda_cache_hash(&arch, &defs, &nvcc);
         let cache_root = resolve_target_dir(&out).join("fmm-cuda-cache");
-        let cache_dir = cache_root.join(&hash);
+        let arch_flag = format!("-arch={arch}");
+        let mut args = vec![
+            "-O3",
+            "--std=c++17",
+            &arch_flag,
+            "-lineinfo",
+            "-Xcompiler",
+            "-fPIC",
+        ];
+        args.extend(defs.split_whitespace());
+        args.extend(["-Xptxas", "-warn-spills", "-I", "cuda"]);
+        let (cache_dir, objs) = object_paths(&nvcc, &args, &cache_root);
         let cached_lib = cache_dir.join("libfmmgpu.a");
         if cached_lib.is_file() {
+            println!("cargo:metadata=CUDA_COMPILED_UNITS=0");
             cache_dir
         } else {
             fs::create_dir_all(&cache_dir).expect("failed to create CUDA cache directory");
             let nvcc_tmp = cache_root.join("tmp");
             fs::create_dir_all(&nvcc_tmp).expect("failed to create repo-local nvcc tmp directory");
-            let obj_dir = out.join("objs");
-            fs::create_dir_all(&obj_dir).expect("failed to create nvcc object directory");
-            let want_stamp = format!("{arch}\n{defs}\n");
-            let hdr_mtime = HEADERS.iter().filter_map(|h| mtime(Path::new(h))).max();
-
-            let mut objs = Vec::with_capacity(UNITS.len());
             let mut stale = Vec::new();
-            for &unit in UNITS {
-                let stem = Path::new(unit).file_stem().and_then(|s| s.to_str()).unwrap();
-                let obj = obj_dir.join(format!("{stem}.o"));
-                let stamp = obj_dir.join(format!("{stem}.stamp"));
-                let src_mtime = match (mtime(Path::new(unit)), hdr_mtime) {
-                    (Some(u), Some(h)) => Some(u.max(h)),
-                    (u, h) => u.or(h),
-                };
-                let fresh = obj.is_file()
-                    && fs::read_to_string(&stamp).ok().as_deref() == Some(want_stamp.as_str())
-                    && match (src_mtime, mtime(&obj)) {
-                        (Some(s), Some(o)) => o >= s,
-                        _ => false,
-                    };
-                if !fresh {
-                    stale.push((unit, obj.clone(), stamp));
+            for (&unit, obj) in UNITS.iter().zip(&objs) {
+                if !obj.is_file() {
+                    fs::create_dir_all(obj.parent().unwrap()).expect("object cache directory");
+                    stale.push((unit, obj));
                 }
-                objs.push(obj);
             }
-
+            println!("cargo:metadata=CUDA_COMPILED_UNITS={}", stale.len());
             if !stale.is_empty() {
                 let max_jobs = env::var("MAX_JOBS")
                     .ok()
@@ -189,10 +262,14 @@ fn main() {
                             .and_then(|s| s.parse::<usize>().ok())
                             .filter(|&n| n > 0)
                     })
-                    .unwrap_or_else(|| thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+                    .unwrap_or_else(|| {
+                        thread::available_parallelism()
+                            .map(|n| n.get())
+                            .unwrap_or(4)
+                    });
                 let workers = stale.len().min(max_jobs);
                 let next = AtomicUsize::new(0);
-                let def_args: Vec<&str> = defs.split_whitespace().collect();
+
                 thread::scope(|scope| {
                     for _ in 0..workers {
                         scope.spawn(|| {
@@ -201,17 +278,20 @@ fn main() {
                                 if idx >= stale.len() {
                                     break;
                                 }
-                                let (unit, ref obj, ref stamp) = stale[idx];
+                                let (unit, obj) = stale[idx];
+                                let tmp =
+                                    obj.with_extension(format!("{}.tmp.o", std::process::id()));
                                 let status = Command::new(&nvcc)
                                     .env("TMPDIR", &nvcc_tmp)
-                                    .args(["-O3", "--std=c++17", &format!("-arch={arch}"), "-lineinfo", "-Xcompiler", "-fPIC"])
-                                    .args(&def_args)
-                                    .args(["-Xptxas", "-warn-spills", "-I", "cuda", "-c", unit, "-o"])
-                                    .arg(obj)
+                                    .args(&args)
+                                    .args(["-c", unit, "-o"])
+                                    .arg(&tmp)
                                     .status()
-                                    .unwrap_or_else(|e| panic!("failed to run nvcc on {unit}: {e}"));
+                                    .unwrap_or_else(|e| {
+                                        panic!("failed to run nvcc on {unit}: {e}")
+                                    });
                                 assert!(status.success(), "nvcc failed on {unit}");
-                                let _ = fs::write(stamp, &want_stamp);
+                                fs::rename(tmp, obj).expect("install CUDA object atomically");
                             }
                         });
                     }
@@ -231,7 +311,8 @@ fn main() {
                 .status()
                 .expect("failed to run nvcc -lib");
             assert!(status.success(), "nvcc -lib failed");
-            fs::rename(&tmp_lib, &cached_lib).expect("failed to atomically install cached libfmmgpu.a");
+            fs::rename(&tmp_lib, &cached_lib)
+                .expect("failed to atomically install cached libfmmgpu.a");
             cache_dir
         }
     };

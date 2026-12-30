@@ -20,6 +20,8 @@ The smoke campaign has nine independent policies, each with a 45-second per-tria
 
 Set CUDA_HOME to the actual toolkit root (often /opt/cuda on Arch or /usr/local/cuda). Do not use the GPU concurrently with another workload when measuring performance. The exact upstream FMM build options remain available, but this initial experiment uses the unmodified default kernel build.
 
+For SS4 event capture, CPU replay, and incremental CUDA builds, see [SS4 discovery](docs/SS4-DISCOVERY.md).
+
 CPU-only checks:
 ```bash
 cargo test --locked --workspace --no-default-features

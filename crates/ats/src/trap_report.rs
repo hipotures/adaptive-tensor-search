@@ -386,7 +386,7 @@ fn render_r32_and_filter_svg(policy: &Ss4EscapePolicy) -> String {
         ("Plus rejected", c.plus_rejected, "#ef4444"),
         ("C32 1-plus skipped", c.c32_plus_skipped, "#f59e0b"),
         ("2->4 Bridges injected", c.bridge_2to4_injected, "#38bdf8"),
-        ("Bridges survived 100s", c.bridge_2to4_survived_100steps, "#4ade80"),
+        ("Continuous E for 100 iterations", c.bridge_2to4_survived_100steps, "#4ade80"),
         ("r32 hits in C32", c.r32_c32_hits, "#a855f7"),
         ("r32 novel + r31 hits", c.r32_novel_hits + c.r31_hits, "#facc15"),
     ];
@@ -609,10 +609,10 @@ pub fn render_html(meta: &ReportMeta<'_>, policy: &Ss4EscapePolicy) -> String {
 <section class="kpi-grid">
   <div class="kpi"><div class="kpi-label">Best Verified Rank</div><div class="kpi-val">r{best}</div><div class="kpi-sub">r31 hits: {r31} | novel r32: {r32n}</div></div>
   <div class="kpi"><div class="kpi-label">Kernel Throughput</div><div class="kpi-val">{flips_m:.1} M/s</div><div class="kpi-sub">Total flips: {flips}</div></div>
-  <div class="kpi"><div class="kpi-label">Pure Orbit-2 Trap</div><div class="kpi-val" style="color:var(--red)">{trap_pct:.1}%</div><div class="kpi-sub">B_hyp == 0 &amp;&amp; elliptic == 0</div></div>
+  <div class="kpi"><div class="kpi-label">Pure Orbit-2 Trap</div><div class="kpi-val" style="color:var(--red)">{trap_pct:.1}%</div><div class="kpi-sub">All A and B factors in orbit 2</div></div>
   <div class="kpi"><div class="kpi-label">C32 Funnel Share</div><div class="kpi-val" style="color:var(--cyan)">{c32_pct:.1}%</div><div class="kpi-sub">r32 C32 hits: {r32c} (B:{r32b} / tau:{r32t})</div></div>
   <div class="kpi"><div class="kpi-label">Elliptic Active</div><div class="kpi-val" style="color:var(--green)">{ell_pct:.1}%</div><div class="kpi-sub">Mean O3/O6 factors: {ell_mean:.2}</div></div>
-  <div class="kpi"><div class="kpi-label">2-&gt;4 Bridge Survival</div><div class="kpi-val" style="color:var(--green)">{br_surv_pct:.1}%</div><div class="kpi-sub">{br_surv} / {br_inj} survived 100 steps</div></div>
+  <div class="kpi"><div class="kpi-label">2-&gt;4 Bridge Survival</div><div class="kpi-val" style="color:var(--green)">{br_surv_pct:.1}%</div><div class="kpi-sub">{br_surv} / {br_inj} retained E for 100 iterations</div></div>
   <div class="kpi"><div class="kpi-label">Plus Filter Accept</div><div class="kpi-val" style="color:var(--amber)">{plus_acc_pct:.1}%</div><div class="kpi-sub">acc {p_acc} / rej {p_rej} (C32 skip {c32_skip})</div></div>
   <div class="kpi"><div class="kpi-label">Trap Breaks &amp; Tau</div><div class="kpi-val">{tb_tot}</div><div class="kpi-sub">bridge {tb_br} | restart {tb_rs} | tau {tau_rs}</div></div>
 </section>
@@ -620,7 +620,7 @@ pub fn render_html(meta: &ReportMeta<'_>, policy: &Ss4EscapePolicy) -> String {
 <div class="section-title">1. Trap Occupancy Over Time (Exploit vs Escape Stream)</div>
 <div class="legend">
   <span><i class="swatch" style="background:#16a34a"></i>Elliptic Active (Orbits 3 &amp; 6, from 0%)</span>
-  <span><i class="swatch" style="background:#dc2626"></i>Pure Orbit-2 Trap (B_hyp=0 &amp; elliptic=0)</span>
+  <span><i class="swatch" style="background:#dc2626"></i>Pure Orbit-2 Trap (all A and B factors in orbit 2)</span>
   <span><i class="swatch" style="background:#0284c7"></i>C32 Funnel</span>
   <span><i class="swatch" style="background:#6b21a8"></i>Other</span>
 </div>
@@ -629,11 +629,11 @@ pub fn render_html(meta: &ReportMeta<'_>, policy: &Ss4EscapePolicy) -> String {
   {svg_escape}
 </div>
 
-<div class="section-title">2. Elliptic Factor &amp; Hyperbolic Survival by Rank (36 -&gt; 31)</div>
+<div class="section-title">2. Elliptic Factor &amp; Hyperbolic Occupancy by Length (36 -&gt; 31)</div>
 {svg_ranks}
 <table>
   <thead>
-    <tr><th>Rank</th><th>Sampled States</th><th>Mean A_orb2</th><th>Mean B_orb2</th><th>Mean B_hyp_o5</th><th>Mean elliptic_o36</th><th>Elliptic Active %</th><th>Pure Orbit-2 Trap %</th></tr>
+    <tr><th>Rank</th><th>Walker snapshots</th><th>Mean A_orb2</th><th>Mean B_orb2</th><th>Mean B_hyp_o5</th><th>Mean elliptic_o36</th><th>Elliptic Active %</th><th>Pure Orbit-2 Trap %</th></tr>
   </thead>
   <tbody>
     {rank_table_rows}
@@ -645,9 +645,15 @@ pub fn render_html(meta: &ReportMeta<'_>, policy: &Ss4EscapePolicy) -> String {
   {svg_stall}
   {svg_ops}
 </div>
+<div class="section-title">4. Verified transition records</div>
+<p>{captured} saved in discovery.jsonl, {dropped} omitted by per-epoch caps.
+Of {elliptic33} elliptic length-33 samples, {pivot33} have a reduction to C32 and {unresolved33} are unresolved.
+These are event counts. Repeated states are possible.</p>
 </body>
 </html>
 "##,
+        captured=policy.discovery.captured,dropped=policy.discovery.dropped.iter().sum::<u64>(),
+        elliptic33=policy.discovery.elliptic33,pivot33=policy.discovery.pivot33,unresolved33=policy.discovery.unresolved33,
         title = esc(meta.title),
         exp_id = esc(exp_id),
         start = meta.start_rank,

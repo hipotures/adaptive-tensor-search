@@ -75,7 +75,32 @@ constexpr uint32_t kSs4SkipC32Plus = 1u << 4;
 constexpr uint32_t kSs4EllipticPreserve = 1u << 5;
 
 constexpr int kSs4StallBuckets = 12;
-constexpr uint32_t kSs4StallSampleCap = 65536u;
+constexpr uint32_t kSs4StallBins = 8194; // last bin is overflow
+constexpr unsigned kEventCapacity = 128; // independent queues per stream and event kind
+constexpr unsigned kEventQueues = 3 * 5;
+enum FlowIndex { Enter34, Down33, Down32, DownTarget, Lost34, Up34, Reset34,
+                 Rejected, Injected, Continuous100, LostBridge, Reloaded, HardViolations,
+                 Bridge34, Reload34, RejectedPlus, TrapReloads, Measured100,
+                 Present100, Vector100, ReplacedBridge, CancelledBridge, FlowCount };
+struct Ss4Trace {
+  unsigned long long flow[3][FlowCount];
+  unsigned long long filled[kEventQueues]; // target, off-signature r32, elliptic r33, elliptic r34, signature r32
+  unsigned long long stalls[kSs4StallBins];
+};
+struct Ss4Event {
+  unsigned long long step;
+  uint32_t walk, generation, parent, parent_generation, stream, op, before, after, ell_before, ell_after;
+  uint32_t episode, reserved;
+  uint32_t data[3*96];
+};
+struct Lineage { uint32_t generation, parent, parent_generation, episode; };
+// bridge_age packs the iteration count, injected factor and input mode.
+// The loss bit is sticky until the end of the observation or a new episode.
+constexpr uint32_t kAgeMask = 127u;
+constexpr uint32_t kLost = 1u << 18;
+__device__ inline uint32_t bridge_tag(uint32_t v, int mode) {
+  return (v << 7) | (static_cast<uint32_t>(mode) << 17);
+}
 
 inline bool host_is_elliptic(uint32_t mask) {
   int wt = 0;
@@ -208,8 +233,10 @@ struct Ss4DevState {
   uint8_t* bridge_active;
   Ss4WalkCounters* counters;
   unsigned long long* stall_hist;   // [12]
-  uint32_t* stall_samples;          // [kSs4StallSampleCap]
-  uint32_t* stall_sample_count;     // [1]
+  Ss4Trace* trace;
+  Ss4Event* events;
+  Lineage* lineage;
+  unsigned long long step_base;
 };
 
 struct Ss4Handle {
@@ -223,7 +250,10 @@ struct Ss4Handle {
   uint8_t *bridge_active;
   Ss4WalkCounters* counters;
   unsigned long long* stall_hist;
-  uint32_t *stall_samples, *stall_sample_count;
+  Ss4Trace* trace;
+  Ss4Event* events;
+  Lineage* lineage;
+  unsigned long long step_base;
   mutable int regs, blocks_per_sm, sms, smem_per_block;
 };
 
@@ -232,7 +262,7 @@ inline Ss4DevState ss4_dev_state(const Ss4Handle* h) {
       h->terms, h->best_terms, h->rank, h->best_rank, h->best_nnz,
       h->since, h->lane_rng, h->warp_rng, h->found,
       h->trap_stall, h->protect_rem, h->bridge_age, h->bridge_active,
-      h->counters, h->stall_hist, h->stall_samples, h->stall_sample_count};
+      h->counters, h->stall_hist, h->trace, h->events, h->lineage, h->step_base};
 }
 
 __device__ __forceinline__ bool is_elliptic_orb(uint8_t o) { return o == 3u || o == 6u; }
@@ -346,7 +376,7 @@ __device__ __forceinline__ int compute_escape_score(
 }
 
 template <int S>
-__global__ void __launch_bounds__(32 * kWarpsPerBlock, 4)
+__global__ void __launch_bounds__(32 * kWarpsPerBlock, 3)
 ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   extern __shared__ __align__(16) unsigned char smem_raw[];
   const int lane = threadIdx.x & 31;
@@ -430,11 +460,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     if (dur > cnt.stall_steps_max) cnt.stall_steps_max = dur;
     if (lane == 0) {
       atomicAdd(&st.stall_hist[stall_bucket(dur)], 1ULL);
-      // Unbiased circular reservoir sampling across the epoch (power-of-two ring).
-      if (((cnt.stall_events * 2654435761u) ^ dur) % 16u == 0u) {
-        const uint32_t idx = atomicAdd(st.stall_sample_count, 1u);
-        st.stall_samples[idx & (kSs4StallSampleCap - 1u)] = dur;
-      }
+      atomicAdd(&st.trace->stalls[dur < kSs4StallBins ? dur : kSs4StallBins - 1], 1ULL);
     }
   };
 
@@ -490,6 +516,88 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       L = z;
       s = hz;
     }
+  };
+
+  // Back up live slots only on paths which can merge terms. A merge can
+  // cascade into untouched lanes, so a two-term undo log would be insufficient.
+  struct Backup {
+    Tri<uint32_t> terms[S];
+    uint32_t mask, reductions;
+    int length, ell;
+  };
+  auto checkpoint = [&](Backup& b) {
+#pragma unroll
+    for (int i=0; i<S; i++) b.terms[i] = t.term(i);
+    b.mask = live;
+    b.length = rank;
+    b.ell = cur_ell;
+    b.reductions = cnt.reductions;
+  };
+  const unsigned stream = !is_escape ? 0u : (is_preserve ? 2u : 1u);
+  auto count = [&](int field) {
+    if (lane==0) atomicAdd(&st.trace->flow[stream][field], 1ULL);
+  };
+  auto guarded = [&]() { return cur_ell > 0 && (is_preserve || protect_rem > 0); };
+  auto forbidden = [&](int old_ell) {
+    // A real, fully settled target always wins. The time window protects
+    // multiplicity, then preserve walkers retain at least one elliptic factor.
+    return !(check_found && rank <= target) &&
+           ((protect_rem && cur_ell < old_ell) || (is_preserve && cur_ell == 0));
+  };
+  auto rollback_if_needed = [&](const Backup& b) {
+    if (!forbidden(b.ell)) return false;
+#pragma unroll
+    for (int i=0; i<S; i++) t.put_term(i,b.terms[i]);
+    live = b.mask;
+    rank = b.length;
+    cnt.reductions = b.reductions;
+    recompute_orbits();
+    count(Rejected);
+    return true;
+  };
+
+  unsigned long long tick = 0;
+  auto changed = [&](int old_rank, int old_ell, unsigned op) {
+    if (old_rank == rank && (old_ell>0)==(cur_ell>0)) return;
+    if (old_ell && !cur_ell) {
+      if (is_preserve && !(check_found && rank<=target)) count(HardViolations);
+      if (bridge_active && !(bridge_age & kLost)) { count(LostBridge); bridge_age |= kLost; }
+    }
+    const bool was34 = old_rank==34 && old_ell>0;
+    const bool now34 = rank==34 && cur_ell>0;
+    if (was34 && !now34) {
+      count(rank<=31 ? DownTarget : (!cur_ell ? Lost34 : (rank==33 ? Down33 : (rank==32 ? Down32 : Up34))));
+    }
+    if (!was34 && now34) {
+      count(Enter34);
+      if (op==3) count(Bridge34);
+      if (lane==0) ++st.lineage[w].episode;
+    }
+    if (rank>34 || (rank>32 && !cur_ell)) return;
+    unsigned bucket = rank<=31 ? 0u : (rank==32 ? 1u : (rank==33 ? 2u : 3u));
+    if (rank==32 && !cur_ell) {
+      int a,b,h,g,z,x,y,c,d;
+      compute_warp_ss4_metrics<S>(t,live,rank,lane,a,b,h,g,z,x,y,c,d);
+      if (check_c32_exact_sig(rank,a,b,h,g,z,x,y,c,d)) bucket=4;
+    }
+    bucket+=5*stream;
+    unsigned long long slot=0;
+    if (lane==0) slot=atomicAdd(&st.trace->filled[bucket],1ULL);
+    slot=__shfl_sync(kFull,slot,0);
+    if (slot>=kEventCapacity) return;
+    Ss4Event& ev=st.events[bucket*kEventCapacity+slot];
+    if (lane==0) {
+      const auto id=st.lineage[w];
+      ev.step=st.step_base+tick;
+      ev.episode=id.episode;
+      ev.walk=w; ev.generation=id.generation; ev.parent=id.parent;
+      ev.parent_generation=id.parent_generation; ev.stream=stream; ev.op=op;
+      ev.before=old_rank; ev.after=rank; ev.ell_before=old_ell; ev.ell_after=cur_ell;
+    }
+#pragma unroll
+    for (int i=0;i<S;i++)
+#pragma unroll
+      for (int c=0;c<3;c++) ev.data[(i*3+c)*32+lane]=t.at(i,c);
   };
 
   auto group_reduce = [&](uint32_t G, int s_own, int d) -> bool {
@@ -606,6 +714,13 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   };
 
   auto reload = [&](bool allow_tau) {
+    count(Reloaded);
+    if (bridge_active) count(CancelledBridge);
+    if (rank==34 && cur_ell>0) count(Reset34);
+    if (lane==0) {
+      auto& id=st.lineage[w];
+      id.parent=w; id.parent_generation=id.generation++;
+    }
 #pragma unroll
     for (int s = 0; s < S; ++s)
 #pragma unroll
@@ -632,6 +747,10 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       ++cnt.tau_restarts;
     }
     recompute_orbits();
+    if (rank==34 && cur_ell>0) {
+      count(Enter34); count(Reload34);
+      if (lane==0) ++st.lineage[w].episode;
+    }
     ++cnt.resets;
   };
 
@@ -639,6 +758,8 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   // Mode 0 (A): (a1,b1,c1)+(a2,b2,c2) -> (a1^v,b1,c1)+(v,b1^b2,c1)+(v,b2,c1^c2)+(a2^v,b2,c2)
   // Mode 1 (B): (a1,b1,c1)+(a2,b2,c2) -> (a1,b1^v,c1)+(a1^a2,v,c1)+(a2,v,c1^c2)+(a2,b2^v,c2)
   auto do_bridge_2to4 = [&]() -> bool {
+    if (cur_ell > 0) return false;
+    const int old_rank=rank;
     if (rank + 2 > best + slack || rank + 2 > 32 * S) return false;
     const int nl = __popc(live);
     const int free_tot = __reduce_add_sync(kFull, S - nl);
@@ -711,8 +832,12 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
 
       ++cnt.bridge_2to4_injected;
       protect_rem = p.elliptic_protect_steps;
-      bridge_active = 1u;
-      bridge_age = 0u;
+      count(Injected);
+      if (bridge_active) count(ReplacedBridge);
+      bridge_active = 1;
+      bridge_age = bridge_tag(v,mode);
+      if (!cur_ell) {count(LostBridge); bridge_age |= kLost;}
+      changed(old_rank,0,3);
       trap_stall = 0u;
       return true;
     }
@@ -802,16 +927,22 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       const int min_load = __reduce_min_sync(kFull, load);
       const int E = pick(__ballot_sync(kFull, load == min_load), ws);
       const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
+      const int prev_rank=rank, prev_ell=cur_ell;
+      const bool guard=guarded();
+      Backup save;
+      if (guard) checkpoint(save);
       if (lane == L1) t.xr(s1, P, y.get(P));
       if (lane == L2) t.xr(s2, R, x.get(R));
       if (lane == E) { t.put_term(hE, mid); live |= (1u << hE); }
       ++rank;
-      ++cnt.plus;
-      ++cnt.plus_accepted;
       settle(L1, s1);
       settle(L2, s2);
       settle(E, hE);
       recompute_orbits();
+      if (guard && rollback_if_needed(save)) { count(RejectedPlus); ++cnt.plus_rejected; continue; }
+      ++cnt.plus;
+      ++cnt.plus_accepted;
+      changed(prev_rank,prev_ell,2);
       return true;
     }
     return false;
@@ -826,6 +957,8 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
       if (__shfl_sync(kFull, f, 0)) break;
     }
+    tick=step+1;
+    const auto injections_at_start = cnt.bridge_2to4_injected;
     const int step_rank0 = rank;
     const int step_best0 = best;
     const bool was_in_trap = is_escape
@@ -851,8 +984,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
 
     bool flipped = false;
     int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
-    const bool hard_preserve = is_preserve && (cur_ell > 0);
-    const bool guard_ell = (protect_rem > 0u || hard_preserve) && (cur_ell > 0);
+    const bool guard_ell = guarded();
     const uint32_t max_k = guard_ell ? (eff_probes < 12u ? 12u : eff_probes) : eff_probes;
     for (uint32_t k = 0; !flipped && k < max_k; ++k) {
       if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
@@ -867,7 +999,9 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       const int x = pick(cand, ws);
       if (use_groups && !guard_ell) {
         const int before = rank;
+        const int old_ell = cur_ell;
         if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
+          changed(before,old_ell,1);
           if (rank < before) since = 0u;
           flipped = true;
           break;
@@ -893,14 +1027,8 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       }
       const bool would_reduce = (qx == 0u || qy == 0u || __ballot_sync(kFull, hit) != 0u);
 
-      // Elliptic protection & hard preservation:
-      // 1) During `protect_rem > 0`, forbid ANY flip or trivial bridge-undo reduction that destroys
-      //    an elliptic Orbit 3/6 factor (unless it directly achieves `rank - 1 <= target`).
-      // 2) On `is_preserve` escape walkers (`hard_preserve`), forbid drops to `cur_ell == 0`
-      //    across the entire descent (unless `rank - 1 <= target`).
+      // would_reduce is a conservative prefilter, never a target certificate.
       int d_ahyp_me = 0, d_bhyp_me = 0, d_ell_me = 0;
-      bool destroys_ell_me = false;
-      bool red_touches_ell_me = false;
       if ((is_x && e < 2) || (is_y && f < 2)) {
         const int mod_mode = is_x ? e : f;
         const uint8_t o_old = kSs4OrbitLut[old_v & 1023u];
@@ -910,38 +1038,32 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
         d_ell_me = ell_new - ell_old;
         if (mod_mode == 0) d_ahyp_me = int(o_new == 5u) - int(o_old == 5u);
         else d_bhyp_me = int(o_new == 5u) - int(o_old == 5u);
-        if (ell_old && !ell_new) destroys_ell_me = true;
       }
-      if (guard_ell && would_reduce && (is_x || is_y)) {
-        const uint8_t oa = kSs4OrbitLut[t.get(s, 0) & 1023u];
-        const uint8_t ob = kSs4OrbitLut[t.get(s, 1) & 1023u];
-        if (is_elliptic_orb(oa) || is_elliptic_orb(ob)) red_touches_ell_me = true;
-      }
-      const bool hit_target = would_reduce && check_found && (rank - 1 <= target);
-      if (guard_ell && !hit_target) {
-        const int delta_ell = __reduce_add_sync(kFull, d_ell_me);
-        const bool any_destroy = __any_sync(kFull, destroys_ell_me);
-        const bool any_red_ell = would_reduce && __any_sync(kFull, red_touches_ell_me);
-        if (protect_rem > 0u) {
-          if (any_destroy || any_red_ell) continue;
-        } else if (hard_preserve) {
-          if ((cur_ell + delta_ell <= 0) || (any_red_ell && cur_ell <= 2)) continue;
-        }
-      }
-
+      const int prev_ell=cur_ell;
+      Backup save;
+      if (guard_ell && would_reduce) checkpoint(save);
       if (is_x) t.set(s, e, nv);
       if (is_y) t.set(s, f, nv);
-      ++cnt.flips;
       const int before = rank;
       if (would_reduce) {
         settle(x, sx);
         settle(y, sy);
         recompute_orbits();
+        if (guard_ell && rollback_if_needed(save)) continue;
       } else {
+        const int de=__reduce_add_sync(kFull,d_ell_me);
+        if (guard_ell && ((protect_rem && de<0) || (is_preserve && cur_ell+de<=0))) {
+          if (is_x) t.set(s,e,old_v);
+          if (is_y) t.set(s,f,old_v);
+          count(Rejected);
+          continue;
+        }
         cur_ahyp += __reduce_add_sync(kFull, d_ahyp_me);
         cur_bhyp += __reduce_add_sync(kFull, d_bhyp_me);
-        cur_ell += __reduce_add_sync(kFull, d_ell_me);
+        cur_ell += de;
       }
+      ++cnt.flips;
+      changed(before,prev_ell,0);
       if (rank < before) since = 0u;
       else ++since;
       flipped = true;
@@ -959,16 +1081,10 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       win_misses = 0u;
     }
 
-    if (protect_rem > 0u) --protect_rem;
-
-    // Track 100-step elliptic bridge survival.
-    if (bridge_active) {
-      ++bridge_age;
-      if (bridge_age >= 100u) {
-        if (cur_ell > 0) ++cnt.bridge_2to4_survived_100steps;
-        bridge_active = 0u;
-        bridge_age = 0u;
-      }
+    // A settled target must not be overwritten by plateau handling.
+    if (check_found && rank <= target) {
+      if (rank < best) improve();
+      break;
     }
 
     // Track stall duration inside pure Orbit-2 trap and trigger trap breaker when threshold hit.
@@ -977,7 +1093,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
                                  ? (cur_ahyp == 0 && cur_bhyp == 0 && cur_ell == 0)
                                  : (cur_bhyp == 0 && cur_ell == 0);
     if (rank < step_rank0 || !now_in_trap) {
-      if (was_in_trap && trap_stall > 0u && (step_rank0 == 33 || trap_stall >= 8u)) {
+      if (was_in_trap && trap_stall > 0u) {
         record_stall(trap_stall);
       }
       trap_stall = 0u;
@@ -992,6 +1108,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
           trap_broke = true;
         } else {
           reload(true);
+          count(TrapReloads);
           ++cnt.trap_breaks_restart;
           trap_broke = true;
         }
@@ -1041,7 +1158,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
                 ok = true;
               } else if (!elliptic_bridge_en && rank == 32 && rank + 2 <= best + slack) {
                 if (do_plus(true)) {
-                  do_plus(true);
+                  if (rank > target) do_plus(true);
                   ok = true;
                 }
               }
@@ -1061,6 +1178,28 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       }
     }
 
+    // A newly injected bridge starts at age zero. Count only complete
+    // iterations, including any plateau moves and reload at the end.
+    if (injections_at_start == cnt.bridge_2to4_injected) {
+      if (protect_rem) --protect_rem;
+      if (bridge_active && ((++bridge_age & kAgeMask) == 100u)) {
+        count(Measured100);
+        if (cur_ell > 0) count(Present100);
+        if (!(bridge_age & kLost) && cur_ell > 0) {
+          ++cnt.bridge_2to4_survived_100steps;
+          count(Continuous100);
+        }
+        const unsigned v=(bridge_age>>7)&1023u;
+        const int mode=(bridge_age>>17)&1u;
+        bool present=false;
+#pragma unroll
+        for (int s=0;s<S;++s)
+          if (((live>>s)&1u) && t.get(s,mode)==v) present=true;
+        if (__any_sync(kFull,present)) count(Vector100);
+        bridge_active = 0u;
+        bridge_age = 0u;
+      }
+    }
     if (rank < best) {
       improve();
     } else if (anchor_drift && step_rank0 > rank && rank == best && best == step_best0) {
@@ -1186,7 +1325,11 @@ __global__ void ss4_copy_walks_kernel(Ss4DevState st, int S, const int2* pairs, 
     st.trap_stall[dst] = 0u;
     st.protect_rem[dst] = init_protect_steps;
     st.bridge_age[dst] = 0u;
-    st.bridge_active[dst] = init_protect_steps > 0u ? 1u : 0u;
+    st.bridge_active[dst] = 0;
+    auto& id=st.lineage[dst];
+    ++id.generation;
+    id.parent=src;
+    id.parent_generation=st.lineage[src].generation;
   }
 }
 
@@ -1310,10 +1453,10 @@ __global__ void ss4_force_bridge_kernel(Ss4DevState st, uint32_t protect_steps,
   if (lane == 0) {
     st.rank[w] = rank;
     st.protect_rem[w] = protect_steps;
-    st.bridge_active[w] = 1u;
+    // This is a host-forced state, outside the autonomous bridge cohort.
+    st.bridge_active[w] = 0u;
     st.bridge_age[w] = 0u;
     st.trap_stall[w] = 0u;
-    st.counters[w].bridge_2to4_injected += 1ULL;
   }
 }
 
@@ -1396,8 +1539,9 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
   SS4_CK(cudaMalloc(&h->bridge_active, W * sizeof(uint8_t)));
   SS4_CK(cudaMalloc(&h->counters, W * sizeof(Ss4WalkCounters)));
   SS4_CK(cudaMalloc(&h->stall_hist, kSs4StallBuckets * sizeof(unsigned long long)));
-  SS4_CK(cudaMalloc(&h->stall_samples, kSs4StallSampleCap * sizeof(uint32_t)));
-  SS4_CK(cudaMalloc(&h->stall_sample_count, sizeof(uint32_t)));
+  SS4_CK(cudaMalloc(&h->events, kEventQueues*kEventCapacity*sizeof(Ss4Event)));
+  SS4_CK(cudaMalloc(&h->trace,sizeof(Ss4Trace)));
+  SS4_CK(cudaMalloc(&h->lineage,W*sizeof(Lineage)));
 
   uint32_t* host = new uint32_t[h->cells]();
   int* ranks = new int[W];
@@ -1410,7 +1554,7 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
     const uint32_t si = static_cast<uint32_t>(w % n_starts);
     const uint32_t sr = start_ranks[si];
     const uint64_t* start = starts + start_offsets[si];
-    const bool apply_tau = tau_init && (w >= h->p.exploit_walks) && ((w & 1u) != 0u);
+    const bool apply_tau = tau_init && (w >= h->p.exploit_walks) && ((((w - h->p.exploit_walks) / n_starts + si) & 1u) != 0u);
     int nnz = 0;
     for (uint32_t i = 0; i < sr; ++i) {
       uint32_t a = static_cast<uint32_t>(start[3 * i + 0]);
@@ -1459,7 +1603,10 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
   SS4_CK(cudaMemset(h->bridge_active, 0, W * sizeof(uint8_t)));
   SS4_CK(cudaMemset(h->counters, 0, W * sizeof(Ss4WalkCounters)));
   SS4_CK(cudaMemset(h->stall_hist, 0, kSs4StallBuckets * sizeof(unsigned long long)));
-  SS4_CK(cudaMemset(h->stall_sample_count, 0, sizeof(uint32_t)));
+  SS4_CK(cudaMemset(h->trace,0,sizeof(Ss4Trace)));
+  SS4_CK(cudaMemset(h->events,0,kEventQueues*kEventCapacity*sizeof(Ss4Event)));
+  SS4_CK(cudaMemset(h->lineage,0,W*sizeof(Lineage)));
+  h->step_base=0;
 
   *out = h;
   return 0;
@@ -1497,6 +1644,7 @@ int fg_ss4_step(void* handle, unsigned long long steps, int* best_rank, int* bes
   SS4_CK(cudaEventRecord(b));
   SS4_CK(cudaEventSynchronize(b));
   SS4_CK(cudaEventElapsedTime(ms, a, b));
+  h->step_base+=steps;
   SS4_CK(cudaEventDestroy(a));
   SS4_CK(cudaEventDestroy(b));
 
@@ -1601,6 +1749,13 @@ int fg_ss4_replace_walks(void* handle, const int* walk_ids, const uint64_t* term
   Ss4Handle* h = static_cast<Ss4Handle*>(handle);
   if (n <= 0) return 0;
   const size_t S = static_cast<size_t>(h->S), per = S * 3 * 32;
+  for (int idx = 0; idx < n; ++idx) {
+    if (walk_ids[idx] < 0 || static_cast<uint32_t>(walk_ids[idx]) >= h->p.walks ||
+        ranks[idx] == 0 || ranks[idx] > 32u * S) {
+      snprintf(g_ss4_err, sizeof g_ss4_err, "invalid SS4 replacement index or length");
+      return 1;
+    }
+  }
   uint32_t* buf = new uint32_t[per];
   for (int idx = 0; idx < n; ++idx) {
     const int w = walk_ids[idx];
@@ -1608,7 +1763,7 @@ int fg_ss4_replace_walks(void* handle, const int* walk_ids, const uint64_t* term
     const uint64_t* src = terms + offsets[idx];
     std::memset(buf, 0, per * sizeof(uint32_t));
     bool has_ell = false;
-    for (uint32_t i = 0; i < r && i < 32u * S; ++i) {
+    for (uint32_t i = 0; i < r; ++i) {
       const size_t lane = i % 32, slot = i / 32;
       const uint32_t a = static_cast<uint32_t>(src[3 * i + 0]);
       const uint32_t b = static_cast<uint32_t>(src[3 * i + 1]);
@@ -1632,7 +1787,11 @@ int fg_ss4_replace_walks(void* handle, const int* walk_ids, const uint64_t* term
     const unsigned long long z64 = 0ULL;
     const uint32_t z32 = 0u;
     const uint32_t prot = has_ell ? h->p.elliptic_protect_steps : 0u;
-    const uint8_t br_act = has_ell ? 1u : 0u;
+    const uint8_t br_act = 0;
+    Lineage id;
+    SS4_CK(cudaMemcpy(&id,h->lineage+w,sizeof(id),cudaMemcpyDeviceToHost));
+    ++id.generation; id.parent=~0u; id.parent_generation=0;
+    SS4_CK(cudaMemcpy(h->lineage+w,&id,sizeof(id),cudaMemcpyHostToDevice));
     SS4_CK(cudaMemcpy(h->since + w, &z64, sizeof(unsigned long long), cudaMemcpyHostToDevice));
     SS4_CK(cudaMemcpy(h->trap_stall + w, &z32, sizeof(uint32_t), cudaMemcpyHostToDevice));
     SS4_CK(cudaMemcpy(h->protect_rem + w, &prot, sizeof(uint32_t), cudaMemcpyHostToDevice));
@@ -1677,17 +1836,15 @@ int fg_ss4_force_bridge_2to4(void* handle, const int* walk_ids, const int* i_idx
   return 0;
 }
 
-int fg_ss4_stall_samples(void* handle, uint32_t* out_samples, uint32_t cap, uint32_t* out_count) {
-  Ss4Handle* h = static_cast<Ss4Handle*>(handle);
-  uint32_t total = 0u;
-  SS4_CK(cudaMemcpy(&total, h->stall_sample_count, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-  uint32_t n = total < kSs4StallSampleCap ? total : kSs4StallSampleCap;
-  if (n > cap) n = cap;
-  if (n > 0u) {
-    SS4_CK(cudaMemcpy(out_samples, h->stall_samples, static_cast<size_t>(n) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+int fg_ss4_drain(void* handle, Ss4Trace* trace, size_t trace_size, Ss4Event* out, size_t bytes) {
+  auto* h=static_cast<Ss4Handle*>(handle);
+  if (trace_size!=sizeof(Ss4Trace) || bytes!=kEventQueues*kEventCapacity*sizeof(Ss4Event)) {
+    snprintf(g_ss4_err,sizeof(g_ss4_err),"SS4 event ABI mismatch");
+    return 1;
   }
-  SS4_CK(cudaMemset(h->stall_sample_count, 0, sizeof(uint32_t)));
-  *out_count = n;
+  SS4_CK(cudaMemcpy(trace,h->trace,sizeof(Ss4Trace),cudaMemcpyDeviceToHost));
+  SS4_CK(cudaMemcpy(out,h->events,bytes,cudaMemcpyDeviceToHost));
+  SS4_CK(cudaMemset(h->trace->filled,0,sizeof(trace->filled)));
   return 0;
 }
 
@@ -1709,8 +1866,9 @@ void fg_ss4_destroy(void* handle) {
   cudaFree(h->bridge_active);
   cudaFree(h->counters);
   cudaFree(h->stall_hist);
-  cudaFree(h->stall_samples);
-  cudaFree(h->stall_sample_count);
+  cudaFree(h->trace);
+  cudaFree(h->events);
+  cudaFree(h->lineage);
   delete h;
 }
 

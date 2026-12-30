@@ -82,6 +82,93 @@ pub struct GpuSs4WalkMetrics {
     pub trap_stall: u32,
 }
 
+pub const EVENT_CAPACITY: usize = 128;
+pub const EVENT_KINDS: usize = 5;
+pub const EVENT_QUEUES: usize = EVENT_KINDS * 3;
+pub const STALL_BINS: usize = 8194;
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Flow {
+    pub enter34: u64,
+    pub down33: u64,
+    pub down32: u64,
+    pub down_target: u64,
+    pub lost34: u64,
+    pub up34: u64,
+    pub reset34: u64,
+    pub rejected: u64,
+    pub injected: u64,
+    pub continuous100: u64,
+    pub lost_bridge: u64,
+    pub reloaded: u64,
+    pub hard_violations: u64,
+    pub bridge34: u64,
+    pub reload34: u64,
+    pub rejected_plus: u64,
+    pub trap_reloads: u64,
+    pub measured100: u64,
+    pub present100: u64,
+    pub vector100: u64,
+    pub replaced_bridge: u64,
+    pub cancelled_bridge: u64,
+}
+#[repr(C)]
+pub struct Trace {
+    pub flow: [Flow; 3],
+    pub filled: [u64; EVENT_QUEUES],
+    pub stalls: [u64; STALL_BINS],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Event {
+    pub step: u64,
+    pub walk: u32,
+    pub generation: u32,
+    pub parent: u32,
+    pub parent_generation: u32,
+    pub stream: u32,
+    pub op: u32,
+    pub before: u32,
+    pub after: u32,
+    pub ell_before: u32,
+    pub ell_after: u32,
+    pub episode: u32,
+    reserved: u32,
+    data: [u32; 288],
+}
+
+impl Event {
+    pub fn scheme(&self) -> Result<Scheme, String> {
+        let mut terms = Vec::new();
+        for row in self.data.chunks_exact(96) {
+            for i in 0..32 {
+                let t = [row[i] as u128, row[i + 32] as u128, row[i + 64] as u128];
+                if t != [0; 3] {
+                    terms.push(t);
+                }
+            }
+        }
+        let s = Scheme {
+            fmt: GpuSs4Search::ss4_format(),
+            ring: Ring::F2,
+            terms,
+            neg: vec![],
+            two: vec![],
+        };
+        if self.after as usize != s.terms.len() || !valid_terms(&s) {
+            return Err("invalid SS4 transition snapshot".into());
+        }
+        Ok(s)
+    }
+}
+fn valid_terms(s: &Scheme) -> bool {
+    s.fmt == GpuSs4Search::ss4_format()
+        && s.ring == Ring::F2
+        && !s.terms.is_empty()
+        && s.terms
+            .iter()
+            .all(|t| !t.contains(&0) && t[0] < 1024 && t[1] < 1024 && t[2] < 65536)
+}
 pub struct GpuSs4StepResult {
     pub best_rank: usize,
     pub best_walk: i32,
@@ -145,11 +232,12 @@ unsafe extern "C" {
         vecs: *const u16,
         n: i32,
     ) -> i32;
-    fn fg_ss4_stall_samples(
+    fn fg_ss4_drain(
         h: *mut c_void,
-        out_samples: *mut u32,
-        cap: u32,
-        out_count: *mut u32,
+        trace: *mut Trace,
+        trace_size: usize,
+        out: *mut Event,
+        bytes: usize,
     ) -> i32;
     fn fg_ss4_destroy(h: *mut c_void);
 }
@@ -171,18 +259,40 @@ pub fn gpu_orbit_lut() -> Result<[u8; 1024], String> {
 
 pub struct GpuSs4Search {
     h: *mut c_void,
-    pub slots: usize,
-    pub walks: usize,
-    pub params: GpuSs4Params,
+    slots: usize,
+    walks: usize,
 }
 
 impl GpuSs4Search {
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+    pub fn walks(&self) -> usize {
+        self.walks
+    }
+    fn check_walk(&self, w: i32) -> Result<(), String> {
+        if w < 0 || w as usize >= self.walks {
+            return Err(format!("invalid walk index {w}"));
+        }
+        Ok(())
+    }
+
     pub fn ss4_format() -> Format {
         Format::Struct(StructOp::Mul(Kind::S, Kind::S), 4)
     }
 
     pub fn new_multi(starts: &[Scheme], p: GpuSs4Params) -> Result<Self, String> {
         let ss4_fmt = Self::ss4_format();
+        if p.walks == 0
+            || p.walks > i32::MAX as u32 / 32
+            || p.exploit_walks > p.walks
+            || p.preserve_walks > p.walks - p.exploit_walks
+            || p.slack > 94
+            || p.target > 96
+            || starts.len() > u32::MAX as usize / 288
+        {
+            return Err("invalid SS4 sizes or stream split".into());
+        }
         if starts.is_empty() {
             return Err("GpuSs4Search requires at least one start scheme".into());
         }
@@ -190,7 +300,7 @@ impl GpuSs4Search {
         let mut ranks = Vec::with_capacity(starts.len());
         let mut offsets = Vec::with_capacity(starts.len());
         for s in starts {
-            if s.fmt != ss4_fmt || s.ring != Ring::F2 {
+            if s.fmt != ss4_fmt || s.ring != Ring::F2 || s.terms.len() > 96 || !valid_terms(s) {
                 return Err(format!(
                     "GpuSs4Search requires ss4 over F2, got ({}, {})",
                     s.fmt,
@@ -201,14 +311,15 @@ impl GpuSs4Search {
                 u32::try_from(flat.len()).map_err(|_| "start buffer exceeds ABI offset range")?,
             );
             let reduced = Walker::new(s, 0).terms;
+            if reduced.is_empty() {
+                return Err("empty reduced start".into());
+            }
             for term in &reduced {
                 flat.push(term[0] as u64);
                 flat.push(term[1] as u64);
                 flat.push(term[2] as u64);
             }
-            ranks.push(
-                u32::try_from(reduced.len()).map_err(|_| "start rank exceeds ABI range")?,
-            );
+            ranks.push(u32::try_from(reduced.len()).map_err(|_| "start rank exceeds ABI range")?);
         }
         let mut h = std::ptr::null_mut();
         if unsafe {
@@ -229,7 +340,6 @@ impl GpuSs4Search {
             h,
             slots,
             walks: p.walks as usize,
-            params: p,
         })
     }
 
@@ -294,9 +404,16 @@ impl GpuSs4Search {
         {
             return Err(err());
         }
+        if n > cap {
+            return Err("GPU returned an invalid SS4 length".into());
+        }
         let mut terms = Vec::with_capacity(n as usize);
         for chunk in buf[..3 * n as usize].chunks_exact(3) {
-            terms.push([u128::from(chunk[0]), u128::from(chunk[1]), u128::from(chunk[2])]);
+            terms.push([
+                u128::from(chunk[0]),
+                u128::from(chunk[1]),
+                u128::from(chunk[2]),
+            ]);
         }
         Ok(Scheme {
             fmt: Self::ss4_format(),
@@ -324,6 +441,17 @@ impl GpuSs4Search {
     ) -> Result<(), String> {
         if pairs.is_empty() {
             return Ok(());
+        }
+        let mut targets = std::collections::HashSet::new();
+        for &(dst, src) in pairs {
+            self.check_walk(src)?;
+            self.check_walk(dst)?;
+            if !targets.insert(dst) {
+                return Err("duplicate clone target".into());
+            }
+        }
+        if pairs.iter().any(|(_, src)| targets.contains(src)) {
+            return Err("a clone source cannot be overwritten in the same launch".into());
         }
         let flat: Vec<i32> = pairs.iter().flat_map(|&(d, s)| [d, s]).collect();
         if unsafe {
@@ -354,7 +482,16 @@ impl GpuSs4Search {
         let mut ranks = Vec::with_capacity(replacements.len());
         let mut offsets = Vec::with_capacity(replacements.len());
         let mut flat = Vec::new();
+        let mut targets = std::collections::HashSet::new();
         for &(w, s) in replacements {
+            self.check_walk(w)?;
+            if !targets.insert(w)
+                || !valid_terms(s)
+                || s.terms.len() > self.slots * 32
+                || flat.len() > u32::MAX as usize - 288
+            {
+                return Err("invalid SS4 replacement".into());
+            }
             walk_ids.push(w);
             offsets.push(flat.len() as u32);
             for term in &s.terms {
@@ -383,19 +520,30 @@ impl GpuSs4Search {
 
     /// Force deterministic 2->4 elliptic bridge moves on selected walks (used for exact GPU tests
     /// and host-triggered escapes).
-    pub fn force_bridge_2to4(
-        &mut self,
-        moves: &[(i32, i32, i32, i32, u16)],
-    ) -> Result<(), String> {
+    pub fn force_bridge_2to4(&mut self, moves: &[(i32, i32, i32, i32, u16)]) -> Result<(), String> {
         if moves.is_empty() {
             return Ok(());
         }
+        let metrics = self.eval_metrics(false)?;
         let mut ws = Vec::with_capacity(moves.len());
         let mut is = Vec::with_capacity(moves.len());
         let mut js = Vec::with_capacity(moves.len());
         let mut ms = Vec::with_capacity(moves.len());
         let mut vs = Vec::with_capacity(moves.len());
+        let mut targets = std::collections::HashSet::new();
         for &(w, i, j, m, v) in moves {
+            self.check_walk(w)?;
+            if !targets.insert(w)
+                || i == j
+                || i < 0
+                || j < 0
+                || i.max(j) >= metrics[w as usize].rank
+                || metrics[w as usize].rank as usize + 2 > 32 * self.slots
+                || !(0..=1).contains(&m)
+                || !(1..1024).contains(&v)
+            {
+                return Err("invalid forced bridge".into());
+            }
             ws.push(w);
             is.push(i);
             js.push(j);
@@ -419,15 +567,36 @@ impl GpuSs4Search {
         Ok(())
     }
 
-    pub fn stall_samples(&self, max_samples: usize) -> Result<Vec<u32>, String> {
-        let cap = max_samples.min(65536) as u32;
-        let mut buf = vec![0u32; cap as usize];
-        let mut count = 0u32;
-        if unsafe { fg_ss4_stall_samples(self.h, buf.as_mut_ptr(), cap, &mut count) } != 0 {
+    /// Cumulative flow and stall counts. Five bounded event queues per stream are drained once per epoch.
+    pub fn drain_trace(&mut self) -> Result<(Trace, Vec<Event>), String> {
+        let mut trace = Trace {
+            flow: [Flow::default(); 3],
+            filled: [0; EVENT_QUEUES],
+            stalls: [0; STALL_BINS],
+        };
+        // Event is repr(C) with integer fields. Every bit pattern is valid.
+        let mut events =
+            vec![unsafe { std::mem::zeroed::<Event>() }; EVENT_QUEUES * EVENT_CAPACITY];
+        if unsafe {
+            fg_ss4_drain(
+                self.h,
+                &mut trace,
+                std::mem::size_of::<Trace>(),
+                events.as_mut_ptr(),
+                std::mem::size_of_val(events.as_slice()),
+            )
+        } != 0
+        {
             return Err(err());
         }
-        buf.truncate(count as usize);
-        Ok(buf)
+        let mut i = 0;
+        events.retain(|_| {
+            let keep = (i % EVENT_CAPACITY) < trace.filled[i / EVENT_CAPACITY] as usize;
+            i += 1;
+            keep
+        });
+        events.sort_by_key(|e| (e.step, e.walk));
+        Ok((trace, events))
     }
 }
 
