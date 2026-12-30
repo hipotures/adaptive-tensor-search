@@ -153,9 +153,19 @@ fn cell(plan: &Mixed, i: usize, j: usize) -> usize {
 
 /// The proof refers to the current map. Never backfill any missing cells.
 pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
+    nested(plan, map, false, None)
+}
+
+/// A separate replay mode keeps archived parent decisions reproducible.
+/// The outer pass can visit every row, each with a bounded inner search.
+pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
+    nested(plan, map, true, deadline)
+}
+
+fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -> Option<Value> {
     assert_eq!(map.len(), plan.branches());
     let remaining = map.iter().filter(|&&s| !cut(s)).count();
-    if remaining == 0 || remaining > 64 {
+    if remaining == 0 || (!adaptive && remaining > 64) {
         return None;
     }
     let first = plan.first()?;
@@ -176,9 +186,20 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
         }
     }
     let mut details = BTreeMap::new();
-    let result = outer.refine_nested(CHECKS, |p, i, g| {
-        let child = p.child(i).unwrap();
-        if reducer().inspect(&child, g).decision == Decision::Excluded {
+    let budget = if adaptive {
+        first.branches().max(CHECKS)
+    } else {
+        CHECKS
+    };
+    let result = outer.refine_nested(budget, |p, i, g| {
+        if deadline.is_some_and(|end| Instant::now() >= end || scheduler::stopping()) {
+            return false;
+        }
+        // Avoid a full cap-19 search on hundreds of sparse rows. The
+        // inner proof can often go straight to caps 15 through 17.
+        if (remaining <= 64 || g < 19)
+            && reducer().inspect(&p.child(i).unwrap(), g).decision == Decision::Excluded
+        {
             details.insert(i, json!({"cap":g,"direct":true}));
             return true;
         }
@@ -205,7 +226,17 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
                             == Decision::Excluded
                 }
             }));
-            details.insert(i, json!({"cap":g,"inner":proof(c)}));
+            let mut inner_proof = proof(c);
+            if adaptive {
+                // Replay derives the cap-18 premises from this exact map.
+                // Serialize only the tighter checks for each sparse row.
+                inner_proof["premises"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|e| e[3] != 18);
+                inner_proof["uses_grid"] = json!(true);
+            }
+            details.insert(i, json!({"cap":g,"inner":inner_proof}));
             true
         } else {
             false
@@ -278,7 +309,11 @@ pub fn replay(parents: &[Parent]) {
                 open.push(id);
             }
         }
-        let nested = parent(&p.plan, &map);
+        let nested = if data["adaptive_capacity"] == true {
+            adaptive_parent(&p.plan, &map, None)
+        } else {
+            parent(&p.plan, &map)
+        };
         if let Some(old) = data.get("capacity_parent") {
             // Older runs can gain a new proof on replay. A previously
             // established proof must still match.

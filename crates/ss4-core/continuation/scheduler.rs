@@ -12,7 +12,10 @@ pub struct Runtime {
     pub gpu: Option<Value>,
 }
 
-fn schedule(all: &[Parent]) -> VecDeque<(usize, usize)> {
+fn schedule(
+    all: &[Parent],
+    select: impl Fn(usize, &Parent, usize) -> bool,
+) -> VecDeque<(usize, usize)> {
     let mut prior = VecDeque::new();
     let mut new = VecDeque::new();
     // Import every pre-existing record first, even if a previous stop left
@@ -22,7 +25,7 @@ fn schedule(all: &[Parent]) -> VecDeque<(usize, usize)> {
             if let Some(&id) = p.queue.get(i) {
                 if Path::new(&format!("results/{}/prefix-{id:05}.json", p.name)).exists() {
                     prior.push_back((j, id));
-                } else {
+                } else if select(j, p, id) {
                     new.push_back((j, id));
                 }
             }
@@ -100,9 +103,26 @@ pub fn dispatch(
     front: &[Row],
     deadline: Instant,
     rt: &mut Runtime,
+    report: impl FnMut(&[Parent], &mut Runtime),
+) {
+    dispatch_selected(all, front, deadline, rt, |_, _, _| true, report)
+}
+
+/// Keep unselected work in the parent queue. Durable records are always
+/// imported, even outside the pilot or in previously held directions.
+pub fn dispatch_selected(
+    all: &mut [Parent],
+    front: &[Row],
+    deadline: Instant,
+    rt: &mut Runtime,
+    select: impl Fn(usize, &Parent, usize) -> bool,
     mut report: impl FnMut(&[Parent], &mut Runtime),
 ) {
-    let jobs = Mutex::new(schedule(all));
+    let jobs = schedule(all, select);
+    if jobs.is_empty() {
+        return;
+    }
+    let jobs = Mutex::new(jobs);
     let inputs = all.to_vec();
     let workers = threads().min(jobs.lock().unwrap().len()).max(1);
     rt.workers = rt.workers.max(workers);

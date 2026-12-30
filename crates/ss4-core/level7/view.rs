@@ -32,14 +32,15 @@ fn publish(dir: &Path, id: &str, f: &Frame) {
         sat += c["sat"].as_u64().unwrap();
         checked += c["checked"].as_u64().unwrap();
         capacity += p["capacity_ids"].as_array().unwrap().len();
-        deferred += size - n - left;
+        let open = size - n - left - p["bypassed"].as_u64().unwrap_or(0);
+        deferred += open;
         if i + active >= rows.len() {
             for a in 0..32 {
                 matrix.push(json!({"parent":label,"a":format!("{a:02}"),"n":f.map[32*(i+active-rows.len())+a]}))
             }
         }
         if i + 12 >= rows.len() {
-            detail.push(json!({"parent":label,"phase":p["phase"],"size":size,"before":p["before"],"cuts":n,"left":left,"open":size-n-left,"capacity":p["capacity_ids"].as_array().unwrap().len(),"sat":c["sat"],"unknown":c["unknown"]}));
+            detail.push(json!({"parent":label,"phase":p["phase"],"size":size,"before":p["before"],"cuts":n,"left":left,"open":open,"capacity":p["capacity_ids"].as_array().unwrap().len(),"sat":c["sat"],"unknown":c["unknown"]}));
         }
     }
     let elapsed = s["elapsed_ms"].as_u64().unwrap() / 1000;

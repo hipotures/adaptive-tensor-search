@@ -122,11 +122,114 @@ fn screen(p: &mut Parent, offset: usize, limit: usize) {
     }
 }
 
-fn describe(p: &Parent, finalize: bool) -> Value {
-    let mut row = p.summary(finalize);
+#[derive(Default)]
+struct Refinement {
+    held: Vec<usize>,
+    proof: Option<Value>,
+    checks: usize,
+    ms: u128,
+}
+
+// Grid coordinates are always A-fast, even for a BA cover. These indices
+// only affect ordering. Every row uses its own compact tensor and kernels.
+fn coordinates(p: &Parent, id: usize) -> (usize, usize) {
+    if p.plan.stages()[0].0 == 0 {
+        (id % 32, id / 32)
+    } else {
+        (id / 32, id % 32)
+    }
+}
+
+fn pilot(p: &Parent, id: usize) -> bool {
+    let rows = 1 << p.plan.stages()[0].2;
+    coordinates(p, id).0 < (rows / 8).min(32)
+}
+
+fn directions(p: &Parent) -> Vec<usize> {
+    let mut counts = BTreeMap::<usize, usize>::new();
+    for (id, &state) in p.map.iter().enumerate() {
+        if pilot(p, id) && matches!(state, 5 | 8 | 9 | 10) {
+            *counts.entry(coordinates(p, id).1).or_default() += 1;
+        }
+    }
+    let mut top = counts.into_iter().collect::<Vec<_>>();
+    top.sort_by_key(|&(j, n)| (std::cmp::Reverse(n), j));
+    top.into_iter().take(2).map(|(j, _)| j).collect()
+}
+
+impl Refinement {
+    fn check(&mut self, p: &Parent, deadline: Instant) {
+        let start = Instant::now();
+        self.proof = capacity::adaptive_parent(&p.plan, &p.map, Some(deadline));
+        self.ms += start.elapsed().as_millis();
+        self.checks += 1;
+    }
+}
+
+fn refine(
+    all: &mut [Parent],
+    deadline: Instant,
+    rt: &mut scheduler::Runtime,
+    mut report: impl FnMut(&[Parent], &mut scheduler::Runtime),
+) -> Vec<Refinement> {
+    let mut passes = (0..all.len())
+        .map(|_| Refinement::default())
+        .collect::<Vec<_>>();
+    if all[0].fixture {
+        scheduler::dispatch(all, &[], deadline, rt, report);
+        return passes;
+    }
+    let running = || !scheduler::stopping() && Instant::now() < deadline;
+    scheduler::dispatch_selected(all, &[], deadline, rt, |_, p, id| pilot(p, id), &mut report);
+    if !running() {
+        return passes;
+    }
+    for (p, pass) in all.iter().zip(&mut passes) {
+        pass.held = directions(p);
+    }
+    scheduler::dispatch_selected(
+        all,
+        &[],
+        deadline,
+        rt,
+        |j, p, id| !passes[j].held.contains(&coordinates(p, id).1),
+        &mut report,
+    );
+    // A held prefix stays pending unless the entire parent proof succeeds.
+    // No information about the individual cell is inferred from this proof.
+    for (p, pass) in all.iter().zip(&mut passes) {
+        if running() && !p.queue.is_empty() {
+            pass.check(p, deadline);
+        }
+    }
+    if running()
+        && all
+            .iter()
+            .zip(&passes)
+            .any(|(p, pass)| !p.queue.is_empty() && pass.proof.is_none())
+    {
+        scheduler::dispatch_selected(
+            all,
+            &[],
+            deadline,
+            rt,
+            |j, _, _| passes[j].proof.is_none(),
+            report,
+        );
+    }
+    for (p, pass) in all.iter().zip(&mut passes) {
+        if p.queue.is_empty() && pass.proof.is_none() {
+            pass.check(p, deadline);
+        }
+    }
+    passes
+}
+
+fn describe(p: &Parent, pass: Option<&Refinement>) -> Value {
+    let mut row = p.summary(false);
     let count = |v| p.map.iter().filter(|&&s| s == v).count();
     let left = count(0);
-    row["nested_capacity"] = json!(finalize);
+    row["nested_capacity"] = json!(false);
     row["size"] = json!(p.map.len());
     row["unscreened"] = json!(left);
     row["pending"] = json!(left + p.queue.len());
@@ -137,6 +240,21 @@ fn describe(p: &Parent, finalize: bool) -> Value {
         row["phase"] = json!("Screening")
     } else if !p.queue.is_empty() && row["phase"] != "Closed" {
         row["phase"] = json!("Prefixes")
+    }
+    if let Some(pass) = pass {
+        row["held_directions"] = json!(pass.held);
+        row["parent_checks"] = json!(pass.checks);
+        row["parent_check_ms"] = json!(pass.ms);
+        row["bypassed"] = json!(0);
+        if let Some(proof) = &pass.proof {
+            assert_eq!(left, 0);
+            row["phase"] = json!("Closed");
+            row["nested_capacity"] = json!(true);
+            row["adaptive_capacity"] = json!(true);
+            row["capacity_parent"] = proof.clone();
+            row["bypassed"] = json!(p.queue.len());
+            row["pending"] = json!(0);
+        }
     }
     row
 }
@@ -151,7 +269,7 @@ fn show(
     status: &str,
 ) {
     let mut rows = done.to_vec();
-    rows.extend(active.iter().map(|p| describe(p, false)));
+    rows.extend(active.iter().map(|p| describe(p, None)));
     let mut bins = vec![];
     for p in active {
         for a in 0..32 {
@@ -299,17 +417,18 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         for p in &active {
             save(&format!("results/{}/initial.json", p.name), &p.map);
         }
-        if full {
-            scheduler::dispatch(&mut active, &[], deadline, &mut rt, |all, rt| {
+        let passes = full.then(|| {
+            refine(&mut active, deadline, &mut rt, |all, rt| {
                 rt.gpu = worker.refresh(all);
                 show(&mut view, rt, start, &done, all, "B refinement", "running");
-            });
-        }
+            })
+        });
         let rows = active
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 save(&format!("results/{}/map.json", p.name), &p.map);
-                describe(p, !p.map.contains(&0) && p.queue.is_empty() && !fixture)
+                describe(p, passes.as_ref().map(|v| &v[i]))
             })
             .collect::<Vec<_>>();
         let finished = rows.iter().all(|p| p["pending"] == 0);
@@ -350,6 +469,75 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn pilot_uses_only_completed_sample_and_the_actual_order() {
+        let mut roots = Roots::new();
+        let mut p = parent("0123467-221", &mut roots, false);
+        let t = compact(&p.name, &mut roots);
+        for order in [[(1, 1023), (0, 1)], [(0, 1), (1, 1023)]] {
+            p.plan = Mixed::fixed(&t, &order).unwrap();
+            p.map.fill(7);
+            let id = |i: usize, j: usize| {
+                if order[0].0 == 0 {
+                    i + 32 * j
+                } else {
+                    j + 32 * i
+                }
+            };
+            let limit = if order[0].0 == 0 { 4 } else { 32 };
+            p.map[id(0, 5)] = 9;
+            p.map[id(1, 5)] = 8;
+            p.map[id(0, 8)] = 5;
+            p.map[id(1, 9)] = 10;
+            for i in limit..limit + 3 {
+                p.map[id(i, 1)] = 9;
+            }
+            assert_eq!(directions(&p), vec![5, 8]);
+            assert!(pilot(&p, id(limit - 1, 2)));
+            assert!(!pilot(&p, id(limit, 2)));
+        }
+    }
+
+    #[test]
+    fn sparse_rows_can_bypass_pending_prefixes_only_with_a_replayable_proof() {
+        let mut p = parent("0123467-221", &mut Roots::new(), false);
+        assert_eq!(p.plan.stages(), &[(1, 1023, 9), (0, 1, 5)]);
+        // Synthetic premises model a completed pilot and sparse suffix.
+        // Include a row with two surviving directions and over 64 holes.
+        p.map.fill(6);
+        p.map[2] = 9;
+        p.map[6 * 32] = 9;
+        p.map[6 * 32 + 2] = 5;
+        for i in 32..98 {
+            p.map[32 * i + 2] = 7;
+            p.queue.push_back(32 * i + 2);
+        }
+        let snapshot = p.map.clone();
+        assert!(capacity::parent(&p.plan, &p.map).is_none());
+        assert!(capacity::adaptive_parent(&p.plan, &p.map, Some(Instant::now())).is_none());
+        let mut rt = scheduler::Runtime::default();
+        let pass = refine(
+            std::slice::from_mut(&mut p),
+            Instant::now() + Duration::from_secs(10),
+            &mut rt,
+            |_, _| {},
+        )
+        .pop()
+        .unwrap();
+        let row = describe(&p, Some(&pass));
+        assert_eq!(row["phase"], "Closed");
+        assert_eq!(row["bypassed"], 66);
+        assert_eq!(row["pending"], 0);
+        assert_eq!(row["cuts"], TOTAL - 69);
+        assert_eq!(p.map, snapshot);
+        assert_eq!(rt.saved, 0);
+        assert_eq!(pass.proof, capacity::adaptive_parent(&p.plan, &p.map, None));
+        p.map[32 * 32..33 * 32].fill(7);
+        assert!(capacity::adaptive_parent(&p.plan, &p.map, None).is_none());
+        let open = describe(&p, Some(&Refinement::default()));
+        assert_eq!(open["phase"], "Prefixes");
+        assert_eq!(open["bypassed"], 0);
+    }
+    #[test]
     fn segment_budget_is_independent_of_previous_runs() {
         assert_eq!(search_duration(600).as_secs(), 587);
         assert_eq!(search_duration(3600).as_secs(), 3587);
@@ -381,7 +569,7 @@ mod tests {
         p.map[0] = 5;
         p.map[1] = 7;
         p.queue.push_back(1);
-        let s = describe(&p, false);
+        let s = describe(&p, None);
         assert_eq!(s["phase"], "Screening");
         assert_eq!(s["pending"], 8191);
         assert_eq!(s["cuts"], 0);

@@ -201,10 +201,23 @@ for(const p of s.parents){
  assert.deepEqual(capacity.sort((a,b)=>a-b),[...(p.capacity_ids??[])].sort((a,b)=>a-b))
  assert.equal(p.phase==='Closed',p.cuts===(p.size??16384)||!!p.capacity_parent)
  if(sweep){
-   assert.equal(p.pending,expected.filter(x=>x===0||x===7).length)
-   assert.equal(p.cuts+p.pending+c.deferred+p.direct_models+p.unsupported,p.size)
+   const skipped=p.bypassed??0
+   assert(Number.isSafeInteger(skipped)&&skipped>=0)
+   if(skipped){
+     assert(!s.fixture && p.adaptive_capacity===true && p.nested_capacity===true && p.capacity_parent)
+     assert.equal(p.pending,0)
+     assert.equal(p.unscreened,0)
+     assert(p.held_directions.length<=2)
+     for(const [id,state] of expected.entries())if(state===7){
+       const [outer,inner]=p.stages[0][0]===0?[id%32,id>>5]:[id>>5,id%32]
+       assert(outer>=Math.min(32,2**p.stages[0][2]/8))
+       assert(p.held_directions.includes(inner))
+     }
+   }
+   assert.equal(p.pending+skipped,expected.filter(x=>x===0||x===7).length)
+   assert.equal(p.cuts+p.pending+skipped+c.deferred+p.direct_models+p.unsupported,p.size)
  }else if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
- report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,blocked,...c})
+ report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,...(sweep&&p.bypassed!=null?{bypassed:p.bypassed}:{}),blocked,...c})
 }
 
 // CPU trials with the parallel worker pool record durable completions.
