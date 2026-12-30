@@ -1,5 +1,6 @@
 //! Stratified mixed projection diagnostic. Parent decisions stay local.
 #![allow(dead_code)]
+mod cache;
 mod capacity;
 #[cfg(feature = "gpu")]
 mod device;
@@ -224,7 +225,13 @@ impl Parent {
         assert_eq!(unknown, ids.len());
         assert_eq!(format!("{:x}", hash.finalize()), spec["input"]);
     }
-    fn compute(&self, id: usize, frontier: &[Row], deadline: Instant) -> (Record, bool) {
+    fn compute(
+        &self,
+        id: usize,
+        frontier: &[Row],
+        deadline: Instant,
+        leaves: &cache::Leaves,
+    ) -> (Record, bool) {
         let clock = Instant::now();
         let (t, axis) = self.image(id);
         let hash = fingerprint(&t);
@@ -246,7 +253,7 @@ impl Parent {
             }
             r
         } else {
-            let primary = self.primary(&t, axis);
+            let primary = leaves.primary(self, id, &t, axis);
             let warm = if inherited {
                 let (prior, ids) = self.old.as_ref().unwrap();
                 assert_eq!(id, *prior);
@@ -254,7 +261,7 @@ impl Parent {
             } else {
                 None
             };
-            let mut cache = HashMap::new();
+            let mut cache = PrefixCache::new(&primary, 17, leaves);
             let first = attempt(&primary, 17, warm, &mut cache);
             let mut plans = vec![primary];
             let mut attempts = vec![first];

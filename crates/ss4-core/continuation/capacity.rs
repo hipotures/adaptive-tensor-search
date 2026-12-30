@@ -391,7 +391,12 @@ mod tests {
             t.toggle([if j < 2 { 1 } else { 2 }, 1 << j, 1 << j]);
         }
         let p = Mixed::fixed(&t, &[(0, 1)]).unwrap();
-        let a = attempt(&p, 17, None, &mut HashMap::new());
+        let a = attempt(
+            &p,
+            17,
+            None,
+            &mut PrefixCache::new(&p, 17, &cache::Leaves::new()),
+        );
         assert_eq!(a.models, vec![0]);
         assert!(!a.closed());
         let mut attempts = vec![a];

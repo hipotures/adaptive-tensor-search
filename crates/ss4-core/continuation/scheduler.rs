@@ -124,6 +124,7 @@ pub fn dispatch_selected(
     }
     let jobs = Mutex::new(jobs);
     let inputs = all.to_vec();
+    let caches: Vec<_> = inputs.iter().map(|_| cache::Leaves::new()).collect();
     let workers = threads().min(jobs.lock().unwrap().len()).max(1);
     rt.workers = rt.workers.max(workers);
     rt.tasks.resize(rt.workers, 0);
@@ -145,13 +146,14 @@ pub fn dispatch_selected(
             let tx = send.clone();
             let queue = &jobs;
             let source = &inputs;
+            let leaves = &caches;
             scope.spawn(move || {
                 while !stopping() && Instant::now() < deadline {
                     let Some((j, id)) = queue.lock().unwrap().pop_front() else {
                         break;
                     };
                     let tick = Instant::now();
-                    let (r, fresh) = source[j].compute(id, front, deadline);
+                    let (r, fresh) = source[j].compute(id, front, deadline, &leaves[j]);
                     tx.send((worker, j, r, fresh, tick.elapsed().as_nanos() as u64))
                         .unwrap();
                 }

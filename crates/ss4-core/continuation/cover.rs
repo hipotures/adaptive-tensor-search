@@ -54,6 +54,16 @@ pub fn alternatives(t: &TensorF2, axis: usize, primary: u32, goal: usize) -> Vec
         candidates.push((score, plan));
     }
     candidates.sort_by_key(|x| x.0);
+    if let Some((_, first)) = candidates.first() {
+        let dependent = primary ^ first.stages()[0].1;
+        if let Some(i) = candidates
+            .iter()
+            .position(|(_, p)| p.stages()[0].1 == dependent)
+        {
+            let fallback = candidates.remove(i);
+            candidates.push(fallback);
+        }
+    }
     candidates.into_iter().take(EXTRA).map(|x| x.1).collect()
 }
 
@@ -127,6 +137,8 @@ pub fn evaluate(items: &[(usize, TensorF2)], goal: usize) -> Vec<Row> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<usize, (u32, usize)>,
     pub stage: (usize, u32, usize),
     pub size: usize,
     pub inherited: usize,
@@ -152,42 +164,52 @@ impl Attempt {
         self.models.is_empty() && !self.outstanding.is_empty()
     }
 }
+pub struct PrefixCache<'a> {
+    root: Mixed,
+    goal: usize,
+    leaves: &'a cache::Leaves,
+    excluded: HashMap<u32, (u32, Row)>,
+}
+impl<'a> PrefixCache<'a> {
+    pub fn new(root: &Mixed, goal: usize, leaves: &'a cache::Leaves) -> Self {
+        Self {
+            root: root.clone(),
+            goal,
+            leaves,
+            excluded: HashMap::new(),
+        }
+    }
+}
 pub fn attempt(
     plan: &Mixed,
     goal: usize,
     prior: Option<Vec<Row>>,
-    cache: &mut HashMap<Key, Row>,
+    cache: &mut PrefixCache<'_>,
 ) -> Attempt {
+    assert!(plan.same_quotients(&cache.root));
+    assert_eq!(cache.goal, goal);
     let size = plan.branches();
     let mut seen = std::collections::BTreeSet::new();
-    let mut checks = if let Some(rows) = prior {
-        rows
-    } else {
-        let mut jobs = vec![];
-        let mut keys = vec![];
-        let mut unique = std::collections::HashSet::new();
-        for j in 0..size {
-            let t = plan.child(j).unwrap();
-            let key = Key::new(&t, goal, NODES);
-            if !cache.contains_key(&key) && unique.insert(key.clone()) {
-                jobs.push((j, t))
-            }
-            keys.push(key);
-        }
-        // Parallelism is across independent prefixes. Never nest worker pools.
-        for (i, t) in jobs {
-            let r = Row::evaluate(i, &t, goal, tree());
-            assert!(cache.insert(keys[r.id].clone(), r).is_none());
-        }
-        keys.iter()
-            .enumerate()
-            .map(|(j, k)| {
-                let mut r = cache[k].clone();
-                r.id = j;
-                r
+    let mut sources = BTreeMap::new();
+    let mut projected = vec![];
+    let mut checks = prior.unwrap_or_else(|| {
+        (0..size)
+            .map(|j| {
+                let t = plan.child(j).unwrap();
+                let result = if let Some((mask, row)) = cache.excluded.get(&plan.kernel(j).unwrap())
+                {
+                    sources.insert(j, (*mask, row.id));
+                    let mut hit = row.clone();
+                    cache::reuse(&mut hit, j);
+                    hit
+                } else {
+                    cache.leaves.get(j, &t, goal)
+                };
+                projected.push(t);
+                result
             })
             .collect()
-    };
+    });
     assert!(!checks.is_empty());
     let mut models = vec![];
     let mut outstanding = vec![];
@@ -196,11 +218,20 @@ pub fn attempt(
     checks.sort_by_key(|r| r.id);
     for r in &checks {
         assert!(r.id < size && seen.insert(r.id));
-        let t = plan.child(r.id).unwrap();
-        inputs.push(fingerprint(&t));
-        cache
-            .entry(Key::new(&t, goal, NODES))
-            .or_insert_with(|| r.clone());
+        let tmp;
+        let t = if projected.is_empty() {
+            tmp = plan.child(r.id).unwrap();
+            &tmp
+        } else {
+            &projected[r.id]
+        };
+        inputs.push(fingerprint(t));
+        if r.cut() {
+            cache
+                .excluded
+                .entry(plan.kernel(r.id).unwrap())
+                .or_insert_with(|| (plan.stages()[0].1, r.clone()));
+        }
         if let Some(w) = &r.model {
             assert!(w.len() <= goal && t.verified(w));
             models.push(r.id)
@@ -209,10 +240,11 @@ pub fn attempt(
             outstanding.push(r.id)
         }
         if !r.cut() {
-            witnesses.insert(r.id, tensor(&t));
+            witnesses.insert(r.id, tensor(t));
         }
     }
     Attempt {
+        sources,
         stage: plan.stages()[0],
         size,
         inherited: size - checks.len(),
@@ -269,6 +301,31 @@ mod tests {
         assert!(!confirm(&t, 1, 0, 0, 1).excluded());
     }
     #[test]
+    fn only_exclusions_transfer_between_bases() {
+        let mut t = TensorF2::zero([3; 3]);
+        for i in 0..3 {
+            t.toggle([1 << i; 3]);
+        }
+        let p = Mixed::fixed(&t, &[(0, 1)]).unwrap();
+        let q = Mixed::fixed(&t, &[(0, 2)]).unwrap();
+        let leaves = cache::Leaves::new();
+        for goal in [1, 2] {
+            let mut memo = PrefixCache::new(&p, goal, &leaves);
+            let a = attempt(&p, goal, None, &mut memo);
+            let b = attempt(&q, goal, None, &mut memo);
+            for (&j, &(h, i)) in &b.sources {
+                assert_eq!(h, 1);
+                assert_eq!(p.kernel(i), q.kernel(j));
+                assert!(a.checks[i].cut() && b.checks[j].cut());
+            }
+            if goal == 1 {
+                assert_eq!(b.sources.len(), 2);
+            } else {
+                assert!(!b.models.is_empty());
+            }
+        }
+    }
+    #[test]
     fn planted_alternatives() {
         for n in 3..=4 {
             let mut t = TensorF2::zero([n; 3]);
@@ -281,7 +338,12 @@ mod tests {
                 assert_ne!(alts[0].stages(), alts[1].stages());
                 for p in alts {
                     assert_ne!(p.stages()[0].1, 1);
-                    let a = attempt(&p, n - 1, None, &mut HashMap::new());
+                    let a = attempt(
+                        &p,
+                        n - 1,
+                        None,
+                        &mut PrefixCache::new(&p, n - 1, &cache::Leaves::new()),
+                    );
                     assert!(!a.closed());
                     assert!(!a.models.is_empty());
                 }
@@ -309,7 +371,12 @@ mod integration {
                 row.reason = "nodes".into();
                 rows.push(row);
             }
-            let mut a = attempt(&p, goal, Some(rows), &mut HashMap::new());
+            let mut a = attempt(
+                &p,
+                goal,
+                Some(rows),
+                &mut PrefixCache::new(&p, goal, &cache::Leaves::new()),
+            );
             assert!(!a.closed());
             solve_remaining(&p, &mut a, goal, Instant::now() + Duration::from_secs(8));
             if goal == 1 {

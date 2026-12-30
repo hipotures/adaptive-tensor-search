@@ -96,6 +96,14 @@ function screen(p,base){
  for(const [v,k] of [[5,'direct_models'],[0,'unscreened'],[10,'unsupported']])assert.equal(map.filter(x=>x===v).length,p[k])
  return {map,hashes}
 }
+// The pivot is deleted from the compact coordinates of the factor.
+function kernel(mask,id){
+ const pivot=mask&-mask, low=pivot-1
+ const x=(id&low)|((id&~low)<<1)
+ let parity=0
+ for(let v=x&mask;v;v&=v-1)parity^=1
+ return parity?x:x|pivot
+}
 const report=[]
 // Replay saved inferences on regenerated tensors, including every tighter
 // cap. The existing row audit below still applies to all source attempts.
@@ -144,6 +152,15 @@ for(const p of s.parents){
       }else{
         assert.equal(a.inherited,0)
         assert(a.checks.every((r,i)=>r.id===i))
+      }
+      for(const [key,[from,id]] of Object.entries(a.sources??{})){
+        const src=attempts.slice(0,j).find(x=>x.stage[1]===from)
+        assert(src && src.size===a.size && src.stage[0]===mode)
+        const dest=a.checks[Number(key)], row=src.checks.find(r=>r.id===id)
+        assert(dest && String(dest.id)===key && row && cut(row) && cut(dest))
+        assert.equal(kernel(mask,dest.id),kernel(from,id))
+        assert.equal(dest.reason,row.reason)
+        assert.equal(dest.nodes,0)
       }
       c.attempts++;c.checked+=a.checks.length
       const unresolved=[],witnesses=[]
