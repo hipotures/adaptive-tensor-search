@@ -93,25 +93,9 @@ impl Panel {
         }
     }
 }
-fn edge_start(fmt: Format) -> Scheme {
-    use fmm::scheme::ut_idx;
-    let mut s = Scheme::naive(fmt);
-    s.terms.clear();
-    let a = |i: usize, j: usize| 1u128 << ut_idx(4, i.min(j), i.max(j));
-    let c = |i: usize, k: usize| 1u128 << (4 * i + k);
-    for i in 0..4 {
-        let h = (0..4).fold(0, |sum, j| sum ^ a(i, j));
-        for k in 0..4 {
-            s.terms.push([h, a(i, k), c(i, k)]);
-            for j in i + 1..4 {
-                s.terms
-                    .push([a(i, j), a(i, k) ^ a(j, k), c(i, k) ^ c(j, k)]);
-            }
-        }
-    }
-    s.verify().unwrap();
-    s
-}
+#[path = "../common/ss4.rs"]
+mod ss4;
+use ss4::edge_start;
 
 // Within each group, two distinct children get distinct parents. No cross-arm
 // state and no sharing between start groups. The receiver keeps its RNG.
