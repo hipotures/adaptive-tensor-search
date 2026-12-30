@@ -30,7 +30,7 @@ case $stage in
     level7)
         taskset -cp 0-15 "$BASHPID" >affinity.log
         grep -Eq '^Cpus_allowed_list:[[:space:]]+0-15$' "/proc/$BASHPID/status"
-        if [[ -d resume ]]; then cp -a --reflink=auto resume results; fi
+        if [[ -d resume ]]; then bash ./snapshot.sh resume results; fi
         ;;
     adaptive|sample|continuation)
         taskset -cp 0-5,8-13 "$$" >affinity.log

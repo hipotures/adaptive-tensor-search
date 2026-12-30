@@ -101,6 +101,8 @@ The writer saves screen blocks of 1,024 cells before the corresponding prefix pa
 
 Single algebraic attempts that exclude every leaf without inherited terms, SAT, alternate masks, capacity or witnesses use the compact `all_cut_v1` format. A reason code and visited node count are kept for each ordered leaf. The record binds the ordered child fingerprints with SHA-256. The Rust reader regenerates every child, verifies the aggregate digest, and restores the decisions. Per-leaf profiling counters and span diagnostics are omitted for these covers. All other cases retain the full JSON payload. The offline JavaScript cross-check reads the decisions and seals. The native audit also verifies the regenerated children.
 
+On a shared filesystem, preparation and restart hard-link evidence files for parents in completed waves. The checker skips those directories and verifies their hashes again. Treat archived evidence as immutable. Editing a hard-linked file in place affects every linked archive. Partial parents, logs, receipts and summaries always get private copies. Copies across filesystems use the standard copy path.
+
 ## Native finalization
 
 For level seven and continuation, the worker runs `./checker --finalize` after search. No Node.js process is needed on these workers. Preparation still uses Node.js for reference tables and legacy imports. The native checker hashes the files in parallel, checks the queue, reconstructs the maps, validates local witnesses, replays dependent proofs and checks GPU evidence. It prints progress and elapsed time on stderr. Archived algebraic exclusions and dual SAT answers remain premises. This is a conditional coverage audit.

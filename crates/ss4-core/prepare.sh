@@ -56,6 +56,7 @@ fi
 case "$stage" in
     level7)
         features=(--features gpu)
+        cp "$pkg/continuation/snapshot.sh" .
         if [[ $(cat "$prev/stage") == level7 ]]; then
             [[ ! -e "$prev/results/witness.json" ]]
             jq -e '(.phase=="Paused" or .phase=="Time budget reached") and .fixture==false' "$prev/results/summary.json"
@@ -64,7 +65,7 @@ case "$stage" in
                 [[ $(cat "$prev/results/exit-code") == 0 ]]
                 grep -Fxq "$(cd "$prev"; sha256sum results/audit-index.json)" "$prev/results.sha256"
             fi
-            cp -a --reflink=auto "$prev/results" resume
+            bash ./snapshot.sh "$prev/results" resume
         else
             [[ $(cat "$prev/stage") == continuation ]]
             verify "${SS4_V103:?set SS4_V103 to the original hybrid checkpoint}"
