@@ -781,6 +781,10 @@ mod publication_cli_tests{
         assert!(config.validate().is_err());
         config.ss4_route_c32 = true;
         config.validate().unwrap();
+        assert!(!config.ss4_half_shift);
+        config.ss4_half_shift = true;
+        assert!(config.validate().is_err());
+        config.ss4_half_shift = false;
         assert!(!config.ss4_shift_core);
         config.ss4_shift_core = true;
         assert!(config.validate().is_err());
@@ -795,6 +799,8 @@ mod publication_cli_tests{
         config.ss4_shift_core = true;
         assert!(config.validate().is_err());
         config.ss4_link_mix = false;
+        config.validate().unwrap();
+        config.ss4_half_shift = true;
         config.validate().unwrap();
         assert!(budget.run_dir.is_none());
         assert_eq!(budget.static_arm(),core::portfolio()[0]);

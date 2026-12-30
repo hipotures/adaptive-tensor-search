@@ -2,9 +2,9 @@
 //! verified factorization, never evidence of a rank improvement on its own.
 use crate::ss4_discovery::{reduce_slice, verify};
 use crate::ss4_policy::ORBIT_LUT;
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use fmm::scheme::{Scheme, Term};
-use rand::{Rng, seq::SliceRandom};
+use rand::{seq::SliceRandom, Rng};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -219,7 +219,7 @@ fn expand_and_mix(
     }
     Ok(None)
 }
-/// A rank-five factorization of the pivot slice after translating ten terms.
+/// A rank-five factorization of the pivot slice after translating selected terms.
 /// For fixed d and delta, the ordered basis uniquely determines all five outputs.
 #[derive(Debug, Serialize)]
 pub struct Shift {
@@ -237,6 +237,24 @@ fn extend(span: &mut Vec<u128>, v: u128) {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum ShiftMode {
+    Off,
+    Full,
+    Half,
+}
+
+/// The full neighbor is a prediction in fixed coordinates, not a discovery.
+pub fn full_neighbor(s: &Scheme, d: usize, delta: u128) -> Vec<Term> {
+    let mut set = isolated(s);
+    for t in &mut set {
+        if (t[2] & 0x8421).count_ones() % 2 == 0 {
+            t[d] ^= delta;
+        }
+    }
+    set
+}
+
 /// In the certified family the ten isolated terms with tr(C)=0 are exactly
 /// those moved between nearest distinct sets of isolated terms. Adding the
 /// tripled factor to each changes a single slice. Rebuild that slice from
@@ -244,6 +262,7 @@ fn extend(span: &mut Vec<u128>, v: u128) {
 pub fn shift_core(
     s: &Scheme,
     [d, i, j, k]: [usize; 4],
+    mode: ShiftMode,
     rng: &mut impl Rng,
 ) -> Result<Option<(Scheme, Shift)>> {
     let tri = [i, j, k];
@@ -263,6 +282,37 @@ pub fn shift_core(
     if indices.len() != 10 {
         return Ok(None);
     }
+    match mode {
+        ShiftMode::Off => Ok(None),
+        ShiftMode::Full => factor_shift(s, tri, d, delta, indices, rng),
+        ShiftMode::Half => {
+            // Search a permutation of the 252 masks without replacement.
+            // Five terms must differ from each endpoint after factorization.
+            let mut masks: Vec<_> = (0..1024u16).filter(|m| m.count_ones() == 5).collect();
+            masks.shuffle(rng);
+            for mask in masks {
+                let subset = indices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, &i)| (mask >> j & 1 != 0).then_some(i))
+                    .collect();
+                if let Some(pair) = factor_shift(s, tri, d, delta, subset, rng)? {
+                    return Ok(Some(pair));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn factor_shift(
+    s: &Scheme,
+    tri: [usize; 3],
+    d: usize,
+    delta: u128,
+    indices: Vec<usize>,
+    rng: &mut impl Rng,
+) -> Result<Option<(Scheme, Shift)>> {
     let mut out = s.clone();
     out.terms.clear();
     let mut cols = [0u128; 16];
@@ -320,9 +370,16 @@ pub fn shift_core(
             t[1 - d] = v;
             out.terms.push(t);
         }
+        let after = isolated(&out);
         if settled(&out.terms)
             && elliptic(&out.terms)
-            && isolated(&out).len() == 26
+            && after.len() == 26
+            && isolated(s).iter().filter(|x| !after.contains(x)).count() == indices.len()
+            && full_neighbor(s, d, delta)
+                .iter()
+                .filter(|x| !after.contains(x))
+                .count()
+                == 10 - indices.len()
             && !short_exit(&out.terms)
         {
             verify(&out)?;
@@ -344,8 +401,8 @@ pub fn shift_core(
 mod tests {
     use super::*;
     use crate::ss4_discovery::classify;
-    use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
-    use rand::{SeedableRng, rngs::StdRng};
+    use crate::ss4_policy::{apply_tau, canon_c32_scheme, ELLIPTIC_VECS};
+    use rand::{rngs::StdRng, SeedableRng};
     #[test]
     fn ten_term_shift_on_all_slices_and_transposes() -> Result<()> {
         let base = canon_c32_scheme();
@@ -363,7 +420,7 @@ mod tests {
             s.terms.push([v, b, x ^ base.terms[j][2]]);
             for start in [&s, &apply_tau(&s)] {
                 let cert = classify(start)?.1.unwrap();
-                let (shifted, m) = shift_core(start, cert, &mut rng)?.unwrap();
+                let (shifted, m) = shift_core(start, cert, ShiftMode::Full, &mut rng)?.unwrap();
                 verify(&shifted)?;
                 assert_eq!(shifted.rank(), 35);
                 assert_eq!(m.basis.len(), 5);
@@ -378,6 +435,18 @@ mod tests {
                     assert!(new.contains(&t));
                 }
                 assert!(elliptic(&shifted.terms) && !short_exit(&shifted.terms));
+                let (partial, p) = shift_core(start, cert, ShiftMode::Half, &mut rng)?.unwrap();
+                verify(&partial)?;
+                let set = isolated(&partial);
+                assert_eq!(p.indices.len(), 5);
+                assert_eq!(partial.rank(), 35);
+                assert_eq!(set.len(), 26);
+                assert_eq!(set.iter().filter(|t| old.contains(t)).count(), 21);
+                assert_eq!(set.iter().filter(|t| new.contains(t)).count(), 21);
+                assert!(full_neighbor(start, p.axis, p.delta)
+                    .iter()
+                    .all(|t| new.contains(t)));
+                assert!(elliptic(&partial.terms) && !short_exit(&partial.terms));
                 shifts += 1;
             }
         }

@@ -1,11 +1,11 @@
 //! Optional SS4/F2 comparison. A verified inverse pivot is a local dead end
 //! under ordinary settled flips. Other E33 states are leads, not new bounds.
 use crate::ss4_discovery::classify;
-use crate::ss4_policy::{Ss4C32Classifier, extract_ss4_features};
-use anyhow::{Result, ensure};
+use crate::ss4_policy::{extract_ss4_features, Ss4C32Classifier};
+use anyhow::{ensure, Result};
 use fmm::scheme::Scheme;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const KNOWN: usize = 1845;
@@ -32,6 +32,8 @@ pub struct Stats {
     pub core_restored: u64,
     pub core_changed: u64,
     pub shifted: u64,
+    pub half_shifts: u64,
+    pub shift_completed: u64,
     pub shift_kept: u64,
     pub shift_other: u64,
     pub reseeded: u64,
@@ -63,7 +65,8 @@ impl Stats {
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
             "linked34":self.origins34.iter().sum::<u64>()});
         let mix = json!({
-            "shifted":self.shifted,"shift_kept":self.shift_kept,"shift_other":self.shift_other,
+            "half_shifts":self.half_shifts,"full_shifts":self.shifted-self.half_shifts,
+            "shift_completed":self.shift_completed,"shifted":self.shifted,"shift_kept":self.shift_kept,"shift_other":self.shift_other,
             "linked35":self.redirected35-self.shifted,
             "to35":self.redirected35,"single":self.mixed-self.redirected35,
             "core_restored":self.core_restored,"core_changed":self.core_changed,
@@ -188,10 +191,11 @@ impl Counter {
 #[cfg(feature = "gpu")]
 mod online {
     use super::*;
-    use crate::ss4_discovery::{Discovery, verify};
-    use crate::ss4_policy::{ELLIPTIC_VECS, apply_bridge_2to4};
+    use crate::ss4_discovery::{verify, Discovery};
+    use crate::ss4_mix::ShiftMode;
+    use crate::ss4_policy::{apply_bridge_2to4, ELLIPTIC_VECS};
     use fmm::ss4_gpu::{Event, GpuSs4Search};
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
     use std::{
         collections::VecDeque,
         fs::File,
@@ -233,12 +237,13 @@ mod online {
         class: usize,
         isolated: Vec<fmm::scheme::Term>,
         injected: Option<Vec<fmm::scheme::Term>>,
+        full_neighbor: Option<Vec<fmm::scheme::Term>>,
         depth: u8,
     }
     const MIX_LIMIT: u8 = 8;
     pub struct Router {
         link: bool,
-        shift: bool,
+        shift: ShiftMode,
         mix_rng: Option<StdRng>,
         pending_mix: HashMap<u32, PendingMix>,
         split: Split,
@@ -258,9 +263,12 @@ mod online {
             detach: bool,
             mix: bool,
             link: bool,
-            shift: bool,
+            shift: ShiftMode,
         ) -> Result<Self> {
-            ensure!(!shift || (mix && !link), "incompatible core shift options");
+            ensure!(
+                shift == ShiftMode::Off || (mix && !link),
+                "incompatible core shift options"
+            );
             ensure!(!link || mix, "linked expansion requires pivot mixing");
             ensure!(!mix || detach, "mixing requires retained witnesses");
             Ok(Self {
@@ -472,6 +480,11 @@ mod online {
                                     && injected.iter().all(|t| current.contains(t))
                                 {
                                     stats.shift_kept += 1;
+                                } else if old.full_neighbor.is_some_and(|full| {
+                                    current.len() == full.len()
+                                        && full.iter().all(|t| current.contains(t))
+                                }) {
+                                    stats.shift_completed += 1;
                                 } else {
                                     stats.shift_other += 1;
                                 }
@@ -518,8 +531,8 @@ mod online {
                                     if depth >= MIX_LIMIT {
                                         stats.mix_capped += 1;
                                     } else {
-                                        proposal = if self.shift {
-                                            crate::ss4_mix::shift_core(&s, cert, rng)?
+                                        proposal = if self.shift != ShiftMode::Off {
+                                            crate::ss4_mix::shift_core(&s, cert, self.shift, rng)?
                                                 .map(|(cand, m)| (cand, json!({"shift":m})))
                                         } else {
                                             crate::ss4_mix::propose(&s, cert, rng)?
@@ -541,7 +554,8 @@ mod online {
                                         stats.redirected35 += 1;
                                         (second, Some(m))
                                     }
-                                    None if self.shift => {
+                                    None if self.shift != ShiftMode::Off => {
+                                        stats.half_shifts += (self.shift == ShiftMode::Half) as u64;
                                         stats.shifted += 1;
                                         stats.redirected35 += 1;
                                         (cand, None)
@@ -557,9 +571,15 @@ mod online {
                                         generation: e.generation.wrapping_add(1),
                                         class: obs.id,
                                         isolated: crate::ss4_mix::isolated(&s),
-                                        injected: self
-                                            .shift
+                                        injected: (self.shift != ShiftMode::Off)
                                             .then(|| crate::ss4_mix::isolated(&cand)),
+                                        full_neighbor: (self.shift == ShiftMode::Half).then(|| {
+                                            crate::ss4_mix::full_neighbor(
+                                                &s,
+                                                cert[0],
+                                                s.terms[cert[1]][cert[0]],
+                                            )
+                                        }),
                                         depth: depth + 1,
                                     },
                                 );
@@ -631,9 +651,12 @@ mod online {
                 stats.core_changed + stats.core_restored
                     == stats.mix_same + stats.mix_different + stats.mix_unresolved
                     && stats.shifted <= stats.redirected35
-                    && (!self.shift
+                    && stats.half_shifts <= stats.shifted
+                    && stats.shift_completed <= stats.half_shifts
+                    && (self.shift == ShiftMode::Off
                         || (stats.shifted == stats.mixed
-                            && stats.core_changed == stats.shift_kept + stats.shift_other))
+                            && stats.core_changed
+                                == stats.shift_kept + stats.shift_other + stats.shift_completed))
                     && stats.redirected35 <= stats.mixed
                     && stats.mixed
                         == self.pending_mix.len() as u64
@@ -656,12 +679,12 @@ mod online {
     }
 }
 #[cfg(feature = "gpu")]
-pub use online::{RETAINED, Router};
+pub use online::{Router, RETAINED};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
+    use crate::ss4_policy::{apply_tau, canon_c32_scheme, ELLIPTIC_VECS};
 
     #[test]
     fn disjoint_matched_arms() {

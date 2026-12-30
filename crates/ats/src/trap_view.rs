@@ -404,9 +404,12 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
         ("to34", "Restarts at E34"),
         ("to35", "All E35 restarts"),
         ("linked35", "Linked E35 restarts"),
-        ("shifted", "Ten-term shifts"),
+        ("shifted", "All shifts"),
+        ("full_shifts", "Ten-term shifts"),
+        ("half_shifts", "Five-term shifts"),
+        ("shift_completed", "Reached full neighbor after partial shift"),
         ("shift_kept", "Returned with imposed set"),
-        ("shift_other", "Returned with neither set"),
+        ("shift_other", "Returned outside predicted sets"),
         ("single", "Single E34 expansions"),
         ("core_restored", "All original isolated terms restored"),
         ("core_changed", "At least one original isolated term changed"),
@@ -518,12 +521,13 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-core",
             "Original isolated terms at next E33",
             "Starts",
-            "Compare isolated terms on the same slot and generation. Changed includes the set imposed by a shift. Only the third-set series excludes both original and imposed sets. Pending means no later E33 yet.",
+            "Compare isolated terms at the next E33 on this slot without a generation change. A partial shift starts five terms away from the original and the full neighbor. Other excludes both endpoints and the imposed set. Pending means no later E33 yet.",
             vec![
-                ("core_restored", "All restored"),
+                ("core_restored", "Original set"),
                 ("core_changed", "Changed (total)"),
+                ("shift_completed", "Completed to full neighbor"),
                 ("shift_kept", "Imposed set"),
-                ("shift_other", "Third set after shift"),
+                ("shift_other", "Other set after shift"),
                 ("mix_pending", "Pending"),
             ],
         ),
@@ -531,8 +535,8 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-depth",
             "Restart method and length",
             "Starts",
-            "A linked expansion changes at least four terms. The ten-term shift refactors the common slice in a rank-five basis. All methods use the short reduction screen.",
-            vec![("single", "Single to E34"), ("linked35", "Linked to E35"), ("shifted", "Shift to E35")],
+            "Partial and full shifts both refactor the common slice in a rank-five basis. All methods use the short reduction screen.",
+            vec![("single", "Single to E34"), ("linked35", "Linked to E35"), ("full_shifts", "Ten terms to E35"), ("half_shifts", "Five terms to E35")],
         ),
         (
             "mix-outcomes",
@@ -845,7 +849,8 @@ mod tests {
         stats.mixed=2;
         stats.mix_different=1;
         stats.core_changed = 1;
-        stats.shift_kept = 1;
+        stats.half_shifts = 1;
+        stats.shift_completed = 1;
         stats.shifted = 1;
         stats.redirected35 = 1;
         stats.origins34[2] = 2;
@@ -865,7 +870,8 @@ mod tests {
         assert_eq!(ds["ss4-classes-v1"][1]["mixed"],2);
         assert_eq!(ds["ss4-classes-v1"][1]["mix_different"],1);
         assert_eq!(ds["ss4-classes-v1"][1]["mix_pending"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["shift_kept"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["shift_completed"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["half_shifts"], 1);
         assert_eq!(ds["ss4-classes-v1"][1]["linked35"], 0);
         assert_eq!(ds["ss4-classes-v1"][1]["single"], 1);
         assert_eq!(ds["ss4-classes-v1"][1]["to35"], 1);

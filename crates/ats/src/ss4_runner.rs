@@ -322,7 +322,13 @@ pub fn run_ss4_escape_trial(
             b.ss4.ss4_detach_best,
             b.ss4.ss4_pivot_mix,
             b.ss4.ss4_link_mix,
-            b.ss4.ss4_shift_core,
+            if b.ss4.ss4_half_shift {
+                crate::ss4_mix::ShiftMode::Half
+            } else if b.ss4.ss4_shift_core {
+                crate::ss4_mix::ShiftMode::Full
+            } else {
+                crate::ss4_mix::ShiftMode::Off
+            },
         )?)
     } else {
         None
@@ -1357,7 +1363,7 @@ mod gpu_parity_tests {
         let mut gpu = GpuSs4Search::new_multi(&starts, p).map_err(anyhow::Error::msg)?;
         let tmp = std::env::temp_dir().join(format!("ss4-route-{}", telemetry::id()));
         fs::create_dir(&tmp)?;
-        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp, false, false, false, false)?;
+        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp, false, false, false, crate::ss4_mix::ShiftMode::Off)?;
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
@@ -1490,15 +1496,22 @@ mod gpu_parity_tests {
 
     #[test]
     fn gpu_redirect_retains_32_without_reloading_it() -> Result<()> {
-        check_pivot_restart(false)
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Off)
     }
 
     #[test]
     fn gpu_shift_core_matches_saved_terms() -> Result<()> {
-        check_pivot_restart(true)
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Full)
     }
 
-    fn check_pivot_restart(shift: bool) -> Result<()> {
+    #[test]
+    fn gpu_half_shift_matches_saved_terms() -> Result<()> {
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Half)
+    }
+
+    fn check_pivot_restart(mode: crate::ss4_mix::ShiftMode) -> Result<()> {
+        let shift = mode != crate::ss4_mix::ShiftMode::Off;
+        let half = mode == crate::ss4_mix::ShiftMode::Half;
         use crate::ss4_route::{RETAINED, Router, Split};
         use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
         let starts = crate::ss4_discovery::guard_inputs();
@@ -1531,7 +1544,7 @@ mod gpu_parity_tests {
         gpu.replace_walks(&live, false).unwrap();
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
-        let mut router = Router::new(split, p.seed, &tmp, true, true, !shift, shift)?;
+        let mut router = Router::new(split, p.seed, &tmp, true, true, !shift, mode)?;
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
         let initial = gpu.eval_metrics(false).unwrap();
         record_starts(&mut d, &initial, 0, 512);
@@ -1589,8 +1602,9 @@ mod gpu_parity_tests {
         assert!(stats.mixed > 0);
         assert!(stats.redirected35 > 0);
         assert_eq!(stats.shifted, if shift { stats.mixed } else { 0 });
+        assert_eq!(stats.half_shifts, if half { stats.mixed } else { 0 });
         if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift) {
-            fs::copy(tmp.join("events.jsonl"), std::path::PathBuf::from(dir).join("shift-events.jsonl"))?;
+            fs::copy(tmp.join("events.jsonl"), std::path::PathBuf::from(dir).join(if half { "half-events.jsonl" } else { "shift-events.jsonl" }))?;
         }
         assert_eq!(stats.mixed + stats.mix_no_candidate, stats.redirect.returns);
         for line in fs::read_to_string(tmp.join("events.jsonl"))?.lines() {
