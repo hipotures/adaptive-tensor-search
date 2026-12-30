@@ -165,6 +165,11 @@ pub struct StepResult {
 }
 
 impl GpuSearch {
+    /// Borrow the native fg_create handle for synchronous extensions built against
+    /// the same walk_common.cuh. Never free it or retain it beyond the borrow.
+    #[cfg(feature = "gpu-interop")]
+    pub fn as_raw_handle(&mut self) -> *mut c_void { self.h }
+
     /// `start` is reduced on the host first (same invariant as the kernel maintains).
     pub fn new(start: &Scheme, p: GpuParams) -> Result<Self, String> {
         Self::new_multi(std::slice::from_ref(start), p)

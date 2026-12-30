@@ -10,6 +10,7 @@ publish = false
 default = ["gpu"]
 # CUDA kernels (needs CUDA_HOME; build with --no-default-features for CPU only)
 gpu = []
+gpu-interop = ["gpu"]
 
 [dependencies]
 

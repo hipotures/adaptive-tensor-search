@@ -8,7 +8,7 @@ args=()
 if [[ -n ${ATSE_SYSROOT:-} ]]; then args+=(--sysroot "$ATSE_SYSROOT"); fi
 # Use the shipped nvptx64 core target. Select the real architecture at assembly.
 # This opt-in to the experimental PTX ABI applies only to this standalone crate.
-RUSTC_BOOTSTRAP=atse_device rustc --crate-name atse_device --edition 2021 \
+RUSTC_BOOTSTRAP=atse_device "${RUSTC:-rustc}" --crate-name atse_device --edition 2021 \
     --crate-type lib --target nvptx64-nvidia-cuda "${args[@]}" -C opt-level=3 \
     -C panic=abort --emit "asm=$out/atse_plan.ptx" "$src/device.rs"
 grep -q -F '.visible .entry atse_plan(' "$out/atse_plan.ptx"

@@ -183,3 +183,25 @@ fn binary32_copy_matches_the_fmm_layout_and_preserves_protected_starts() {
         }
     }
 }
+
+#[test]
+fn gpu_is_opt_in_even_for_a_cuda_build() {
+    let args = Args::try_parse_from(["ss4_atse", "out"]).unwrap();
+    assert!(args.backend == Backend::Cpu && !args.fixture);
+    let gpu = Args::try_parse_from(["ss4_atse", "out", "--backend", "gpu"]).unwrap();
+    assert!(gpu.backend == Backend::Gpu && !gpu.fixture);
+    assert!(Args::try_parse_from(["ss4_atse", "out", "--backend", "auto"]).is_err());
+}
+
+#[test]
+fn only_validated_improvements_can_enter_the_archive() {
+    let mut scheme = ss4::edge_start(Format::parse("ss4").unwrap());
+    let mut o = Outcome::default();
+    let dir = std::path::Path::new(".");
+    assert!(o.record(&scheme, 39, dir, "fixture").is_err());
+    o.record(&scheme, 40, dir, "fixture").unwrap();
+    assert_eq!(o.best_by_group, [40]);
+    scheme.terms.pop();
+    assert!(o.record(&scheme, 40, dir, "fixture").is_err());
+    assert_eq!(o.groups, 1);
+}

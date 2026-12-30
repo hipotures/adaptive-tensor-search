@@ -1,4 +1,4 @@
-//! MAP-Elites with a fixed, paired CPU panel. No wall-clock noise in selection.
+//! MAP-Elites with a fixed, paired panel. No wall-clock noise in selection.
 use crate::policy::Genome;
 use rand::{seq::SliceRandom, Rng};
 use serde::Serialize;
