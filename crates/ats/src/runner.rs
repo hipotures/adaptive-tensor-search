@@ -212,6 +212,7 @@ impl LiftTotals{
 struct Dashboard{
     #[serde(default)] harvest_data:Map<String,Value>,
     #[serde(default)] bank_data:Map<String,Value>,
+    #[serde(default)] trap_data:Map<String,Value>,
     arms:BTreeMap<String,Vec<Value>>,
     ranks:BTreeMap<String,Vec<Value>>,
     models:BTreeMap<String,Value>,
@@ -264,6 +265,7 @@ impl Dashboard{
     fn datasets(&self,d:&mut Map<String,Value>){
         d.extend(self.harvest_data.clone());
         d.extend(self.bank_data.clone());
+        d.extend(self.trap_data.clone());
         d.insert("arms-v2".into(),json!(self.arms.values().flatten().collect::<Vec<_>>()));
         d.insert("distribution-v2".into(),json!(self.ranks.values().flatten().collect::<Vec<_>>()));
         d.insert("model-state".into(),json!(self.models.values().collect::<Vec<_>>()));
@@ -283,6 +285,7 @@ impl Dashboard{
     fn restore_method(&mut self,saved:&Dashboard,method:&str){
         self.harvest_data=saved.harvest_data.clone();
         self.bank_data=saved.bank_data.clone();
+        self.trap_data=saved.trap_data.clone();
         if let Some(v)=saved.arms.get(method){self.arms.insert(method.into(),v.clone());}
         if let Some(v)=saved.ranks.get(method){self.ranks.insert(method.into(),v.clone());}
         if let Some(v)=saved.models.get(method){self.models.insert(method.into(),v.clone());}
@@ -390,6 +393,66 @@ fn publish(publisher:Option<&Publisher>,m:Method,elapsed:f64,kernel:f64,best:usi
 }
 fn trial(root:&Path,campaign:&Path,trial_dir:&Path,c:&Case,m:Method,repeat:u32,b:&Budget,
     history:Option<&Path>,publi:Option<&Publisher>,prior:&[Outcome],dashboard:&mut Dashboard,manifest:&Manifest,lift_reference:Option<u64>)->Result<Outcome>{
+    if b.ss4.ss4_escape {
+        let prior_summary: Vec<Value> = prior.iter().map(Outcome::row).collect();
+        let prior_tc: Vec<Value> = prior
+            .iter()
+            .map(|r| json!({"policy":r.method.name(),"hit_s":r.time_to_target_s,"censored_s":if r.time_to_target_s.is_none(){Some(r.wall_s)}else{None}}))
+            .collect();
+        let out = crate::ss4_runner::run_ss4_escape_trial(
+            root,
+            campaign,
+            trial_dir,
+            c,
+            m,
+            repeat,
+            b,
+            publi,
+            &prior_summary,
+            &prior_tc,
+            dashboard.plan_progress.as_ref(),
+        )?;
+        dashboard.trap_data = out.final_trap_datasets;
+        dashboard.run_kpis = Some(out.final_run_kpis);
+        dashboard.arms.insert(m.name().into(), out.final_arms);
+        dashboard.ranks.insert(m.name().into(), out.final_ranks);
+        dashboard.models.insert(m.name().into(), out.final_model);
+        dashboard.budget_states.insert(m.name().into(), out.final_budget);
+        dashboard.dynamics.insert(m.name().into(), out.final_dynamics);
+        if publi.is_some() {
+            pretty(&trial_dir.join("dashboard.json"), dashboard)?;
+        }
+        let outcome = Outcome {
+            completion_wall_s: Some(out.wall_s),
+            case: c.clone(),
+            method: m,
+            repeat,
+            seed: b.seed.wrapping_add(repeat as u64),
+            start_hash: out.start_hash,
+            best_hash: out.best_hash,
+            best_rank: out.best_rank,
+            time_to_target_s: out.time_to_target_s,
+            wall_s: out.wall_s,
+            kernel_s: out.kernel_s,
+            verify_s: out.verify_s,
+            train_ms: 0.0,
+            launches: out.launches,
+            flips: out.flips,
+            reductions: out.reductions,
+            plus: out.plus,
+            misses: out.misses,
+            resets: out.resets,
+            migrations: 0,
+            reinitializations: 1,
+            observations: 0,
+            warm_observations: 0,
+            attempt: out.attempt,
+            training_sources: Vec::new(),
+            diagnostics: out.diagnostics,
+        };
+        pretty(&trial_dir.join("result.json"), &outcome)?;
+        return Ok(outcome);
+    }
     let seed=b.seed.wrapping_add(repeat as u64);
     let source_revision=&manifest.source_revision;
     let initial=c.load(root)?;
@@ -815,7 +878,11 @@ pub fn start(root:&Path,mut cases:Vec<Case>,methods:Vec<Method>,repeats:u32,hist
         bail!("extra-start and reseed-zt require a single cold static case");
     }
     let history=history.map(fs::canonicalize).transpose()?;
-    let run=root.join("work/runs").join(format!("ats-{}",telemetry::id()));
+    let run=match &budget.run_dir{
+        Some(p) if p.is_absolute()=>p.clone(),
+        Some(p)=>root.join(p),
+        None=>root.join("work/runs").join(format!("ats-{}",telemetry::id())),
+    };
     fs::create_dir_all(&run)?;
     if let Some(path)=&budget.paired_data{
         if fs::metadata(path)?.len()>128*1024*1024{bail!("paired dataset exceeds 128 MiB");}
@@ -943,6 +1010,9 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     }
                     if slots==1 && b.harvest_rank.is_some(){
                         crate::harvest_view::extend(&mut def,c.ring.name(),lift_reference);
+                    }
+                    if b.ss4.ss4_escape {
+                        crate::trap_view::extend(&mut def);
                     }
                     if let Ok(sid)=std::env::var("A2_SESSION"){
                         if def["session"].is_object(){def["session"]["id"]=json!(sid);}

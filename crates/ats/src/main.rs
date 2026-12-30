@@ -11,9 +11,13 @@ mod harvest_view;
 mod lifting;
 mod policy;
 mod recomb;
+mod search_policy;
 mod slp;
 mod slp_q;
+mod ss4_policy;
 mod telemetry;
+mod trap_report;
+mod trap_view;
 mod export;
 mod witnesses;
 mod catalog;
@@ -24,6 +28,8 @@ mod time_budget;
 mod screen;
 #[cfg(feature="gpu")]
 mod runner;
+#[cfg(feature="gpu")]
+mod ss4_runner;
 use anyhow::{bail,Result};
 use clap::{Parser,Subcommand};
 use std::path::PathBuf;
@@ -199,6 +205,14 @@ struct Budget{
     #[arg(long,conflicts_with="publish_catalog")]
     #[serde(skip)]
     no_publish_catalog:bool,
+    /// Opt-in SS4 algebraic escape policy configuration (all off by default).
+    #[command(flatten)]
+    #[serde(default)]
+    ss4:ss4_policy::Ss4EscapeConfig,
+    /// Optional explicit output directory for this campaign (default: work/runs/ats-<id>).
+    #[arg(long)]
+    #[serde(default)]
+    run_dir:Option<PathBuf>,
 }
 fn default_publish_catalog()->bool{true}
 fn default_harvest_drain()->usize{128}
@@ -257,6 +271,10 @@ impl Budget{
         if let Some(hr)=self.harvest_rank{
             if self.ring==core::SearchRing::Zt{bail!("--harvest-rank requires a finite-field ring (f2, f3, or f5)");}
             if hr<self.harvest_min{bail!("--harvest-rank must be >= --harvest-min");}
+        }
+        self.ss4.validate()?;
+        if self.ss4.ss4_escape && self.ring != core::SearchRing::F2 {
+            bail!("--ss4-escape requires --ring f2");
         }
         Ok(())
     }
@@ -728,5 +746,29 @@ mod publication_cli_tests{
         assert!(Cli::try_parse_from(["ats","search","--format","ww5","--session","session-test","--experiment","Naive screening"]).is_ok());
         let cli=Cli::try_parse_from(["ats","publish-catalog","--run","ats-one","--run","ats-two"]).unwrap();
         let Cmd::PublishCatalog{run,..}=cli.cmd else{panic!("wrong command")};assert_eq!(run.len(),2);
+    }
+    #[test]fn ss4_escape_flags_default_off_zero_regression(){
+        let cli=Cli::try_parse_from(["ats","search","--format","ss4","--ring","f2"]).unwrap();
+        let Cmd::Search{budget,..}=cli.cmd else{panic!("wrong command")};
+        assert!(!budget.ss4.ss4_escape);
+        assert!(budget.run_dir.is_none());
+        assert_eq!(budget.static_arm(),core::portfolio()[0]);
+        budget.validate().unwrap();
+        let def=telemetry::definition("default-reg-test","Default",&[Method::Static]);
+        assert!(def["datasets"].as_array().unwrap().iter().all(|d|d["id"]!="trap-kpis-v1"));
+        assert!(def["layout"].as_array().unwrap().iter().all(|s|s["title"]!="Trap & Orbit Telemetry"));
+
+        // Opt-in flags parse and validate cleanly for F2, rejected for ZT.
+        let cli_on=Cli::try_parse_from([
+            "ats","search","--format","ss4","--ring","f2","--ss4-escape",
+            "--escape-frac","0.75","--trap-stall-steps","256","--elliptic-protect-steps","16"
+        ]).unwrap();
+        let Cmd::Search{budget:b_on,..}=cli_on.cmd else{panic!("wrong command")};
+        assert!(b_on.ss4.ss4_escape);
+        b_on.validate().unwrap();
+
+        let cli_zt=Cli::try_parse_from(["ats","search","--format","ss4","--ring","zt","--ss4-escape"]).unwrap();
+        let Cmd::Search{budget:b_zt,..}=cli_zt.cmd else{panic!("wrong command")};
+        assert!(b_zt.validate().is_err());
     }
 }

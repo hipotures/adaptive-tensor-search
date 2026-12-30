@@ -35,6 +35,7 @@ const UNITS: &[&str] = &[
     "cuda/walk_f2_tabu.cu",
     "cuda/walk_f2_mid.cu",
     "cuda/walk_f2.cu",
+    "cuda/walk_ss4_escape.cu",
     "cuda/walk_host.cu",
 ];
 

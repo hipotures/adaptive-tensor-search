@@ -9,6 +9,8 @@
 pub mod f3lift;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(feature = "gpu")]
+pub mod ss4_gpu;
 pub mod lift;
 pub mod rng;
 pub mod scheme;
