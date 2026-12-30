@@ -1,5 +1,6 @@
 //! Stratified mixed projection diagnostic. Parent decisions stay local.
 #![allow(dead_code)]
+mod capacity;
 mod display;
 use nodus::tensor_f2::{
     centroid,
@@ -60,6 +61,7 @@ struct Parent {
     old: Option<(usize, Vec<usize>)>,
     before: usize,
     fixture: bool,
+    capacity_ids: Vec<usize>,
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -68,10 +70,12 @@ struct Record {
     axis: usize,
     hash: String,
     attempts: Vec<Attempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capacity: Option<Value>,
     ms: u64,
 }
 fn status(rec: &Record) -> u8 {
-    if rec.attempts.iter().any(Attempt::closed) {
+    if rec.capacity.is_some() || rec.attempts.iter().any(Attempt::closed) {
         6
     } else if rec
         .attempts
@@ -136,7 +140,7 @@ impl Parent {
             }
         }
         assert_eq!(ids.is_empty(), old.is_none());
-        if !env::args().any(|a| a == "--validate-only") {
+        if !env::args().any(|a| matches!(a.as_str(), "--validate-only" | "--replay-capacity")) {
             fs::create_dir_all(format!("results/{name}")).unwrap();
         }
         Self {
@@ -148,6 +152,7 @@ impl Parent {
             old,
             before,
             fixture,
+            capacity_ids: vec![],
         }
     }
     fn image(&self, id: usize) -> (TensorF2, usize) {
@@ -220,6 +225,9 @@ impl Parent {
                 (&r.name, r.id, r.axis, &r.hash),
                 (&self.name, id, axis, &hash)
             );
+            if r.capacity.is_some() {
+                assert_eq!(r.capacity, capacity::prefix(&t, axis, &r.attempts, true));
+            }
             r
         } else {
             let primary = self.primary(&t, axis);
@@ -234,7 +242,11 @@ impl Parent {
             let first = attempt(&primary, 17, warm, &mut cache);
             let mut plans = vec![primary];
             let mut attempts = vec![first];
+            let mut capacity = None;
             if !attempts[0].closed() {
+                capacity = capacity::prefix(&t, axis, &attempts, false);
+            }
+            if capacity.is_none() && !attempts[0].closed() {
                 for next in alternatives(&t, axis, plans[0].stages()[0].1, 17) {
                     let a = attempt(&next, 17, None, &mut cache);
                     plans.push(next);
@@ -242,9 +254,13 @@ impl Parent {
                     if attempts.last().unwrap().closed() {
                         break;
                     }
+                    capacity = capacity::prefix(&t, axis, &attempts, false);
+                    if capacity.is_some() {
+                        break;
+                    }
                 }
             }
-            if !attempts.iter().any(Attempt::closed) {
+            if capacity.is_none() && !attempts.iter().any(Attempt::closed) {
                 if let Some(j) = best(&attempts) {
                     solve_remaining(&plans[j], &mut attempts[j], 17, deadline)
                 }
@@ -255,12 +271,16 @@ impl Parent {
                 axis,
                 hash,
                 attempts,
+                capacity,
                 ms: clock.elapsed().as_millis() as u64,
             };
             sealed(&file, &serde_json::to_value(&r).unwrap());
             r
         };
         let state = status(&rec);
+        if rec.capacity.is_some() {
+            self.capacity_ids.push(id);
+        }
         self.map[id] = state;
         let c = &mut self.stats;
         if inherited {
@@ -288,9 +308,14 @@ impl Parent {
         }
         c.ns += clock.elapsed().as_nanos() as u64;
     }
-    fn summary(&self) -> Value {
+    fn summary(&self, finished: bool) -> Value {
         let cuts = self.map.iter().filter(|x| matches!(x, 1..=4 | 6)).count();
-        let phase = if cuts == TOTAL {
+        let nested = if finished {
+            capacity::parent(&self.plan, &self.map)
+        } else {
+            None
+        };
+        let phase = if cuts == TOTAL || nested.is_some() {
             "Closed"
         } else if self.queue.is_empty() {
             "Open"
@@ -299,7 +324,8 @@ impl Parent {
         } else {
             "Continuing"
         };
-        json!({"name":self.name,"phase":phase,"before":self.before,"cuts":cuts,"pending":self.queue.len(),"stats":self.stats})
+        json!({"name":self.name,"phase":phase,"before":self.before,"cuts":cuts,"pending":self.queue.len(),"stats":self.stats,
+               "capacity_ids":self.capacity_ids,"capacity_parent":nested})
     }
 }
 fn emit(
@@ -311,7 +337,10 @@ fn emit(
     front: &[Row],
     phase: &str,
 ) {
-    let rows = all.iter().map(Parent::summary).collect::<Vec<_>>();
+    let rows = all
+        .iter()
+        .map(|p| p.summary(status != "running"))
+        .collect::<Vec<_>>();
     let summary = json!({"status":status,"phase":phase,"urgent":urgent,"fixture":all[0].fixture,"elapsed_ms":start.elapsed().as_millis() as u64,"parents":rows,
         "dfs_cuts":front.iter().filter(|r|r.cut()).count(),"dfs_models":front.iter().filter(|r|r.model.is_some()).count(),"dfs_total":front.len()});
     if status != "running" {
@@ -334,8 +363,12 @@ fn main() {
     let start = Instant::now();
     let deadline = start + Duration::from_secs(587);
     let fixture = env::args().any(|x| x == "--fixture");
+    let replay = env::args().any(|x| x == "--replay-capacity");
     assert!(
-        fixture || env::args().any(|a| a == "--validate-only") || env::var("A2_RUN_ID").is_ok()
+        fixture
+            || replay
+            || env::args().any(|a| a == "--validate-only")
+            || env::var("A2_RUN_ID").is_ok()
     );
     unsafe {
         extern "C" {
@@ -365,6 +398,10 @@ fn main() {
         })
         .collect::<Vec<_>>();
     assert_eq!(all.len(), 9);
+    if replay {
+        capacity::replay(&all);
+        return;
+    }
     let mut items = vec![None; refs.len()];
     for p in &all {
         p.import(refs, &mut items)

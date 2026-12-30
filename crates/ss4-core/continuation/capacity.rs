@@ -1,0 +1,231 @@
+//! Unrestricted, node-local implications. Counts from different attempts
+//! never substitute for a proof about a specific kernel.
+use super::*;
+use reduce::capacity::{Capacity, Cut};
+
+const CHECKS: usize = 32;
+
+fn proof(cut: Cut) -> Value {
+    let facts: Vec<_> = cut
+        .premises
+        .iter()
+        .map(|e| json!([e.mask, e.index, e.kernel, e.cap]))
+        .collect();
+    json!({"mask":cut.mask, "rank":cut.rank, "premises":facts})
+}
+
+fn reducer() -> ReductionTree {
+    ReductionTree {
+        config: ReductionConfig::default(),
+    }
+}
+
+/// Every recorded premise comes from a specific algebraic row. Inherited
+/// gaps and SAT answers provide no premises. During replay check that the
+/// rows belong to the regenerated quotient tensors.
+pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> Option<Value> {
+    let plan = Mixed::fixed(t, &[(axis, attempts.first()?.stage.1)])?;
+    let mut bounds = Capacity::new(&plan, 18)?;
+    for a in attempts {
+        let p = Mixed::fixed(t, &[(axis, a.stage.1)])?;
+        assert_eq!(a.stage, p.stages()[0]);
+        assert_eq!(a.size, p.branches());
+        assert_eq!(a.inputs.len(), a.checks.len());
+        let mut seen = vec![false; a.size];
+        for (r, hash) in a.checks.iter().zip(&a.inputs) {
+            assert!(!std::mem::replace(&mut seen[r.id], true));
+            if replay {
+                assert_eq!(hash, &fingerprint(&p.child(r.id)?));
+            }
+            if r.cut() {
+                assert!(r.model.is_none());
+                assert!(bounds.record(&p, r.id, 17));
+            }
+        }
+    }
+    let cut = bounds.inspect(&reducer(), CHECKS)?;
+    // Verify the exact child references, including the tighter rechecks.
+    assert!(cut.check(&plan, 18, |p, e| {
+        if e.cap == 17
+            && attempts.iter().any(|a| {
+                a.stage == p.stages()[0] && a.checks.iter().any(|r| r.id == e.index && r.cut())
+            })
+        {
+            return true;
+        }
+        e.cap <= 17
+            && reducer()
+                .inspect(&p.child(e.index).unwrap(), e.cap)
+                .decision
+                == Decision::Excluded
+    }));
+    Some(proof(cut))
+}
+
+fn cut(state: u8) -> bool {
+    matches!(state, 1..=4 | 6)
+}
+
+/// Maps are always A-fast even when the first substitution is on B.
+fn cell(plan: &Mixed, i: usize, j: usize) -> usize {
+    if plan.stages()[0].0 == 0 {
+        i + 32 * j
+    } else {
+        j + 32 * i
+    }
+}
+
+/// The proof refers to the current map. Never backfill any missing cells.
+pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
+    assert_eq!(map.len(), TOTAL);
+    let remaining = map.iter().filter(|&&s| !cut(s)).count();
+    if remaining == 0 || remaining > 64 {
+        return None;
+    }
+    let first = plan.first()?;
+    assert_eq!(
+        first.branches(),
+        if plan.stages()[0].0 == 0 { 32 } else { 512 }
+    );
+    let mut outer = Capacity::new(&first, 20)?;
+    for i in 0..first.branches() {
+        if let Some(p) = plan.second(i) {
+            if (0..p.branches()).all(|j| cut(map[cell(plan, i, j)])) {
+                assert!(outer.record(&first, i, 19));
+            }
+        }
+    }
+    let mut details = BTreeMap::new();
+    let result = outer.refine(CHECKS, |p, i, g| {
+        let child = p.child(i).unwrap();
+        if reducer().inspect(&child, g).decision == Decision::Excluded {
+            details.insert(i, json!({"cap":g,"direct":true}));
+            return true;
+        }
+        let Some(next) = plan.second(i) else {
+            return false;
+        };
+        let Some(mut inner) = Capacity::new(&next, g) else {
+            return false;
+        };
+        for j in 0..next.branches() {
+            if cut(map[cell(plan, i, j)]) {
+                assert!(inner.record(&next, j, 18));
+            }
+        }
+        if let Some(c) = inner.inspect(&reducer(), CHECKS) {
+            assert!(c.check(&next, g, |q, e| {
+                if e.cap == 18 && cut(map[cell(plan, i, e.index)]) {
+                    true
+                } else {
+                    e.cap <= 18
+                        && reducer()
+                            .inspect(&q.child(e.index).unwrap(), e.cap)
+                            .decision
+                            == Decision::Excluded
+                }
+            }));
+            details.insert(i, json!({"cap":g,"inner":proof(c)}));
+            true
+        } else {
+            false
+        }
+    })?;
+    assert!(result.check(&first, 20, |_, e| {
+        if let Some(v) = details.get(&e.index) {
+            return v["cap"] == e.cap;
+        }
+        e.cap == 19
+            && plan
+                .second(e.index)
+                .is_some_and(|p| (0..p.branches()).all(|j| cut(map[cell(plan, e.index, j)])))
+    }));
+    Some(json!({"outer":proof(result),"rows":details}))
+}
+
+/// Read-only replay. Archived cuts remain premises. Reconstruct the masks,
+/// tensors and child fingerprints and re-evaluate every tightened cap.
+pub fn replay(parents: &[Parent]) {
+    let summary = read("results/summary.json");
+    let mut rows = vec![];
+    for p in parents {
+        let dir = format!("results/{}", p.name);
+        let map: Vec<u8> = serde_json::from_value(read(&format!("{dir}/map.json"))).unwrap();
+        let data = summary["parents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == p.name)
+            .unwrap();
+        assert_eq!(data["cuts"], map.iter().filter(|&&s| cut(s)).count());
+        let mut derived = BTreeMap::new();
+        let mut open = vec![];
+        let saved: std::collections::BTreeSet<usize> =
+            serde_json::from_value(data.get("capacity_ids").cloned().unwrap_or(json!([]))).unwrap();
+        assert!(saved.iter().all(|&id| map.get(id) == Some(&6)));
+        for (id, &state) in map.iter().enumerate() {
+            if !matches!(state, 8 | 9) && !saved.contains(&id) {
+                continue;
+            }
+            let file = format!("{dir}/prefix-{id:05}.json");
+            if !Path::new(&file).exists() && state == 8 && p.map[id] == 8 {
+                continue;
+            }
+            let r: Record = serde_json::from_value(unseal(&file)).unwrap();
+            let (t, axis) = p.image(id);
+            assert_eq!(
+                (&r.name, r.id, r.axis, &r.hash),
+                (&p.name, id, axis, &fingerprint(&t))
+            );
+            assert_eq!(status(&r), state);
+            let result = prefix(&t, axis, &r.attempts, true);
+            if saved.contains(&id) {
+                assert!(r.capacity.is_some());
+                assert_eq!(result, r.capacity);
+            }
+            if let Some(proof) = result {
+                derived.insert(id, proof);
+            } else {
+                open.push(id);
+            }
+        }
+        let nested = parent(&p.plan, &map);
+        if let Some(old) = data.get("capacity_parent") {
+            assert_eq!(old, &json!(nested));
+        }
+        rows.push(json!({"name":p.name,"prefixes":derived,"open":open,"capacity_parent":nested}));
+    }
+    println!(
+        "{}",
+        json!({"conditional_on_archived_exclusions":true,"parents":rows})
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_model_and_one_exclusion_force_a_tighter_cap() {
+        let mut t = TensorF2::zero([2, 19, 19]);
+        for j in 0..19 {
+            t.toggle([if j < 2 { 1 } else { 2 }, 1 << j, 1 << j]);
+        }
+        let p = Mixed::fixed(&t, &[(0, 1)]).unwrap();
+        let a = attempt(&p, 17, None, &mut HashMap::new());
+        assert_eq!(a.models, vec![0]);
+        assert!(!a.closed());
+        let mut attempts = vec![a];
+        let saved = prefix(&t, 0, &attempts, false).unwrap();
+        assert_eq!(saved["rank"], 2);
+        assert_eq!(saved["premises"][0][3], 16);
+        assert_eq!(prefix(&t, 0, &attempts, true).unwrap(), saved);
+        // Unknowns and omitted inherited cells carry no negative evidence.
+        attempts[0].checks[1].reason = "nodes".into();
+        assert!(prefix(&t, 0, &attempts, true).is_none());
+        attempts[0].checks.pop();
+        attempts[0].inputs.pop();
+        attempts[0].inherited = 1;
+        assert!(prefix(&t, 0, &attempts, true).is_none());
+    }
+}

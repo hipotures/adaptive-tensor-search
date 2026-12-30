@@ -6,7 +6,7 @@ const p=summary.parents
 const sum=f=>p.reduce((s,x)=>s+f(x),0)
 const totals=Object.fromEntries(Object.keys(p[0].stats).map(k=>[k,sum(x=>x.stats[k])]))
 for(const k of ['cuts','before','pending'])totals[k]=sum(x=>x[k])
-assert.equal(totals.cuts+totals.deferred+totals.pending,147456)
+if(!summary.fixture)assert.equal(totals.cuts+totals.deferred+totals.pending,147456)
 const rows=[],stops=[],bands=[],tries=[0,0,0],success=[0,0,0],satTimes=[]
 const inc=(m,k)=>m[k]=(m[k]||0)+1
 let prev=0
@@ -20,7 +20,7 @@ for(const parent of p){
  const reasons={},a={},masks={},skipped={},source={},later={}
  let satMS=0
  for(const file of fs.readdirSync(dir).filter(v=>v.startsWith('prefix-'))){
-   const {id,attempts}=get(dir+file).data
+   const {id,attempts,capacity}=get(dir+file).data
    const as=attempts.map((t,i)=>{
      tries[i]++
      const models=t.models.length
@@ -32,13 +32,13 @@ for(const parent of p){
      return {mask:t.stage[1],models,left,sat:sat.length,closed}
    })
    const solved=as.findIndex(x=>x.closed)
-   assert.equal(solved>=0,after[id]===6)
-   if(before[id]===8)inc(source,solved)
+   assert.equal(!!capacity||solved>=0,after[id]===6)
+   if(before[id]===8)inc(source,capacity?'capacity':solved)
    if(as.length>1){
-     inc(later,solved)
+     inc(later,capacity?'capacity':solved)
      if(solved>0)inc(masks,as[solved].mask)
    }
-   if(solved<0){
+   if(!capacity&&solved<0){
      const reason=as.some(x=>x.sat)?'SAT unknown':as.every(x=>x.models)?'Models in all directions':'No decision'
      inc(reasons,reason);inc(a,id%32)
      inc(skipped,as.map(x=>x.mask).join(','))

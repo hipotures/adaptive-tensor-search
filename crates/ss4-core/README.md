@@ -32,9 +32,23 @@ cargo build --release --locked --features gpu --bin ss4-hybrid
 | ss4-compare | Diagnostic baseline | Compare one-mode and mixed projections on the same parents (v10.4). |
 | ss4-adaptive | Mixed children | Price the DFS cap and cover one AB grid with conditional B cuts (v10.5). |
 | ss4-sample | Adaptive policy and mixed plans | Select nine parents across three orbits and record unfinished branches (v10.6). |
-| ss4-continuation | Sample maps, sealed chunks and audit | Retry saved leaves, try other B directions, then check sparse survivors with Nodus (v10.7). |
+| ss4-continuation | Sample maps, sealed chunks and audit | Retry saved leaves, check multiplicities after each B cover, then try SAT on sparse survivors. |
 
-The diagnostic stage checks the five historical deferrals against the archived input. Replaying with a newer reducer can change their outcomes. The optional diag/verify-probe.mjs cross-check is specific to the original single-exclusion report. The later stages replay the specific v10 experiments. They check cohort sizes and the calibrated policy. A different sample or a different number of unfinished leaves may require a new experiment definition. The 26 saved leaves are restarted at their roots. Each prefix requires a complete exclusion in one direction. Never combine partial exclusions from different directions. Dual SAT encodings are computational checks without proof certificates.
+The diagnostic stage checks the five historical deferrals against the archived input. Replaying with a newer reducer can change their outcomes. The optional diag/verify-probe.mjs cross-check is specific to the original single-exclusion report. The later stages replay the specific v10 experiments. They check cohort sizes and the calibrated policy. A different sample or a different number of unfinished leaves may require a new experiment definition. The 26 saved leaves are restarted at their roots. Dual SAT encodings are computational checks without proof certificates.
+
+## Multiplicity checks and replay
+
+The continuation accepts a complete cover or a separate Nodus capacity proof. Only explicit unrestricted algebraic exclusions supply prefix premises. Each entry records the source mask, branch index, compact kernel and excluded cap. A contraction of rank k requires at least k active terms. The reducer checks whether all permitted multiplicities can supply them, spending up to 32 fresh checks per refinement at 4,096 DFS nodes each. Successful inferences are checked again. A prefix can close with a projected model still present.
+
+The final summary records prefix proofs in the sealed records indexed by `capacity_ids`. With 1 to 64 remaining cells it also tests the parent using the actual AB or BA order. A successful `capacity_parent` closes the parent independently and leaves the individual cell statuses unchanged. The continuation audit invokes the prepared checker to replay these proofs. Set `SS4_CHECKER` to an absolute executable path when auditing elsewhere.
+
+To re-evaluate deferred v10.7 prefixes and parent implications, run the current release binary from the original job directory after checking the manifests. This mode reads the archive and prints JSON to standard output.
+
+```bash
+/absolute/path/to/ss4-continuation --replay-capacity
+```
+
+Replay regenerates the selected tensors and quotient fingerprints, checks branch identities and repeats the tighter searches. Archived exclusions remain premises. This diagnostic leaves checkpoints unchanged and makes no global SS4 decision.
 
 The archived v9 input is represented by four small tables and the complement of the 12,137 open pivot indices. The reference check verifies all 1,600 coefficients, the release counts and the digest of the original sorted lists. It does not rerun past exclusions. The v9 reference implementation is under src/prior. Raw logs, checkpoints, compiled artifacts, credentials and historical run directories remain outside Git.
 

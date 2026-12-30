@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import {execFileSync} from 'node:child_process'
 const read=name=>JSON.parse(fs.readFileSync(name,'utf8'))
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex')
 // Rust serializes object keys in lexical order, including numeric leaf IDs.
@@ -39,12 +40,18 @@ for(const [i,r] of deep.checks.entries()){
  if(r.model)model(refs[i].tensor,r.model)
 }
 const report=[]
+// Replay saved inferences on regenerated tensors, including every tighter
+// cap. The existing row audit below still applies to all source attempts.
+if(s.parents.some(p=>p.capacity_ids?.length||p.capacity_parent)){
+ const checker=process.env.SS4_CHECKER||(s.fixture?'../checker':'./checker')
+ execFileSync(checker,['--replay-capacity',...(s.fixture?['--fixture']:[])],{stdio:['ignore','ignore','inherit']})
+}
 for(const p of s.parents){
  const base='results/'+p.name+'/'
  const expected=read('seed/'+p.name+'/map.json')
  const list=fs.readdirSync(base).filter(x=>x.startsWith('prefix-'))
  const c={reopened:0,repaired:0,resumed:0,deferred:0,attempts:0,checked:0,models:0,limits:0,switched:0,by_switch:0,by_sat:0,sat:0,unknown:0,sat_cuts:0}
- const blocked=[]
+ const blocked=[],capacity=[]
  const cuts=()=>expected.filter(v=>v>0&&v<=6).length
  assert.equal(p.before,cuts())
  for(const file of list){
@@ -116,6 +123,11 @@ for(const p of s.parents){
       }
    }
    c.models+=models
+   if(rec.capacity){
+     assert(!closed&&!satUsed)
+     capacity.push(id)
+     closed=true
+   }
    if(closed&&warm)c.repaired++
    if(!closed){assert.equal(attempts.length,3);c.deferred++;blocked.push(id)}
    expected[id]=closed?6:models?9:8
@@ -123,7 +135,8 @@ for(const p of s.parents){
  for(const [key,n] of Object.entries(c))assert.equal(p.stats[key],n,p.name+' '+key)
  assert.deepEqual(expected,read(base+'map.json'))
  assert.equal(cuts(),p.cuts)
- assert.equal(p.phase==='Closed',p.cuts===16384)
+ assert.deepEqual(capacity.sort((a,b)=>a-b),[...(p.capacity_ids??[])].sort((a,b)=>a-b))
+ assert.equal(p.phase==='Closed',p.cuts===16384||!!p.capacity_parent)
  if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
  report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,blocked,...c})
 }

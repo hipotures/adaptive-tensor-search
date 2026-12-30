@@ -1,5 +1,5 @@
 //! Every substitution direction defines a separate complete cover.
-//! A negative decision needs one entire cover, never the union of partial cuts.
+//! Complete covers and multiplicity proofs are checked separately.
 use super::*;
 use nodus::tensor_f2::{Answer, Encoding};
 use reduce::mixed::{sample_index, small_rank_count};
