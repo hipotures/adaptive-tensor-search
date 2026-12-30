@@ -19,14 +19,39 @@ fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
     let t = compact(name, roots);
     assert!(matches!(t.dims, [6, 9 | 10, 14]));
     let cap = 20;
-    let plan = reduce::mixed::discover(&t, cap, 2, 4)
-        .filter(|p| {
-            matches!(
-                p.stages(),
-                [(0, _, 5), (1, _, 8 | 9)] | [(1, _, 8 | 9), (0, _, 5)]
-            )
-        })
-        .unwrap_or_else(|| Mixed::fixed(&t, &[(0, 1), (1, 1)]).unwrap());
+    // Never redecode a partial grid using a newly selected plan.
+    let path = format!("results/{name}/screen-00000.json");
+    let plan = if Path::new(&path).exists() {
+        let block = unseal(&path);
+        let spec = &block["spec"];
+        assert_eq!(spec["name"], name);
+        let steps: Vec<(usize, u32, usize)> =
+            serde_json::from_value(spec["stages"].clone()).unwrap();
+        let stages: Vec<_> = steps.iter().map(|&(a, h, _)| (a, h)).collect();
+        let p = Mixed::fixed(&t, &stages).unwrap();
+        assert_eq!(p.stages(), steps);
+        Some(p)
+    } else {
+        reduce::mixed::pilot_pair(
+            &t,
+            [0, 1],
+            cap,
+            &ReductionTree {
+                config: ReductionConfig {
+                    nodes: 16384,
+                    fail_fast: true,
+                },
+            },
+            16,
+        )
+    }
+    .filter(|p| {
+        matches!(
+            p.stages(),
+            [(0, _, 5), (1, _, 8 | 9)] | [(1, _, 8 | 9), (0, _, 5)]
+        )
+    })
+    .expect("invalid level seven projection");
     let size = 32usize << (t.dims[1] - 1);
     assert_eq!(plan.branches(), size);
     assert_eq!(plan.target(cap), Some(18));
@@ -500,7 +525,8 @@ mod tests {
     #[test]
     fn sparse_rows_can_bypass_pending_prefixes_only_with_a_replayable_proof() {
         let mut p = parent("0123467-221", &mut Roots::new(), false);
-        assert_eq!(p.plan.stages(), &[(1, 1023, 9), (0, 1, 5)]);
+        // This historical synthetic grid is tied to these masks.
+        p.plan = Mixed::fixed(&compact(&p.name, &mut Roots::new()), &[(1, 1023), (0, 1)]).unwrap();
         // Synthetic premises model a completed pilot and sparse suffix.
         // Include a row with two surviving directions and over 64 holes.
         p.map.fill(6);
