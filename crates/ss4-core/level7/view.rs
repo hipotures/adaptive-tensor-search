@@ -41,6 +41,22 @@ fn inherited() -> Option<Backlog> {
     Some(prior)
 }
 
+// Round the display only, promoting 999.995 G to 1.00 T at the boundary.
+fn compact_count(n: u64) -> String {
+    if n < 1_000_000 {
+        return n.to_string();
+    }
+    let mut scale = 1_000_000_u64;
+    for unit in ["M", "G", "T", "P", "E"] {
+        let hundredths = (u128::from(n) * 100 + u128::from(scale / 2)) / u128::from(scale);
+        if hundredths < 100_000 {
+            return format!("{}.{:02} {unit}", hundredths / 100, hundredths % 100);
+        }
+        scale *= 1000;
+    }
+    unreachable!()
+}
+
 fn datasets(f: &Frame, prior: &Backlog) -> Value {
     let s = &f.s;
     let rows = s["parents"].as_array().unwrap();
@@ -120,6 +136,8 @@ fn datasets(f: &Frame, prior: &Backlog) -> Value {
         data["matrix"] = json!(matrix);
     }
     let gpu = &rt["gpu"];
+    let flips = gpu["flips"].as_u64().map(compact_count);
+    data["counterLabels"] = json!([{"flips":flips,"checked":compact_count(checked)}]);
     if !gpu.is_null() {
         data["device"] = json!([{"orbit":gpu["orbit"],"best":gpu["best"],"current":gpu["current"],"flips":gpu["flips"]}]);
         data["ranks"] = json!([{"s":elapsed,"best":gpu["best"],"current":gpu["current"]}]);
@@ -145,6 +163,16 @@ fn publish(dir: &Path, id: &str, f: &Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_counter_labels_fit_narrow_tiles() {
+        assert_eq!(compact_count(0), "0");
+        assert_eq!(compact_count(16_137_682), "16.14 M");
+        assert_eq!(compact_count(98_420_000_000), "98.42 G");
+        assert_eq!(compact_count(503_396_318_519), "503.40 G");
+        assert_eq!(compact_count(999_995_000_000), "1.00 T");
+        assert_eq!(compact_count(12_345_678_901_234), "12.35 T");
+        assert_eq!(compact_count(u64::MAX), "18.45 E");
+    }
     fn row(name: &str, queued: u64, checks: u64) -> Value {
         json!({"name":name,"sat_pending":queued,"pending":queued+10,"size":128,
           "cuts":0,"unscreened":10,"stats":{"sat":checks,"checked":0},"capacity_ids":[]})

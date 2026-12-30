@@ -14,7 +14,7 @@
     "budget_s": 600
   },
   "title": "SS4 · Level 7",
-  "description": "11,068 parents, conditional on inherited exclusions. Each wave takes one pivot per available orbit. A full grid or a verified parent implication closes a pivot. SAT queue counts deferred prefixes, SAT parents counts distinct parents waiting, and SAT checks counts leaf checks including reuse. SAT avoided counts new prefix proofs from the extra algebraic pass in this run. Pending also includes unscreened cells. The heatmap shows B images without an exclusion per A image. Local models are not full witnesses. GPU ranks refer to original residuals. GPU counters and saved records cover this run.",
+  "description": "11,068 parents, conditional on inherited exclusions. Each wave takes one pivot per available orbit. A full grid or a verified parent implication closes a pivot. SAT queue counts deferred prefixes, SAT parents counts distinct parents waiting, and SAT checks counts leaf checks including reuse. SAT avoided counts new prefix proofs from the extra algebraic pass in this run. Pending also includes unscreened cells. The heatmap shows B images without an exclusion per A image. Local models are not full witnesses. GPU ranks refer to original residuals. GPU counters and saved records cover this run. GPU flips and B checks use decimal prefixes (M = million, G = billion, T = trillion).",
   "datasets": [
     {
       "id": "matrix",
@@ -78,9 +78,7 @@
           "domain": "discrete",
           "quantization": 1,
           "min": 0,
-          "max": null,
-          "notation": "scientific",
-          "precision": 2
+          "max": null
         }
       ]
     },
@@ -197,9 +195,7 @@
           "domain": "discrete",
           "quantization": 1,
           "min": 0,
-          "max": null,
-          "notation": "scientific",
-          "precision": 2
+          "max": null
         },
         {
           "id": "capacity",
@@ -227,6 +223,25 @@
           "quantization": 1,
           "min": 0,
           "max": null
+        }
+      ]
+    },
+    {
+      "id": "counterLabels",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "flips",
+          "label": "GPU flips",
+          "type": "string",
+          "domain": "categorical",
+          "nullable": true
+        },
+        {
+          "id": "checked",
+          "label": "B checks",
+          "type": "string",
+          "domain": "categorical"
         }
       ]
     },
@@ -486,7 +501,7 @@
       "kind": "kpi",
       "title": "GPU flips",
       "datasets": [
-        "device"
+        "counterLabels"
       ],
       "field": "flips",
       "reduce": "last"
@@ -670,7 +685,7 @@
       "kind": "kpi",
       "title": "B checks",
       "datasets": [
-        "metrics"
+        "counterLabels"
       ],
       "field": "checked",
       "reduce": "last"
