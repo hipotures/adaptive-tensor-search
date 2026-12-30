@@ -96,6 +96,13 @@ struct Ss4Event {
   uint32_t data[3*96];
 };
 struct Lineage { uint32_t generation, parent, parent_generation, episode; };
+// Armed only for a mixed E35 redirect. The host reads the result before
+// reusing this slot. A clone or reload never inherits its parent's constraint.
+struct TraceGuard {
+  uint32_t term[3][3];
+  uint32_t generation, remaining, vetoes, reason, length;
+};
+enum GuardExit : uint32_t { Expired=1, AtE33, AtLowRank, Reload, Replaced };
 // bridge_age packs the iteration count, injected factor and input mode.
 // The loss bit is sticky until the end of the observation or a new episode.
 constexpr uint32_t kAgeMask = 127u;
@@ -240,6 +247,7 @@ struct Ss4DevState {
   Lineage* lineage;
   unsigned long long step_base;
   unsigned* parked;
+  TraceGuard* guards;
 };
 
 struct Ss4Handle {
@@ -258,6 +266,8 @@ struct Ss4Handle {
   Lineage* lineage;
   unsigned long long step_base;
   unsigned* parked;
+  TraceGuard* guards;
+  unsigned long long guard_until;
   mutable int regs, blocks_per_sm, sms, smem_per_block;
 };
 
@@ -266,7 +276,7 @@ inline Ss4DevState ss4_dev_state(const Ss4Handle* h) {
       h->terms, h->best_terms, h->rank, h->best_rank, h->best_nnz,
       h->since, h->lane_rng, h->warp_rng, h->found,
       h->trap_stall, h->protect_rem, h->bridge_age, h->bridge_active,
-      h->counters, h->stall_hist, h->trace, h->events, h->lineage, h->step_base, h->parked};
+      h->counters, h->stall_hist, h->trace, h->events, h->lineage, h->step_base, h->parked, h->guards};
 }
 
 __device__ __forceinline__ bool is_elliptic_orb(uint8_t o) { return o == 3u || o == 6u; }
@@ -379,7 +389,7 @@ __device__ __forceinline__ int compute_escape_score(
   return sc;
 }
 
-template <int S>
+template <int S, bool GuardLaunch=false>
 __global__ void __launch_bounds__(32 * kWarpsPerBlock, 3)
 ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -542,6 +552,48 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     if (lane==0) atomicAdd(&st.trace->flow[stream][field], 1ULL);
   };
   auto guarded = [&]() { return cur_ell > 0 && (is_preserve || protect_rem > 0); };
+  // Compile out all extra checks on launches without an active guard.
+  // Only fully settled moves are candidates for rejection. Keep the
+  // original elliptic rule independent and never veto a 32 or better here.
+  uint32_t left = 0;
+  if constexpr (GuardLaunch) {
+    if (lane==0) {
+      auto& g=st.guards[w];
+      if (g.remaining && g.generation!=st.lineage[w].generation) {
+        g.reason=Replaced;
+        g.length=rank;
+        g.remaining=0;
+      }
+      left=g.remaining;
+    }
+    left=__shfl_sync(kFull,left,0);
+  }
+  auto finish_guard = [&](GuardExit reason) {
+    if (!left) return;
+    if (lane==0) {
+      auto& g=st.guards[w];
+      g.reason=reason;
+      g.remaining=0;
+      g.length=rank;
+    }
+    left=0;
+  };
+  auto loses_trace = [&]() {
+    if (!left || rank<=32) return false;
+    bool kept=false;
+#pragma unroll
+    for (int i=0;i<S;i++) {
+      const auto a=t.term(i);
+#pragma unroll
+      for (int j=0;j<3;j++) {
+        const auto* u=st.guards[w].term[j];
+        kept |= ((live>>i)&1u) && a.a==u[0] && a.b==u[1] && a.c==u[2];
+      }
+    }
+    if (__any_sync(kFull,kept)) return false;
+    if (lane==0) ++st.guards[w].vetoes;
+    return true;
+  };
   auto forbidden = [&](int old_ell) {
     // A real, fully settled target always wins. The time window protects
     // multiplicity, then preserve walkers retain at least one elliptic factor.
@@ -549,14 +601,15 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
            ((protect_rem && cur_ell < old_ell) || (is_preserve && cur_ell == 0));
   };
   auto rollback_if_needed = [&](const Backup& b) {
-    if (!forbidden(b.ell)) return false;
+    const bool ell_veto=b.ell>0 && forbidden(b.ell);
+    if (!ell_veto && !loses_trace()) return false;
 #pragma unroll
     for (int i=0; i<S; i++) t.put_term(i,b.terms[i]);
     live = b.mask;
     rank = b.length;
     cnt.reductions = b.reductions;
     recompute_orbits();
-    count(Rejected);
+    if (ell_veto) count(Rejected);
     return true;
   };
 
@@ -596,6 +649,8 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   }
   auto changed = [&](int old_rank, int old_ell, unsigned op) {
     if (old_rank == rank && (old_ell>0)==(cur_ell>0)) return;
+    if (rank<=32) finish_guard(AtLowRank);
+    else if (rank==33 && cur_ell>0 && st.parked) finish_guard(AtE33);
     if (old_ell && !cur_ell) {
       if (is_preserve && !(check_found && rank<=target)) count(HardViolations);
       if (bridge_active && !(bridge_age & kLost)) { count(LostBridge); bridge_age |= kLost; }
@@ -767,6 +822,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   };
 
   auto reload = [&](bool allow_tau) {
+    finish_guard(Reload);
     const int prior_rank=rank, prior_ell=cur_ell;
     count(Reloaded);
     if (bridge_active) count(CancelledBridge);
@@ -873,6 +929,8 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
         n4 = Tri<uint32_t>{t2.a, v, t1.c ^ t2.c};
       }
 
+      Backup save;
+      if (left) checkpoint(save);
       if (lane == L1) t.put_term(s1, n1);
       if (lane == L2) t.put_term(s2, n2);
       if (lane == E1) { t.put_term(h1, n3); live |= (1u << h1); }
@@ -884,6 +942,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       settle(E1, h1);
       settle(E2, h2);
       recompute_orbits();
+      if (left && rollback_if_needed(save)) continue;
 
       ++cnt.bridge_2to4_injected;
       protect_rem = p.elliptic_protect_steps;
@@ -983,7 +1042,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       const int E = pick(__ballot_sync(kFull, load == min_load), ws);
       const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
       const int prev_rank=rank, prev_ell=cur_ell;
-      const bool guard=guarded();
+      const bool guard=guarded() || left;
       Backup save;
       if (guard) checkpoint(save);
       if (lane == L1) t.xr(s1, P, y.get(P));
@@ -1055,7 +1114,13 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       if (use_groups && !guard_ell) {
         const int before = rank;
         const int old_ell = cur_ell;
+        Backup group_save;
+        if (left) checkpoint(group_save);
         if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
+          if (left && rollback_if_needed(group_save)) {
+            --cnt.groups;
+            continue;
+          }
           changed(before,old_ell,1);
           if (rank < before) since = 0u;
           flipped = true;
@@ -1096,7 +1161,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       }
       const int prev_ell=cur_ell;
       Backup save;
-      if (guard_ell && would_reduce) checkpoint(save);
+      if ((guard_ell || left) && would_reduce) checkpoint(save);
       if (is_x) t.set(s, e, nv);
       if (is_y) t.set(s, f, nv);
       const int before = rank;
@@ -1104,13 +1169,14 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
         settle(x, sx);
         settle(y, sy);
         recompute_orbits();
-        if (guard_ell && rollback_if_needed(save)) continue;
+        if ((guard_ell || left) && rollback_if_needed(save)) continue;
       } else {
         const int de=__reduce_add_sync(kFull,d_ell_me);
-        if (guard_ell && ((protect_rem && de<0) || (is_preserve && cur_ell+de<=0))) {
+        const bool ell_veto=guard_ell && ((protect_rem && de<0) || (is_preserve && cur_ell+de<=0));
+        if (ell_veto || loses_trace()) {
           if (is_x) t.set(s,e,old_v);
           if (is_y) t.set(s,f,old_v);
-          count(Rejected);
+          if (ell_veto) count(Rejected);
           continue;
         }
         cur_ahyp += __reduce_add_sync(kFull, d_ahyp_me);
@@ -1260,8 +1326,11 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     } else if (anchor_drift && step_rank0 > rank && rank == best && best == step_best0) {
       maybe_drift();
     }
+    if (left==1) finish_guard(Expired);
+    else if (left) --left;
     if (best <= target || park_slot != ~0u) break;
   }
+  if (left && lane==0) st.guards[w].remaining=left;
 
   if (lane == 0 && park_slot < p.walks) {
     st.events[kEventQueues*kEventCapacity + park_slot].reserved =
@@ -1543,7 +1612,10 @@ void launch_ss4_walk(const Ss4Handle* h, unsigned long long steps) {
     h->sms = sms;
     h->smem_per_block = static_cast<int>(sm);
   }
-  ss4_walk_kernel<S><<<blocks, threads, sm>>>(h->p, ss4_dev_state(h), steps);
+  if (h->step_base < h->guard_until)
+    ss4_walk_kernel<S,true><<<blocks, threads, sm>>>(h->p, ss4_dev_state(h), steps);
+  else
+    ss4_walk_kernel<S><<<blocks, threads, sm>>>(h->p, ss4_dev_state(h), steps);
 }
 
 }  // namespace
@@ -1817,6 +1889,33 @@ int fg_ss4_copy_walks(void* handle, const int* pairs, int n, int copy_from_best,
   return 0;
 }
 
+int fg_ss4_trace_guard(void* handle, int w, uint32_t* data, uint32_t steps) {
+  auto* h=static_cast<Ss4Handle*>(handle);
+  if (w<0 || unsigned(w)>=h->p.walks || !h->parked || (!steps && !h->guards)) {
+    snprintf(g_ss4_err,sizeof(g_ss4_err),"invalid SS4 trace guard slot or mode");
+    return 1;
+  }
+  TraceGuard g{};
+  if (!steps) {
+    SS4_CK(cudaMemcpy(&g,h->guards+w,sizeof(g),cudaMemcpyDeviceToHost));
+    data[0]=g.generation; data[1]=g.remaining; data[2]=g.vetoes;
+    data[3]=g.reason; data[4]=g.length;
+    return 0;
+  }
+  if (!h->guards) {
+    SS4_CK(cudaMalloc(&h->guards,h->p.walks*sizeof(g)));
+    SS4_CK(cudaMemset(h->guards,0,h->p.walks*sizeof(g)));
+  }
+  Lineage id;
+  SS4_CK(cudaMemcpy(&id,h->lineage+w,sizeof(id),cudaMemcpyDeviceToHost));
+  g.generation=id.generation;
+  g.remaining=steps;
+  std::memcpy(g.term,data,sizeof(g.term));
+  SS4_CK(cudaMemcpy(h->guards+w,&g,sizeof(g),cudaMemcpyHostToDevice));
+  if (h->guard_until<h->step_base+steps) h->guard_until=h->step_base+steps;
+  return 0;
+}
+
 int fg_ss4_replace_walks(void* handle, const int* walk_ids, const uint64_t* terms,
                          const uint32_t* ranks, const uint32_t* offsets, int n, int update_best) {
   Ss4Handle* h = static_cast<Ss4Handle*>(handle);
@@ -1964,6 +2063,7 @@ void fg_ss4_destroy(void* handle) {
   cudaFree(h->trace);
   cudaFree(h->events);
   if (h->parked) cudaFree(h->parked);
+  if (h->guards) cudaFree(h->guards);
   cudaFree(h->lineage);
   delete h;
 }

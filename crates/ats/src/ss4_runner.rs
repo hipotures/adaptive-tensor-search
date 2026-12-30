@@ -329,7 +329,7 @@ pub fn run_ss4_escape_trial(
             } else {
                 crate::ss4_mix::ShiftMode::Off
             },
-        )?)
+        )?.with_trace_guard(b.ss4.ss4_trace_guard_steps, &dir)?)
     } else {
         None
     };
@@ -338,11 +338,11 @@ pub fn run_ss4_escape_trial(
         .context("initialize GpuSs4Search")?;
     let mut policy = Ss4EscapePolicy::new(b.ss4.clone());
     if router.is_some() {
-        policy
-            .discovery
-            .routing
-            .get_or_insert_with(Default::default)
-            .snapshot(0.0);
+        let stats = policy.discovery.routing.get_or_insert_with(Default::default);
+        if b.ss4.ss4_trace_guard_steps > 0 {
+            stats.guard = Some(Default::default());
+        }
+        stats.snapshot(0.0);
     }
     let mut step_base = 0u64;
     let mut route_s = 0.0;
@@ -1520,6 +1520,15 @@ mod gpu_parity_tests {
     }
 
     fn check_pivot_restart(mode: crate::ss4_mix::ShiftMode) -> Result<()> {
+        check_pivot_guard(mode, 0)
+    }
+
+    #[test]
+    fn trace_guard_persists_across_launches_and_stops_on_replacement() -> Result<()> {
+        check_pivot_guard(crate::ss4_mix::ShiftMode::Half(3), 2048)
+    }
+
+    fn check_pivot_guard(mode: crate::ss4_mix::ShiftMode, guard: u32) -> Result<()> {
         let shift = mode != crate::ss4_mix::ShiftMode::Off;
         let half = matches!(mode, crate::ss4_mix::ShiftMode::Half(_));
         use crate::ss4_route::{RETAINED, Router, Split};
@@ -1554,7 +1563,8 @@ mod gpu_parity_tests {
         gpu.replace_walks(&live, false).unwrap();
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
-        let mut router = Router::new(split, p.seed, &tmp, true, true, !shift, mode)?;
+        let mut router = Router::new(split, p.seed, &tmp, true, true, !shift, mode)?
+            .with_trace_guard(guard, &tmp)?;
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
         let initial = gpu.eval_metrics(false).unwrap();
         record_starts(&mut d, &initial, 0, 512);
@@ -1613,7 +1623,7 @@ mod gpu_parity_tests {
         assert!(stats.redirected35 > 0);
         assert_eq!(stats.shifted, if shift { stats.mixed } else { 0 });
         assert_eq!(stats.half_shifts, if half { stats.mixed } else { 0 });
-        if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift) {
+        if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift && guard == 0) {
             let file = match mode {
                 crate::ss4_mix::ShiftMode::Half(0) => "half-events.jsonl",
                 crate::ss4_mix::ShiftMode::Half(3) => "mixed-events.jsonl",
@@ -1665,8 +1675,89 @@ mod gpu_parity_tests {
                 best.terms
             );
         }
+        if guard > 0 {
+            use fmm::ss4_gpu::GuardExit;
+            let mut active = Vec::new();
+            for w in 0..1024 {
+                if let Ok(status) = gpu.trace_guard_status(w) {
+                    assert_eq!(status.remaining, guard);
+                    assert_eq!(status.generation, 3);
+                    let start = gpu.current_scheme(w).unwrap();
+                    assert!(gpu.arm_trace_guard(w, &start.terms[..2], guard).is_err());
+                    active.push((w, start));
+                }
+            }
+            assert_eq!(active.len() as u64, stats.mixed);
+            let (w, start) = &active[0];
+            gpu.replace_walks(&[(*w, start)], true).unwrap();
+            let mut base = 256;
+            for steps in [128, 1920] {
+                let r = gpu.step(steps).unwrap();
+                if steps == 128 {
+                    assert_eq!(gpu.trace_guard_status(*w).unwrap().reason, GuardExit::Replaced);
+                    assert!(active.iter().any(|(i,_)| gpu.trace_guard_status(*i).unwrap().remaining == 1920));
+                }
+                // Dispatch after each launch to check the split window and its event log.
+                router.dispatch(&mut gpu, &mut d, &mut log, &starts, &r.parked,
+                    r.origins.as_deref(), base, steps)?;
+                base += steps;
+            }
+            let g = d.routing.as_ref().unwrap().guard.as_ref().unwrap();
+            assert!(g.vetoes > 0 && g.affected > 0 && g.expired > 0 && g.interrupted > 0);
+            let mut checked = 0;
+            let records = fs::read_to_string(tmp.join("trace-guards.jsonl"))?;
+            for line in records.lines() {
+                let row: Value = serde_json::from_str(line)?;
+                if row["reason"] == "Expired" && row["read_at"] == base {
+                    let s = gpu.current_scheme(row["walk"].as_i64().unwrap() as i32).unwrap();
+                    crate::ss4_discovery::verify(&s)?;
+                    assert_eq!(Scheme::parse(row["expiry_scheme"].as_str().unwrap()).unwrap().terms, s.terms);
+                    assert!(s.terms.iter().any(|t| row["terms"].as_array().unwrap().contains(&json!(t))));
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0);
+            // Same slots and RNG on both kernel variants, with production
+            // moves enabled. Only one slot on one device instance is guarded.
+            let actual = GpuSs4Params {
+                walks: 64,
+                preserve_walks: 32,
+                flags: 1 | 2 | 4 | 8 | 16 | 32 | 64 | 131072,
+                plateau: 1024,
+                trap_stall_steps: 256,
+                elliptic_protect_steps: 64,
+                ss4_flags: p.ss4_flags | SS4_FLAG_PLUS_FILTER | SS4_FLAG_SKIP_C32_PLUS
+                    | SS4_FLAG_TAU_RESTART | SS4_FLAG_TRAP_BREAKER | SS4_FLAG_ELLIPTIC_BRIDGE,
+                ..p
+            };
+            let row: Value = records.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|r| r["walk"] == *w).unwrap();
+            let terms: Vec<fmm::scheme::Term> = serde_json::from_value(row["terms"].clone())?;
+            let mut reference = GpuSs4Search::new_multi(&starts, actual).unwrap();
+            let mut candidate = GpuSs4Search::new_multi(&starts, actual).unwrap();
+            for g in [&mut reference, &mut candidate] {
+                g.replace_walks(&[(63, start)], true).unwrap();
+            }
+            candidate.arm_trace_guard(63, &terms, guard).unwrap();
+            reference.step(2048).unwrap();
+            candidate.step(2048).unwrap();
+            for slot in 0..63 {
+                assert_eq!(candidate.current_scheme(slot).unwrap().terms,
+                    reference.current_scheme(slot).unwrap().terms);
+            }
+            let protected = candidate.current_scheme(63).unwrap();
+            crate::ss4_discovery::verify(&protected)?;
+            let state = candidate.trace_guard_status(63).unwrap();
+            assert_ne!(state.reason, GuardExit::Active);
+            if matches!(state.reason, GuardExit::Expired | GuardExit::E33) {
+                assert!(terms.iter().any(|t| protected.terms.contains(t)));
+            }
+            if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR") {
+                fs::write(std::path::PathBuf::from(dir).join("trace-guards.jsonl"), records)?;
+            }
+        }
         fs::write(tmp.join(RETAINED), "")?;
-        assert!(router.verify_archive(&tmp, stats).is_err());
+        assert!(router.verify_archive(&tmp, d.routing.as_ref().unwrap()).is_err());
         drop(router);
         drop(log);
         fs::remove_dir_all(tmp)?;

@@ -1014,6 +1014,7 @@ fn execute(root:&Path,run:&Path,manifest:&Manifest)->Result<()>{
                     if b.ss4.ss4_escape {
                         crate::trap_view::extend(&mut def);
                         if b.ss4.ss4_route_c32 {crate::trap_view::extend_routing(&mut def,b.ss4.ss4_trace_origins,b.ss4.ss4_pivot_mix);}
+                        if b.ss4.ss4_trace_guard_steps > 0 {crate::trap_view::extend_trace_guard(&mut def);}
                     }
                     if let Ok(sid)=std::env::var("A2_SESSION"){
                         if def["session"].is_object(){def["session"]["id"]=json!(sid);}

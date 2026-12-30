@@ -21,7 +21,22 @@ pub struct Arm {
     pub budgeted_steps: u64,
 }
 #[derive(Clone, Debug, Default, Serialize)]
+pub struct GuardCounts {
+    pub started: u64,
+    pub affected: u64,
+    pub vetoes: u64,
+    pub expired: u64,
+    pub returned: u64,
+    pub low: u64,
+    pub interrupted: u64,
+    #[serde(skip)]
+    pub history: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardCounts>,
     pub control: Arm,
     pub redirect: Arm,
     pub exploit: Arm,
@@ -79,6 +94,11 @@ impl Stats {
     }
 
     pub fn snapshot(&mut self, elapsed: f64) {
+        if let Some(g) = &mut self.guard {
+            let mut sample = json!(&*g);
+            sample["elapsed_s"] = json!(elapsed);
+            g.history.push(sample);
+        }
         let mut row = json!({"elapsed_s":elapsed,"time":crate::telemetry::now(),
             "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
@@ -263,7 +283,94 @@ mod online {
         depth: u8,
     }
     const MIX_LIMIT: u8 = 8;
+    struct Protection {
+        steps: u32,
+        log: File,
+        active: Vec<(i32, u64)>,
+    }
+
+    impl PendingMix {
+        fn trace_terms(&self) -> Vec<fmm::scheme::Term> {
+            self.injected.iter().flatten().copied()
+                .filter(|t| crate::ss4_mix::trace_one(t) && !self.isolated.contains(t))
+                .collect()
+        }
+    }
+
+    impl Protection {
+        fn collect(
+            &mut self,
+            gpu: &GpuSs4Search,
+            counts: &mut GuardCounts,
+            mixes: &HashMap<u32, PendingMix>,
+            events: &[Event],
+            end: u64,
+        ) -> Result<()> {
+            use fmm::ss4_gpu::GuardExit;
+            if self.active.is_empty() {
+                return Ok(());
+            }
+            let mut pending = Vec::new();
+            for (w, start) in self.active.drain(..) {
+                let mix = &mixes[&(w as u32)];
+                let status = gpu.trace_guard_status(w).map_err(anyhow::Error::msg)?;
+                ensure!(status.generation == mix.generation, "wrong trace guard generation");
+                match status.reason {
+                    GuardExit::Active => {
+                        pending.push((w, start));
+                        continue;
+                    }
+                    GuardExit::Expired => {
+                        ensure!(end - start >= u64::from(self.steps), "early guard expiry");
+                        counts.expired += 1;
+                    }
+                    GuardExit::E33 => {
+                        let event = events.iter().find(|e| e.walk == w as u32)
+                            .ok_or_else(|| anyhow::anyhow!("missing guarded E33 event"))?;
+                        let scheme = event.scheme().map_err(anyhow::Error::msg)?;
+                        ensure!(event.generation == mix.generation && event.step > start
+                            && event.step - start <= u64::from(self.steps)
+                            && mix.trace_terms().iter().any(|t| scheme.terms.contains(t)),
+                            "invalid guarded E33 return");
+                        counts.returned += 1;
+                    }
+                    GuardExit::LowRank => {
+                        ensure!(status.length <= 32, "invalid low-rank guard exit");
+                        counts.low += 1;
+                    }
+                    GuardExit::Reload | GuardExit::Replaced => counts.interrupted += 1,
+                }
+                counts.vetoes += u64::from(status.vetoes);
+                counts.affected += u64::from(status.vetoes > 0);
+                // Only an aligned launch boundary is a snapshot of expiry.
+                // A shorter guard can end before the device returns to the host.
+                let expiry = if status.reason == GuardExit::Expired
+                    && end - start == u64::from(self.steps)
+                {
+                    let scheme = gpu.current_scheme(w).map_err(anyhow::Error::msg)?;
+                    verify(&scheme)?;
+                    ensure!(scheme.rank() == status.length as usize
+                        && mix.trace_terms().iter().any(|t| scheme.terms.contains(t)),
+                        "trace guard lost all terms before expiry");
+                    Some(scheme.to_text("ss4-trace-expiry", "verified at the end of protection"))
+                } else {
+                    None
+                };
+                let row = json!({"walk":w,"generation":mix.generation,"launch_end":start,
+                    "read_at":end,"reason":format!("{:?}",status.reason),"length":status.length,
+                    "vetoes":status.vetoes,"terms":mix.trace_terms(),"expiry_scheme":expiry});
+                serde_json::to_writer(&mut self.log, &row)?;
+                writeln!(self.log)?;
+            }
+            self.active = pending;
+            ensure!(counts.started == counts.returned + counts.expired + counts.low
+                + counts.interrupted + self.active.len() as u64, "unbalanced trace guards");
+            Ok(())
+        }
+    }
+
     pub struct Router {
+        protection: Option<Protection>,
         link: bool,
         shift: ShiftMode,
         mix_rng: Option<StdRng>,
@@ -294,6 +401,7 @@ mod online {
             ensure!(!link || mix, "linked expansion requires pivot mixing");
             ensure!(!mix || detach, "mixing requires retained witnesses");
             Ok(Self {
+                protection: None,
                 link,
                 shift,
                 mix_rng: mix.then(|| StdRng::seed_from_u64(seed ^ 0xf21a_7734)),
@@ -314,6 +422,18 @@ mod online {
                 },
             })
         }
+        pub fn with_trace_guard(mut self, steps: u32, dir: &Path) -> Result<Self> {
+            if steps > 0 {
+                ensure!(steps <= 2048 && self.shift == ShiftMode::Half(3), "expected a 3+2 shift");
+                self.protection = Some(Protection {
+                    steps,
+                    log: File::create_new(dir.join("trace-guards.jsonl"))?,
+                    active: Vec::new(),
+                });
+            }
+            Ok(self)
+        }
+
         pub fn drain_retained(&mut self, out: &mut Vec<Scheme>) {
             if let Some(retained) = &mut self.retained {
                 out.append(&mut retained.pending);
@@ -421,6 +541,10 @@ mod online {
                 ensure!(os.len() == events.len(), "unaligned E34 origin buffer");
             }
             let mut stats = d.routing.take().unwrap();
+            if let Some(p) = &mut self.protection {
+                p.collect(gpu, stats.guard.get_or_insert_with(Default::default),
+                    &self.pending_mix, events, base + steps)?;
+            }
             let half = ((self.split.end - self.split.exploit) / 2) as u64;
             stats.control.budgeted_steps += half * steps;
             stats.redirect.budgeted_steps += half * steps;
@@ -695,10 +819,22 @@ mod online {
             if stats.detached_best != before {
                 self.retained.as_ref().unwrap().file.sync_data()?;
             }
-            d.routing = Some(stats);
             writer.flush()?;
             let refs: Vec<_> = replacements.iter().map(|(w, s)| (*w, s)).collect();
             gpu.replace_walks(&refs, true).map_err(anyhow::Error::msg)?;
+            if let Some(p) = &mut self.protection {
+                let g = stats.guard.as_mut().unwrap();
+                for (w, _) in refs {
+                    if let Some(m) = self.pending_mix.get(&(w as u32)) {
+                        gpu.arm_trace_guard(w, &m.trace_terms(), p.steps)
+                            .map_err(anyhow::Error::msg)?;
+                        p.active.push((w, base + steps));
+                        g.started += 1;
+                    }
+                }
+                ensure!(g.started == stats.mixed, "missing trace guard");
+            }
+            d.routing = Some(stats);
             Ok(())
         }
     }

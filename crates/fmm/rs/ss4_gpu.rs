@@ -236,6 +236,7 @@ unsafe extern "C" {
         n: i32,
         update_best: i32,
     ) -> i32;
+    fn fg_ss4_trace_guard(h: *mut c_void, w: i32, data: *mut u32, steps: u32) -> i32;
     fn fg_ss4_force_bridge_2to4(
         h: *mut c_void,
         walk_ids: *const i32,
@@ -276,6 +277,24 @@ pub fn gpu_orbit_lut() -> Result<[u8; 1024], String> {
         return Err(err());
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardExit {
+    Active,
+    Expired,
+    E33,
+    LowRank,
+    Reload,
+    Replaced,
+}
+
+pub struct GuardStatus {
+    pub generation: u32,
+    pub remaining: u32,
+    pub vetoes: u32,
+    pub reason: GuardExit,
+    pub length: u32,
 }
 
 pub struct GpuSs4Search {
@@ -557,6 +576,53 @@ impl GpuSs4Search {
             return Err(err());
         }
         Ok(())
+    }
+
+    /// Protect at least one of three exact trace-one terms across settled
+    /// moves until E33, length <=32, a generation change or the deadline.
+    pub fn arm_trace_guard(
+        &mut self,
+        w: i32,
+        terms: &[crate::scheme::Term],
+        steps: u32,
+    ) -> Result<(), String> {
+        self.check_walk(w)?;
+        if !self.route_c32 || terms.len() != 3 || !(1..=2048).contains(&steps) {
+            return Err("invalid SS4 trace guard configuration".into());
+        }
+        let current = self.current_scheme(w)?;
+        let mut data = [0u32; 9];
+        for (i, t) in terms.iter().enumerate() {
+            if current.rank() != 35 || !current.terms.contains(t) || terms[..i].contains(t)
+                || (t[2] & 0x8421).count_ones() % 2 != 1
+            {
+                return Err("expected distinct trace-one terms at length 35".into());
+            }
+            data[i * 3..i * 3 + 3].copy_from_slice(&t.map(|x| x as u32));
+        }
+        if unsafe { fg_ss4_trace_guard(self.h, w, data.as_mut_ptr(), steps) } != 0 {
+            return Err(err());
+        }
+        Ok(())
+    }
+
+    pub fn trace_guard_status(&self, w: i32) -> Result<GuardStatus, String> {
+        self.check_walk(w)?;
+        let mut data = [0u32; 5];
+        if unsafe { fg_ss4_trace_guard(self.h, w, data.as_mut_ptr(), 0) } != 0 {
+            return Err(err());
+        }
+        let [generation, remaining, vetoes, reason, length] = data;
+        let reason = match reason {
+            0 if remaining > 0 => GuardExit::Active,
+            1 => GuardExit::Expired,
+            2 => GuardExit::E33,
+            3 => GuardExit::LowRank,
+            4 => GuardExit::Reload,
+            5 => GuardExit::Replaced,
+            _ => return Err("invalid or unarmed SS4 trace guard".into()),
+        };
+        Ok(GuardStatus { generation, remaining, vetoes, reason, length })
     }
 
     pub fn replace_walks(

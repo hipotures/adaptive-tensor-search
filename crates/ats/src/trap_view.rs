@@ -654,6 +654,35 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
     }
 }
 
+pub fn extend_trace_guard(d: &mut Value) {
+    let ds = "ss4-trace-guard-v1";
+    let mut dims = vec![json!({"id":"elapsed_s","label":"Elapsed","type":"number","unit":"s","min":0})];
+    for (id, title, unit, fields) in [
+        ("guard-exits", "Protection of shifted trace-one terms", "Windows", vec![
+            ("started", "Started"), ("affected", "With a veto"), ("expired", "Expired"),
+            ("returned", "E33 under protection"), ("low", "Length ≤32"), ("interrupted", "Reset or replaced"),
+        ]),
+        ("guard-vetoes", "Moves rejected by trace protection", "Moves", vec![("vetoes", "Additional vetoes")]),
+    ] {
+        let mut lines = Vec::new();
+        for (field, label) in fields {
+            dims.push(json!({"id":field,"label":label,"type":"integer","domain":"discrete","min":0,"quantization":1}));
+            lines.push(json!({"name":label,"type":"line","datasetIndex":0,"step":"end","showSymbol":false,
+                "encode":{"x":"elapsed_s","y":field}}));
+        }
+        d["widgets"].as_array_mut().unwrap().push(json!({
+            "id":id,"kind":"chart","datasets":[ds],"title":title,
+            "description":"Redirect only. Vetoes count moves allowed by the elliptic rule. Counts update when each window closes.",
+            "option":{"xAxis":{"type":"value","name":"Elapsed (s)","min":0},
+            "yAxis":{"type":"value","name":unit,"min":0,"minInterval":1},"series":lines}
+        }));
+    }
+    d["datasets"].as_array_mut().unwrap().push(json!({"id":ds,"mode":"snapshot","dimensions":dims}));
+    d["layout"][0]["panels"].as_array_mut().unwrap().insert(2, json!({
+        "title":"Redirect · temporary protection","columns":2,"widgets":["guard-exits","guard-vetoes"]
+    }));
+}
+
 pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
     let mut out = Map::new();
     let last_occ = policy.trace.last().map(|s| &s.overall);
@@ -755,6 +784,9 @@ pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
     let d = &policy.discovery;
     if let Some(stats) = &d.routing {
         out.insert("ss4-classes-v2".into(), json!(&stats.history));
+        if let Some(g) = &stats.guard {
+            out.insert("ss4-trace-guard-v1".into(), json!(&g.history));
+        }
     }
     out.insert("ss4-flow-v1".into(), json!(&d.stream_rows));
     out.insert(
@@ -856,9 +888,12 @@ mod tests {
             "enter34":4,"down33":1,"down32":0,"down_target":0,"lost34":0,"up34":1,"reset34":1,
             "rejected":9,"injected":10,"continuous100":2,"lost_bridge":1,"reloaded":1,"hard_violations":0}));
         extend_routing(&mut def, true, true);
+        extend_trace_guard(&mut def);
         mv_protocol::validate_definition(&def).unwrap();
         let stats = pol.discovery.routing.get_or_insert_with(Default::default);
+        stats.guard = Some(Default::default());
         stats.snapshot(0.0);
+        stats.guard.as_mut().unwrap().started = 1;
         stats.control.classes = 4;
         stats.redirect.classes = 3;
         stats.classes = 5;
@@ -878,6 +913,8 @@ mod tests {
         stats.snapshot(30.0);
         let ds = datasets(&pol);
         assert_eq!(ds["ss4-classes-v2"][1]["classes"], 5);
+        assert_eq!(ds["ss4-trace-guard-v1"][0]["started"], 0);
+        assert_eq!(ds["ss4-trace-guard-v1"][1]["started"], 1);
         assert_eq!(ds["ss4-classes-v2"][1]["detached"], 3);
         assert_eq!(ds["ss4-classes-v2"][1]["blocked"], 0);
         assert_eq!(ds["ss4-classes-v2"][1]["soft_redirects"], 4);

@@ -808,6 +808,14 @@ mod publication_cli_tests{
         config.validate().unwrap();
         config.ss4_shift_trace_ones = 5;
         config.validate().unwrap();
+        assert_eq!(config.ss4_trace_guard_steps, 0);
+        config.ss4_trace_guard_steps = 2048;
+        assert!(config.validate().is_err());
+        config.ss4_shift_trace_ones = 3;
+        config.validate().unwrap();
+        config.ss4_trace_guard_steps = 2049;
+        assert!(config.validate().is_err());
+        config.ss4_trace_guard_steps = 0;
         config.ss4_shift_trace_ones = 6;
         assert!(config.validate().is_err());
         assert!(budget.run_dir.is_none());

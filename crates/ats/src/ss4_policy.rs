@@ -1044,6 +1044,10 @@ pub struct Ss4EscapeConfig {
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
     #[serde(default)]
     pub ss4_shift_trace_ones: u8,
+    /// After a 3+2 shift, preserve the last exact new trace-one term for up to N iterations.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=2048))]
+    #[serde(default)]
+    pub ss4_trace_guard_steps: u32,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1102,6 +1106,7 @@ impl Default for Ss4EscapeConfig {
             ss4_shift_core: false,
             ss4_half_shift: false,
             ss4_shift_trace_ones: 0,
+            ss4_trace_guard_steps: 0,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1119,6 +1124,11 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_trace_guard_steps > 2048
+            || (self.ss4_trace_guard_steps > 0 && self.ss4_shift_trace_ones != 3)
+        {
+            bail!("--ss4-trace-guard-steps requires a 3+2 half shift and at most 2048 iterations");
+        }
         if self.ss4_shift_trace_ones > 5 || (self.ss4_shift_trace_ones > 0 && !self.ss4_half_shift) {
             bail!("--ss4-shift-trace-ones must be 0..=5 and requires --ss4-half-shift when positive");
         }
