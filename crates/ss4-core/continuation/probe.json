@@ -1,0 +1,696 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "EXPID",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Resume nine projected parents",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 10,
+    "budget_s": 600
+  },
+  "title": "SS4 · DFS, alternate B and Nodus · v10.7",
+  "description": "Resume v10.6. Deep DFS on 26 recorded leaves, then up to two other directions per blocked prefix. Nodus checks the shortest viable list. A prefix requires one complete direction. Additional B and SAT successes can overlap. Models are local. Parent totals include one already closed. Work counters include replayed checkpoints.",
+  "datasets": [
+    {
+      "id": "metrics",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "front",
+          "label": "Deep DFS cuts / 26",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "fixed",
+          "label": "Old prefixes closed / 8",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Parents excluded / 9",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "gain",
+          "label": "New AB cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "left",
+          "label": "Still queued",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "resume",
+          "label": "Fresh prefixes tried",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "defer",
+          "label": "Deferred prefixes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "alt",
+          "label": "Prefixes retried",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "byalt",
+          "label": "Closed on alternate B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "checked",
+          "label": "Logical leaf checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "models",
+          "label": "Projected models",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "Nodus leaves",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "satcut",
+          "label": "Double UNSAT",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "SAT inconclusive",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "s",
+          "label": "Elapsed seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "gain",
+          "label": "New AB cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "alt",
+          "label": "Retried",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "SAT leaves",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "Inconclusive",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "matrix",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "a",
+          "label": "A image",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "n",
+          "label": "Unresolved B prefixes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "detail",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "phase",
+          "label": "Status",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "before",
+          "label": "Prior cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Excluded / 16384",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "gain",
+          "label": "New",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "left",
+          "label": "Queued",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "solved",
+          "label": "Recovered",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "alt",
+          "label": "Retried",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "byalt",
+          "label": "Alt closed",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "SAT",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "Unknown",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "defer",
+          "label": "Deferred",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "kind": "kpi",
+      "title": "Phase",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "phase",
+      "reduce": "last"
+    },
+    {
+      "id": "front",
+      "kind": "kpi",
+      "title": "Deep DFS cuts / 26",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "front",
+      "reduce": "last"
+    },
+    {
+      "id": "fixed",
+      "kind": "kpi",
+      "title": "Old prefixes closed / 8",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "fixed",
+      "reduce": "last"
+    },
+    {
+      "id": "closed",
+      "kind": "kpi",
+      "title": "Parents excluded / 9",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "closed",
+      "reduce": "last"
+    },
+    {
+      "id": "gain",
+      "kind": "kpi",
+      "title": "New AB cuts",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "gain",
+      "reduce": "last"
+    },
+    {
+      "id": "left",
+      "kind": "kpi",
+      "title": "Still queued",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "left",
+      "reduce": "last"
+    },
+    {
+      "id": "resume",
+      "kind": "kpi",
+      "title": "Fresh prefixes tried",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "resume",
+      "reduce": "last"
+    },
+    {
+      "id": "defer",
+      "kind": "kpi",
+      "title": "Deferred prefixes",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "defer",
+      "reduce": "last"
+    },
+    {
+      "id": "alt",
+      "kind": "kpi",
+      "title": "Prefixes retried",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "alt",
+      "reduce": "last"
+    },
+    {
+      "id": "byalt",
+      "kind": "kpi",
+      "title": "Closed on alternate B",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "byalt",
+      "reduce": "last"
+    },
+    {
+      "id": "checked",
+      "kind": "kpi",
+      "title": "Logical leaf checks",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "checked",
+      "reduce": "last"
+    },
+    {
+      "id": "models",
+      "kind": "kpi",
+      "title": "Projected models",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "models",
+      "reduce": "last"
+    },
+    {
+      "id": "sat",
+      "kind": "kpi",
+      "title": "Nodus leaves",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "sat",
+      "reduce": "last"
+    },
+    {
+      "id": "satcut",
+      "kind": "kpi",
+      "title": "Double UNSAT",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "satcut",
+      "reduce": "last"
+    },
+    {
+      "id": "unknown",
+      "kind": "kpi",
+      "title": "SAT inconclusive",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "unknown",
+      "reduce": "last"
+    },
+    {
+      "id": "s",
+      "kind": "kpi",
+      "title": "Elapsed seconds",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "s",
+      "reduce": "last"
+    },
+    {
+      "id": "atlas",
+      "title": "Unresolved prefixes by A image · lower is better",
+      "kind": "chart",
+      "datasets": [
+        "matrix"
+      ],
+      "option": {
+        "grid": {
+          "bottom": 75
+        },
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "category"
+        },
+        "visualMap": {
+          "dimension": 2,
+          "min": 0,
+          "max": 512,
+          "orient": "horizontal",
+          "left": "center",
+          "bottom": 0
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "a",
+              "y": "parent",
+              "value": "n"
+            },
+            "label": {
+              "show": false
+            },
+            "progressive": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "parents",
+      "kind": "table",
+      "title": "Coverage by parent · incomplete covers remain open",
+      "datasets": [
+        "detail"
+      ]
+    },
+    {
+      "id": "coverage",
+      "title": "AB decisions since v10.6",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "New cuts",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "gain"
+            },
+            "showSymbol": false,
+            "step": "end"
+          },
+          {
+            "name": "Retry",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "alt"
+            },
+            "showSymbol": false,
+            "step": "end"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nodus",
+      "title": "Nodus fallback",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Leaves",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "sat"
+            },
+            "showSymbol": false,
+            "step": "end"
+          },
+          {
+            "name": "Inconclusive",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "unknown"
+            },
+            "showSymbol": false,
+            "step": "end"
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "SS4 · Level 7 · target 20 per pivot",
+      "panels": [
+        {
+          "title": "Recovery and continuation",
+          "columns": 4,
+          "widgets": [
+            "phase",
+            "front",
+            "fixed",
+            "closed",
+            "gain",
+            "left",
+            "resume",
+            "defer",
+            "alt",
+            "byalt",
+            "checked",
+            "models",
+            "sat",
+            "satcut",
+            "unknown",
+            "s"
+          ]
+        },
+        {
+          "title": "Three orbits",
+          "columns": 1,
+          "widgets": [
+            "parents",
+            "atlas"
+          ]
+        },
+        {
+          "title": "Decisions",
+          "columns": 2,
+          "widgets": [
+            "coverage",
+            "nodus"
+          ]
+        }
+      ]
+    }
+  ]
+}

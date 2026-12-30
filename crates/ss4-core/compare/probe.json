@@ -1,0 +1,348 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "EXPID",
+  "version": 1,
+  "title": "SS4 · Mixed projections and quotient replay",
+  "description": "Same 40 anchors and equal child counts. A covers all images. Mixed tests a disjoint sample after choosing directions on four pilot images per candidate. Only complete covers can exclude an anchor. A verified model concerns a child alone. The node budget is 4096 per image.",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Matched projection study",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 15
+  },
+  "datasets": [
+    {
+      "id": "summary",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "checked",
+          "label": "Children visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "Verified child models",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "negative",
+          "label": "Plans excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "Node limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "reasons",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "group",
+          "label": "Projection",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "plans",
+          "label": "Plans evaluated",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "visited",
+          "label": "Visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cover",
+          "label": "Verified covers",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "bound",
+          "label": "Bound cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "excluded",
+          "label": "Quotient cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "nodes",
+          "label": "Node limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "light",
+          "label": "Light labels",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "dims",
+          "label": "Size limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "gap",
+          "label": "Deficit limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Plans excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unavailable",
+          "label": "Incomplete cut",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "title": "Phase",
+      "field": "phase",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "checked",
+      "title": "Children visited",
+      "field": "checked",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "sat",
+      "title": "Verified child models",
+      "field": "sat",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "negative",
+      "title": "Plans excluded",
+      "field": "negative",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "unknown",
+      "title": "Node limit",
+      "field": "unknown",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "plot",
+      "title": "Child decisions by projection size",
+      "kind": "chart",
+      "datasets": [
+        "reasons"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Verified covers",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "cover"
+            }
+          },
+          {
+            "name": "Bound cuts",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "bound"
+            }
+          },
+          {
+            "name": "Quotient cuts",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "excluded"
+            }
+          },
+          {
+            "name": "Node limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "nodes"
+            }
+          },
+          {
+            "name": "Light labels",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "light"
+            }
+          },
+          {
+            "name": "Size limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "dims"
+            }
+          },
+          {
+            "name": "Deficit limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "gap"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "counts",
+      "kind": "table",
+      "title": "Complete accounting",
+      "datasets": [
+        "reasons"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Projected tensors only",
+      "panels": [
+        {
+          "title": "Paired comparison",
+          "columns": 3,
+          "widgets": [
+            "phase",
+            "checked",
+            "sat",
+            "negative",
+            "unknown"
+          ]
+        },
+        {
+          "title": "Algebraic screening",
+          "columns": 1,
+          "widgets": [
+            "plot",
+            "counts"
+          ]
+        }
+      ]
+    }
+  ]
+}

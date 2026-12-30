@@ -1,0 +1,52 @@
+# SS4 core search over F₂
+
+The hybrid search fixes selected triples in a reference decomposition of the product of two symmetric 4 × 4 matrices. It looks for a decomposition with at most 31 terms. The diagnostic binaries replay individual projection trees. A projected model blocks an exclusion in that direction. Only a verified decomposition of the original tensor can establish an upper bound. An open search or a solver timeout cannot establish a lower bound.
+
+## Build and test
+
+This is a standalone Cargo workspace so the rest of ATS builds without Nodus. Place the Nodus checkout next to adaptive-tensor-search. The supported revision is in [nodus.rev](nodus.rev). The F₂ SAT encoder, centroid, Koszul bounds, mixed substitutions and bounded quotient search belong to Nodus. SS4 selection, replay, diagnostics and the CUDA scheduler live here. Edit these sources directly. Prepared jobs contain immutable snapshots.
+
+From this directory on Linux with Rust 2024 support and Node.js 22 or later, run
+
+```bash
+git -C ../../../nodus rev-parse HEAD
+cat nodus.rev
+cargo test --locked
+(cd reference && node verify-tables.mjs)
+cargo build --release --locked --bins
+```
+
+With a CUDA host, set CUDA_HOME and optionally FMM_PREBUILT_GPU_LIB to an archive built from the same FMM revision. Run
+
+```bash
+cargo test --locked --features gpu --bin ss4-hybrid
+cargo build --release --locked --features gpu --bin ss4-hybrid
+```
+
+## Stages
+
+| Executable | Input | Purpose |
+| --- | --- | --- |
+| ss4-hybrid | Embedded v9 tables or a stopped hybrid job | Run parallel Nodus partitions, pivot DFS and CUDA walks on unprojected residuals. |
+| ss4-diag | Hybrid reductions | Replay the v10.3 sample and classify unresolved children. |
+| ss4-compare | Diagnostic baseline | Compare one-mode and mixed projections on the same parents (v10.4). |
+| ss4-adaptive | Mixed children | Price the DFS cap and cover one AB grid with conditional B cuts (v10.5). |
+| ss4-sample | Adaptive policy and mixed plans | Select nine parents across three orbits and record unfinished branches (v10.6). |
+| ss4-continuation | Sample maps, sealed chunks and audit | Retry saved leaves, try other B directions, then check sparse survivors with Nodus (v10.7). |
+
+The later stages replay the specific v10 experiments. They check cohort sizes and the calibrated policy. A different sample or a different number of unfinished leaves may require a new experiment definition. The 26 saved leaves are restarted at their roots. Each prefix requires a complete exclusion in one direction. Never combine partial exclusions from different directions. Dual SAT encodings are computational checks without proof certificates.
+
+The archived v9 input is represented by four small tables and the complement of the 12,137 open pivot indices. The reference check verifies all 1,600 coefficients, the release counts and the digest of the original sorted lists. It does not rerun past exclusions. The v9 reference implementation is under src/prior. Raw logs, checkpoints, compiled artifacts, credentials and historical run directories remain outside Git.
+
+## Prepare a job
+
+Use a clean checkout of both pinned sources, cached Cargo dependencies, Visualis and jq. Build mv-protocol in the ATS release directory for the additional compatibility check. Preparation writes a fresh directory under work/ss4-core/runs, or under SS4_RUNS if set. It builds from Git archives, checks prior manifests, runs an isolated fixture and validates its Visualis files. The hybrid fixture uses the GPU. Preparation never submits a campaign.
+
+```bash
+./prepare.sh hybrid
+./prepare.sh continuation /absolute/path/to/completed-sample-job
+```
+
+Each CPU stage takes its immediate predecessor directory. Keep the parent path recorded by the adaptive job accessible for sample preparation. The continuation also uses the sample's isolated fixture. For a cooperative hybrid stop, pass the stopped job directory after hybrid. The hybrid clock includes the time already spent in the parent. Use a new directory for every run. Submit only an authorized prepared directory through Agent Angel with the generated memo.md, session-id and bash ./worker.sh. The hybrid stage requires gpu-session. Diagnostics use cpu-strict. The adaptive, sample and continuation workers use the original 12-core CPU affinity on the experiment host.
+
+After completion, check inputs.sha256 and results.sha256 with sha256sum -c from the job directory. Run node audit.mjs there. The additional sample/inspect-v106.mjs and continuation/inspect-v107.mjs scripts write versioned frontier summaries when run from the corresponding completed job. Never edit the job's source, parent data or checkpoints in place.

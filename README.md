@@ -2,6 +2,8 @@
 
 Research platform for adaptive, learning-driven flip-graph search. The tensor rank problems are real mathematical search targets, while the primary research question is whether adaptive policies improve verified rank reduction per unit of compute.
 
+For the SS4 hybrid search, Nodus setup and projection diagnostics through v10.7, see [SS4 core](crates/ss4-core/README.md).
+
 ## Build and first run (Linux / RTX 4090)
 
 Requires a current stable Rust toolchain (Rust 2024 support), a working NVIDIA driver, the CUDA toolkit with nvcc and a compatible C++ host compiler. No Python or LLM is required.

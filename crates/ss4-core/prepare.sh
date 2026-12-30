@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Prepare and test one sealed run directory. Never submit automatically.
+set -euo pipefail
+umask 077
+here=$(realpath "$(dirname "$0")")
+ats=$(realpath "$here/../..")
+nodus=$(realpath "$ats/../nodus")
+stage=${1:-}
+case "$stage" in
+    hybrid) [[ $# == 1 || $# == 2 ]] ;;
+    diag|compare|adaptive|sample|continuation) [[ $# == 2 ]] ;;
+    *) echo "Usage: $0 hybrid [stopped-job] | {diag|compare|adaptive|sample|continuation} previous-job" >&2; exit 64 ;;
+esac
+verify() (
+    cd "$1"
+    sha256sum --quiet -c inputs.sha256
+    sha256sum --quiet -c results.sha256
+)
+if [[ $# == 2 ]]; then
+    prev=$(realpath "$2")
+    verify "$prev"
+fi
+rev=$(cat "$here/nodus.rev")
+[[ $(git -C "$nodus" rev-parse HEAD) == "$rev" ]] || { echo "Check out Nodus $rev" >&2; exit 1; }
+for dir in "$here" "$nodus" "$ats/crates/fmm"; do
+    [[ -z $(git -C "$dir" status --porcelain -- .) ]] || { echo "Commit changes in $dir before preparing" >&2; exit 1; }
+done
+root=${SS4_RUNS:-"$ats/work/ss4-core/runs"}
+mkdir -p "$root"
+job=$(mktemp -d "$(realpath "$root")/ss4-$stage-XXXXXXXX")
+echo "Preparing $job"
+cd "$job"
+basename "$job" >session-id
+echo "$stage" >stage
+echo "${prev:-fresh}" >parent
+mkdir -p source/{ats,nodus} isolated/spool
+git -C "$ats" archive HEAD crates/ss4-core crates/fmm | tar -x -C source/ats
+git -C "$nodus" archive "$rev" src Cargo.toml Cargo.lock README.md LICENSE | tar -x -C source/nodus
+pkg="$job/source/ats/crates/ss4-core"
+cp "$pkg/worker.sh" "$pkg/$stage/audit.mjs" .
+features=()
+case "$stage" in
+    hybrid)
+        features=(--features gpu)
+        if [[ -n ${prev:-} ]]; then
+            [[ $(cat "$prev/results/exit-code") == 75 && ! -e "$prev/results/witness.json" ]]
+            (cd "$prev"; node "$pkg/hybrid/audit.mjs")
+            cp "$prev/results/state.bin" resume.bin
+            if [[ -s "$prev/results/starts.jsonl" ]]; then cp "$prev/results/starts.jsonl" previous-starts.jsonl; fi
+        fi
+        ;;
+    diag) cp "$prev/results/reductions.json" . ;;
+    compare)
+        cp "$prev/results/selected.json" .
+        cp "$prev/results/children.jsonl" baseline.jsonl
+        ;;
+    adaptive) cp "$prev/results/children.jsonl" baseline.jsonl ;;
+    sample)
+        mix=$(cat "$prev/parent")
+        verify "$mix"
+        cp "$prev/results/policy.json" "$mix/results/plans.json" "$prev/baseline.jsonl" .
+        node "$pkg/sample/select.mjs"
+        ;;
+    continuation)
+        (cd "$prev"; node "$pkg/sample/audit.mjs" | cmp - results/audit.json)
+        cp -r "$prev/results" seed
+        cp -r "$prev/isolated/results" isolated/seed
+        cp "$prev/isolated/audit.json" isolated/seed/
+        if [[ -f "$prev/frontier-v106.json" ]]; then
+            cp "$prev/frontier-v106.json" frontier.json
+        else
+            node "$pkg/continuation/frontier.mjs" --generate
+        fi
+        node "$pkg/continuation/frontier.mjs"
+        (cd isolated; node "$pkg/continuation/frontier.mjs" --generate)
+        ;;
+esac
+export RUSTFLAGS='-C target-cpu=native'
+export CARGO_TARGET_DIR="$here/target/snapshot"
+{
+    git -C "$ats" rev-parse HEAD
+    echo "$rev"
+    rustc -vV; cargo -V; echo "$RUSTFLAGS"
+    grep -m1 'model name' /proc/cpuinfo
+    if [[ $stage == hybrid ]]; then
+        nvidia-smi --query-gpu=name,driver_version --format=csv
+        if [[ -n ${FMM_PREBUILT_GPU_LIB:-} ]]; then sha256sum "$FMM_PREBUILT_GPU_LIB"; fi
+    fi
+} >provenance.txt
+(cd "$pkg/reference"; node verify-tables.mjs)
+(cd "$pkg"; cargo build --offline --locked --release "${features[@]}" --bin "ss4-$stage")
+cp "$CARGO_TARGET_DIR/release/ss4-$stage" checker
+if [[ -f resume.bin ]]; then ./checker --inspect resume.bin; fi
+if [[ $stage == continuation ]]; then ./checker --validate-only; fi
+for f in reductions.json baseline.jsonl selected.json policy.json sample.json; do
+    if [[ -f $f ]]; then cp "$f" isolated/; fi
+done
+(
+    cd isolated
+    unset A2_RUN_ID A2_SESSION
+    VISUALIS_SPOOL="$PWD/spool" ../checker --fixture >preflight.log
+    node ../audit.mjs --fixture >audit.json
+    visualis validate --check-layout spool/*/definitions/*.json spool/*/pending/*.json
+    if [[ -x "$ats/target/release/mv-protocol" ]]; then
+        jq 'del(.run)' spool/*/definitions/*.json > compat.json
+        "$ats/target/release/mv-protocol" compat.json spool/*/pending/*.json
+    fi
+)
+cat >memo.md <<MEMO
+SS4 over F2, $stage. Check the A2 receipt, acknowledge the wake and verify inputs.sha256 and results.sha256 from this directory. Check stderr, Visualis and results/summary.json. Run node audit.mjs on completion. Review the stage description in source/ats/crates/ss4-core/README.md. Report limits separately from exclusions. A projected model is local. No publication or automatic extension.
+MEMO
+find . -type f ! -path './isolated/*' ! -name inputs.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >inputs.sha256
+echo "Prepared $job"

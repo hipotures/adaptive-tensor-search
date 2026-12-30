@@ -1,0 +1,331 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "EXPID",
+  "version": 1,
+  "title": "SS4 · Projection diagnostics · v10.3",
+  "description": "Full replay of 20 plans per group sampled across three orbits. A verified child cover only describes its projection. Light labels indicate a structural fallback, separate from the 4096-node limit. Unresolved SAT includes unconfirmed negatives.",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Nodus projection checks",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "budget_s": 300,
+    "cadence_s": 15
+  },
+  "datasets": [
+    {
+      "id": "summary",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "checked",
+          "label": "SAT probes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat",
+          "label": "SAT verified",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "negative",
+          "label": "Double UNSAT",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unknown",
+          "label": "Unresolved",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "reasons",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "group",
+          "label": "Projection",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "plans",
+          "label": "Full plans",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "visited",
+          "label": "Visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cover",
+          "label": "Verified covers",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "bound",
+          "label": "Bound cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "excluded",
+          "label": "Quotient cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "nodes",
+          "label": "Node limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "light",
+          "label": "Light labels",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "dims",
+          "label": "Size limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "gap",
+          "label": "Deficit limit",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "title": "Phase",
+      "field": "phase",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "checked",
+      "title": "SAT probes",
+      "field": "checked",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "sat",
+      "title": "SAT verified",
+      "field": "sat",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "negative",
+      "title": "Double UNSAT",
+      "field": "negative",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "unknown",
+      "title": "Unresolved",
+      "field": "unknown",
+      "kind": "kpi",
+      "datasets": [
+        "summary"
+      ],
+      "reduce": "last"
+    },
+    {
+      "id": "plot",
+      "title": "Child decisions by projection size",
+      "kind": "chart",
+      "datasets": [
+        "reasons"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Verified covers",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "cover"
+            }
+          },
+          {
+            "name": "Bound cuts",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "bound"
+            }
+          },
+          {
+            "name": "Quotient cuts",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "excluded"
+            }
+          },
+          {
+            "name": "Node limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "nodes"
+            }
+          },
+          {
+            "name": "Light labels",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "light"
+            }
+          },
+          {
+            "name": "Size limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "dims"
+            }
+          },
+          {
+            "name": "Deficit limit",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "group",
+              "y": "gap"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "counts",
+      "kind": "table",
+      "title": "Complete accounting",
+      "datasets": [
+        "reasons"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Projected tensors only",
+      "panels": [
+        {
+          "title": "Nodus checks",
+          "columns": 3,
+          "widgets": [
+            "phase",
+            "checked",
+            "sat",
+            "negative",
+            "unknown"
+          ]
+        },
+        {
+          "title": "Algebraic screening",
+          "columns": 1,
+          "widgets": [
+            "plot",
+            "counts"
+          ]
+        }
+      ]
+    }
+  ]
+}

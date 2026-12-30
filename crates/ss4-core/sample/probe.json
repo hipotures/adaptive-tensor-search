@@ -1,0 +1,574 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "EXPID",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Mixed projection sample",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 10,
+    "budget_s": 600
+  },
+  "title": "SS4 · Nine projected parents · v10.6",
+  "description": "Three orbits, each sampled at the minimum, median and maximum number of historical cutoffs among remaining v10.4 pairs. One plan per parent. A model or limit leaves the parent open. Only 16384 exclusions close it. Times include checkpoint IO and omit time spent on other parents. A partial run keeps unfinished branches open.",
+  "datasets": [
+    {
+      "id": "metrics",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "finished",
+          "label": "Decided or stopped / 9",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Parents excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "open",
+          "label": "Stopped without exclusion",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ab",
+          "label": "AB visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "AB excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "b",
+          "label": "Additional B images",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "s",
+          "label": "Elapsed seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ab",
+          "label": "Visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "b",
+          "label": "Conditional B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "matrix",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "a",
+          "label": "A image",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "n",
+          "label": "B continuations",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "detail",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "parent",
+          "label": "Orbit and pivot",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "band",
+          "label": "Stratum",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "pilot",
+          "label": "Prior limits / 256",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "phase",
+          "label": "Status",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "ab",
+          "label": "AB visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "extra",
+          "label": "Need B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sub",
+          "label": "Closed via B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Excluded / 16384",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "b",
+          "label": "B images",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ms",
+          "label": "Work (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "kind": "kpi",
+      "title": "Phase",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "phase",
+      "reduce": "last"
+    },
+    {
+      "id": "finished",
+      "kind": "kpi",
+      "title": "Decided or stopped / 9",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "finished",
+      "reduce": "last"
+    },
+    {
+      "id": "closed",
+      "kind": "kpi",
+      "title": "Parents excluded",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "closed",
+      "reduce": "last"
+    },
+    {
+      "id": "open",
+      "kind": "kpi",
+      "title": "Stopped without exclusion",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "open",
+      "reduce": "last"
+    },
+    {
+      "id": "ab",
+      "kind": "kpi",
+      "title": "AB visited",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "ab",
+      "reduce": "last"
+    },
+    {
+      "id": "cuts",
+      "kind": "kpi",
+      "title": "AB excluded",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "cuts",
+      "reduce": "last"
+    },
+    {
+      "id": "b",
+      "kind": "kpi",
+      "title": "Additional B images",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "b",
+      "reduce": "last"
+    },
+    {
+      "id": "s",
+      "kind": "kpi",
+      "title": "Elapsed seconds",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "s",
+      "reduce": "last"
+    },
+    {
+      "id": "atlas",
+      "title": "Prefixes requiring extra B · per A image · up to 512",
+      "kind": "chart",
+      "datasets": [
+        "matrix"
+      ],
+      "option": {
+        "grid": {
+          "bottom": 75
+        },
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "category"
+        },
+        "visualMap": {
+          "dimension": 2,
+          "min": 0,
+          "max": 512,
+          "orient": "horizontal",
+          "left": "center",
+          "bottom": 0
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "a",
+              "y": "parent",
+              "value": "n"
+            },
+            "label": {
+              "show": false
+            },
+            "progressive": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "parents",
+      "kind": "table",
+      "title": "Parent decisions · one mixed plan per pivot",
+      "datasets": [
+        "detail"
+      ]
+    },
+    {
+      "id": "coverage",
+      "title": "AB coverage",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Visited",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "ab"
+            },
+            "showSymbol": false,
+            "step": "end"
+          },
+          {
+            "name": "Excluded",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "cuts"
+            },
+            "showSymbol": false,
+            "step": "end"
+          }
+        ]
+      }
+    },
+    {
+      "id": "extra",
+      "title": "Conditional B work",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Images",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "b"
+            },
+            "showSymbol": false,
+            "step": "end"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pressure",
+      "title": "AB prefixes needing B",
+      "kind": "chart",
+      "datasets": [
+        "detail"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category",
+          "axisLabel": {
+            "rotate": 35,
+            "interval": 0
+          }
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Requested",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "parent",
+              "y": "extra"
+            }
+          },
+          {
+            "name": "Closed via B",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "parent",
+              "y": "sub"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "work",
+      "title": "Active time per parent (ms)",
+      "kind": "chart",
+      "datasets": [
+        "detail"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category",
+          "axisLabel": {
+            "rotate": 35,
+            "interval": 0
+          }
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Work",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "parent",
+              "y": "ms"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "SS4 · Level 7 · target 20 per pivot",
+      "panels": [
+        {
+          "title": "Progress",
+          "columns": 4,
+          "widgets": [
+            "phase",
+            "finished",
+            "closed",
+            "open",
+            "ab",
+            "cuts",
+            "b",
+            "s"
+          ]
+        },
+        {
+          "title": "Three orbits",
+          "columns": 1,
+          "widgets": [
+            "parents",
+            "atlas"
+          ]
+        },
+        {
+          "title": "Coverage and cost",
+          "columns": 2,
+          "widgets": [
+            "coverage",
+            "extra",
+            "pressure",
+            "work"
+          ]
+        }
+      ]
+    }
+  ]
+}

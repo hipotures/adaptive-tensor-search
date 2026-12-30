@@ -1,0 +1,1000 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "EXPID",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · Adaptive reduction tree",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 10,
+    "budget_s": 600
+  },
+  "title": "SS4 · Adaptive reduction tree · v10.5",
+  "description": "F₂ · orbit 0123467 · pivot 3266. AB has 16384 images at target 18. Additional B applies only to unresolved images at target 17. Finishing an image does not imply exclusion. A child model cannot establish the rank of the parent. Calibration uses 951 v10.4 cases. Unique checks include calibration. Saved B images are final only. H lower bounds are censored as soon as the filter cannot exclude.",
+  "datasets": [
+    {
+      "id": "metrics",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "finished",
+          "label": "Finished AB paths",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Excluded AB paths",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ab",
+          "label": "AB visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "b",
+          "label": "B images",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "limit",
+          "label": "AB node cap",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "late",
+          "label": "Extra calibration cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "unique",
+          "label": "Unique checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "hits",
+          "label": "Cache hits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "saved",
+          "label": "Final B images saved",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "eta",
+          "label": "Remaining estimate",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "time",
+          "label": "Elapsed seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "done",
+          "label": "Finished",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "closed",
+          "label": "Excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ab",
+          "label": "AB visited",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "matrix",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "b",
+          "label": "B image",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "a",
+          "label": "A image",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "s",
+          "label": "State",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "hist",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "bucket",
+          "label": "dim H",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "exact",
+          "label": "Exact",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "lower",
+          "label": "At least",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "dfs",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Stage",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "band",
+          "label": "Nodes",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "jobs",
+          "label": "Checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "ms",
+          "label": "Quotient worker time (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "filters",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "filter",
+          "label": "Filter",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "ab",
+          "label": "AB",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "child",
+          "label": "Conditional B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "times",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "filter",
+          "label": "Filter",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "ab",
+          "label": "AB",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "child",
+          "label": "Conditional B",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "links",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Branch",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "waiting",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Branch",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "solved",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Branch",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "models",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Branch",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "kind": "kpi",
+      "title": "Phase",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "phase",
+      "reduce": "last"
+    },
+    {
+      "id": "finished",
+      "kind": "kpi",
+      "title": "Finished AB paths",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "finished",
+      "reduce": "last"
+    },
+    {
+      "id": "closed",
+      "kind": "kpi",
+      "title": "Excluded AB paths",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "closed",
+      "reduce": "last"
+    },
+    {
+      "id": "ab",
+      "kind": "kpi",
+      "title": "AB visited",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "ab",
+      "reduce": "last"
+    },
+    {
+      "id": "b",
+      "kind": "kpi",
+      "title": "B images",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "b",
+      "reduce": "last"
+    },
+    {
+      "id": "limit",
+      "kind": "kpi",
+      "title": "AB node cap",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "limit",
+      "reduce": "last"
+    },
+    {
+      "id": "late",
+      "kind": "kpi",
+      "title": "Extra calibration cuts",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "late",
+      "reduce": "last"
+    },
+    {
+      "id": "unique",
+      "kind": "kpi",
+      "title": "Unique checks",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "unique",
+      "reduce": "last"
+    },
+    {
+      "id": "hits",
+      "kind": "kpi",
+      "title": "Cache hits",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "hits",
+      "reduce": "last"
+    },
+    {
+      "id": "saved",
+      "kind": "kpi",
+      "title": "Final B images saved",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "saved",
+      "reduce": "last"
+    },
+    {
+      "id": "eta",
+      "kind": "kpi",
+      "title": "Remaining estimate",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "eta",
+      "reduce": "last"
+    },
+    {
+      "id": "time",
+      "kind": "kpi",
+      "title": "Elapsed seconds",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "time",
+      "reduce": "last"
+    },
+    {
+      "id": "tracePlot",
+      "title": "Full coverage · 16384 required",
+      "kind": "chart",
+      "datasets": [
+        "trace"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Visited",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "ab"
+            },
+            "showSymbol": false,
+            "step": "end"
+          },
+          {
+            "name": "Finished",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "done"
+            },
+            "showSymbol": false,
+            "step": "end"
+          },
+          {
+            "name": "Excluded",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "closed"
+            },
+            "showSymbol": false,
+            "step": "end"
+          }
+        ]
+      }
+    },
+    {
+      "id": "histPlot",
+      "title": "Dimension of H · main search",
+      "kind": "chart",
+      "datasets": [
+        "hist"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Exact",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "bucket",
+              "y": "exact"
+            }
+          },
+          {
+            "name": "At least",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "bucket",
+              "y": "lower"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "filtersPlot",
+      "title": "Decisions by filter · logical images",
+      "kind": "chart",
+      "datasets": [
+        "filters"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "AB",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "filter",
+              "y": "ab"
+            }
+          },
+          {
+            "name": "Conditional B",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "filter",
+              "y": "child"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "timesPlot",
+      "title": "Worker time by method (ms)",
+      "kind": "chart",
+      "datasets": [
+        "times"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "AB",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "filter",
+              "y": "ab"
+            }
+          },
+          {
+            "name": "Conditional B",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "filter",
+              "y": "child"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tree",
+      "title": "Last five AB prefixes · aggregated B outcomes",
+      "kind": "chart",
+      "datasets": [
+        "links",
+        "waiting",
+        "solved",
+        "models"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "min": 0,
+          "max": 100,
+          "show": false
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "Depth",
+          "minInterval": 1,
+          "inverse": true
+        },
+        "series": [
+          {
+            "name": "Edges",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "line",
+            "silent": true,
+            "showSymbol": false,
+            "lineStyle": {
+              "width": 1,
+              "opacity": 0.5
+            }
+          },
+          {
+            "name": "Root or unresolved",
+            "datasetIndex": 1,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "circle",
+            "symbolSize": 14
+          },
+          {
+            "name": "Excluded",
+            "datasetIndex": 2,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "rect",
+            "symbolSize": 13
+          },
+          {
+            "name": "Model",
+            "datasetIndex": 3,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "diamond",
+            "symbolSize": 10
+          }
+        ]
+      }
+    },
+    {
+      "id": "work",
+      "kind": "table",
+      "title": "Quotient DFS · unique checks only",
+      "datasets": [
+        "dfs"
+      ]
+    },
+    {
+      "id": "atlas",
+      "title": "AB · 32 × 512 images · A rows, B columns",
+      "kind": "chart",
+      "datasets": [
+        "matrix"
+      ],
+      "option": {
+        "grid": {
+          "bottom": 78
+        },
+        "xAxis": {
+          "type": "category",
+          "axisLabel": {
+            "interval": 31
+          }
+        },
+        "yAxis": {
+          "type": "category",
+          "axisLabel": {
+            "interval": 1
+          }
+        },
+        "visualMap": {
+          "type": "piecewise",
+          "dimension": 2,
+          "orient": "horizontal",
+          "left": "center",
+          "bottom": 0,
+          "itemGap": 12,
+          "selectedMode": false,
+          "pieces": [
+            {
+              "label": "Pending",
+              "value": 0
+            },
+            {
+              "label": "H / rank",
+              "value": 1
+            },
+            {
+              "label": "Koszul",
+              "value": 2
+            },
+            {
+              "label": "Centroid",
+              "value": 3
+            },
+            {
+              "label": "Quotient",
+              "value": 4
+            },
+            {
+              "label": "AB model",
+              "value": 5
+            },
+            {
+              "label": "B closed",
+              "value": 6
+            },
+            {
+              "label": "B pending",
+              "value": 7
+            },
+            {
+              "label": "Open",
+              "value": 8
+            },
+            {
+              "label": "B model",
+              "value": 9
+            }
+          ]
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "b",
+              "y": "a",
+              "value": "s"
+            },
+            "label": {
+              "show": false
+            },
+            "emphasis": {
+              "label": {
+                "show": false
+              }
+            },
+            "progressive": 0
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "0123467 · 3266 · target 20",
+      "panels": [
+        {
+          "title": "Progress",
+          "columns": 4,
+          "widgets": [
+            "phase",
+            "finished",
+            "closed",
+            "ab",
+            "b",
+            "limit",
+            "late",
+            "unique",
+            "hits",
+            "saved",
+            "eta",
+            "time"
+          ]
+        },
+        {
+          "title": "AB projections",
+          "columns": 1,
+          "widgets": [
+            "atlas"
+          ]
+        },
+        {
+          "title": "Adaptive frontier",
+          "columns": 1,
+          "widgets": [
+            "tree"
+          ]
+        },
+        {
+          "title": "Progress and diagnostics",
+          "columns": 2,
+          "widgets": [
+            "tracePlot",
+            "histPlot",
+            "filtersPlot",
+            "timesPlot"
+          ]
+        },
+        {
+          "title": "Calibration and DFS budgets",
+          "columns": 1,
+          "widgets": [
+            "work"
+          ]
+        }
+      ]
+    }
+  ]
+}

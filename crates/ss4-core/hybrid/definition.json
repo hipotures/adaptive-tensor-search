@@ -1,0 +1,1955 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "EXPID",
+  "version": 1,
+  "title": "SS4 · F₂ · GPU flips + Nodus · v10.3",
+  "description": "A profile counts the retained designated triples in four groups. All open masks are unresolved, including timeouts. Zero open masks unlocks the next level. Pivot and SAT trees cover the same orbits. A smaller projection alone cannot stop search. CUDA searches verified residuals alongside CPU enumeration and SAT. SAT and pivot labels indicate starting guidance. Later flips are unconstrained. CPU and CUDA running times overlap. Elapsed time includes the parent checkpoint. Pivot images are two six-bit offsets. Tree depth zero is the root. The root x position is an arbitrary anchor. The selected path leads to an unresolved cell. Current ranks are snapshots at batch end and include frozen terms. Best ranks preserve transient improvements. The residual KPI excludes frozen terms. Only a verified full decomposition can trigger success.",
+  "session": {
+    "id": "SESSIONID",
+    "title": "SS4 · branching search",
+    "group_id": "core",
+    "group_title": "SS4 · fixed triples",
+    "planned_trials": 1
+  },
+  "run": {
+    "cadence_s": 30,
+    "budget_s": 3600
+  },
+  "datasets": [
+    {
+      "id": "metrics",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "level",
+          "label": "Released",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "profile",
+          "label": "Retained profiles still open",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "open",
+          "label": "Open masks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "orbits",
+          "label": "Open orbits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "left",
+          "label": "Pivot lists left",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "pending",
+          "label": "SAT branches",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "steps",
+          "label": "CUDA flips",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "confirmed",
+          "label": "SAT cells closed",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cut",
+          "label": "Rank cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "checks",
+          "label": "SAT solves or leaves",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "models",
+          "label": "Support checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "blocked",
+          "label": "Pivot candidates or limits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "edges",
+          "label": "Pivot edges",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "walk_ms",
+          "label": "CUDA wall (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat_ms",
+          "label": "SAT wall (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Max split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "rate",
+          "label": "CUDA Mflip/s",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "satstarts",
+          "label": "SAT guided",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "pivotstarts",
+          "label": "Pivot guided",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "free",
+          "label": "Free starts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "overlap",
+          "label": "GPU + CPU overlap (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "kernel",
+          "label": "GPU kernel (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "verified",
+          "label": "States checked",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "batch",
+          "label": "Last CUDA orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "utc",
+          "label": "UTC",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "seconds",
+          "label": "Total elapsed (s)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "phase",
+          "label": "Phase",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "level",
+          "label": "Released",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "profile",
+          "label": "Retained profiles still open",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "open",
+          "label": "Open masks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "orbits",
+          "label": "Open orbits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "left",
+          "label": "Pivot lists left",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "pending",
+          "label": "SAT branches",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "steps",
+          "label": "CUDA flips",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "confirmed",
+          "label": "SAT cells closed",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cut",
+          "label": "Rank cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "checks",
+          "label": "SAT solves or leaves",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "models",
+          "label": "Support checks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "blocked",
+          "label": "Pivot candidates or limits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "edges",
+          "label": "Pivot edges",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "walk_ms",
+          "label": "CUDA wall (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "sat_ms",
+          "label": "SAT wall (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Max split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "rate",
+          "label": "CUDA Mflip/s",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "satstarts",
+          "label": "SAT guided",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "pivotstarts",
+          "label": "Pivot guided",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "free",
+          "label": "Free starts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "overlap",
+          "label": "GPU + CPU overlap (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "kernel",
+          "label": "GPU kernel (ms)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "verified",
+          "label": "States checked",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "batch",
+          "label": "Last CUDA orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "shapes",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "profile",
+          "label": "Retained by group",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "open",
+          "label": "Open masks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "orbits",
+          "label": "Open orbits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "changes",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "utc",
+          "label": "UTC",
+          "type": "time",
+          "domain": "temporal"
+        },
+        {
+          "id": "seconds",
+          "label": "Total elapsed (s)",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "level",
+          "label": "Released",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "profile",
+          "label": "Retained by group",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "open",
+          "label": "Open masks",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "state",
+          "label": "Action",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "keep",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "x",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Retained · representative",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "slot",
+          "label": "Term index",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "release",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "x",
+          "label": "Position",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Retained · representative",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "slot",
+          "label": "Term index",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "matrix",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "col",
+          "label": "Image 2",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "row",
+          "label": "Image 1",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "count",
+          "label": "Pending lists",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "links",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Zero bits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "waiting",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Zero bits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "solved",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Zero bits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "removed",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Zero bits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "route",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "k",
+          "label": "Zero bits",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "depth",
+          "label": "Split depth",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "name",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    },
+    {
+      "id": "cudaRanks",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "elapsed",
+          "label": "Elapsed seconds",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "orbit",
+          "label": "Orbit",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "current",
+          "label": "Current minimum",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "median",
+          "label": "Current median",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "maximum",
+          "label": "Current maximum",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "residual",
+          "label": "Best residual",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "batchbest",
+          "label": "Batch best",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "best",
+          "label": "Verified GPU best",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "target",
+          "label": "Target",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "decisions",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "status",
+          "label": "Full SS4",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "screens",
+          "label": "Pivots screened",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "cuts",
+          "label": "Pivots excluded",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "reviews",
+          "label": "Projected SAT reviews",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "koszul",
+          "label": "Koszul matrices tested",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "kcuts",
+          "label": "Koszul exclusions",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "splits",
+          "label": "Direct sums found",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "peeled",
+          "label": "Terms peeled across screens",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "phase",
+      "kind": "kpi",
+      "title": "Phase",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "phase",
+      "reduce": "last"
+    },
+    {
+      "id": "level",
+      "kind": "kpi",
+      "title": "Released",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "level",
+      "reduce": "last"
+    },
+    {
+      "id": "profile",
+      "kind": "kpi",
+      "title": "Retained profiles still open",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "profile",
+      "reduce": "last"
+    },
+    {
+      "id": "open",
+      "kind": "kpi",
+      "title": "Open masks",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "open",
+      "reduce": "last"
+    },
+    {
+      "id": "orbits",
+      "kind": "kpi",
+      "title": "Open orbits",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "orbits",
+      "reduce": "last"
+    },
+    {
+      "id": "left",
+      "kind": "kpi",
+      "title": "Pivot lists left",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "left",
+      "reduce": "last"
+    },
+    {
+      "id": "pending",
+      "kind": "kpi",
+      "title": "SAT branches",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "pending",
+      "reduce": "last"
+    },
+    {
+      "id": "steps",
+      "kind": "kpi",
+      "title": "CUDA flips",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "steps",
+      "reduce": "last"
+    },
+    {
+      "id": "retained",
+      "title": "Unresolved masks by retained profile",
+      "datasets": [
+        "shapes"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Open masks",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "profile",
+              "y": "open"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "jump",
+      "title": "Level transitions · number of releases",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Released",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "level"
+            },
+            "step": "end",
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "kind": "table",
+      "id": "history",
+      "title": "Level and profile changes",
+      "datasets": [
+        "changes"
+      ]
+    },
+    {
+      "id": "dfs",
+      "title": "Pivot lists still open · includes cutoffs",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Pivot lists left",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "left"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "Pivot candidates or limits",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "blocked"
+            },
+            "step": "end",
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "sat",
+      "title": "Recursive partition · cells",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "SAT branches",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "pending"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "SAT cells closed",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "confirmed"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "Rank cuts",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "cut"
+            },
+            "step": "end",
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "work",
+      "title": "Projection tree · models checked",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "Support checks",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "models"
+            },
+            "step": "end",
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "cost",
+      "title": "Concurrent wall times and kernel time (ms)",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "CUDA wall (ms)",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "walk_ms"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "SAT wall (ms)",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "sat_ms"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "CUDA kernel (ms)",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "kernel"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "slots",
+      "title": "Four groups of four · open representatives (up to 12)",
+      "kind": "chart",
+      "datasets": [
+        "keep",
+        "release"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "min": 0,
+          "max": 20,
+          "show": false
+        },
+        "yAxis": {
+          "type": "category",
+          "axisLabel": {
+            "interval": 0
+          }
+        },
+        "series": [
+          {
+            "name": "Retained",
+            "type": "scatter",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "x",
+              "y": "name",
+              "tooltip": [
+                "name",
+                "slot"
+              ]
+            },
+            "symbol": "roundRect",
+            "symbolSize": 18
+          },
+          {
+            "name": "Released",
+            "type": "scatter",
+            "datasetIndex": 1,
+            "encode": {
+              "x": "x",
+              "y": "name",
+              "tooltip": [
+                "name",
+                "slot"
+              ]
+            },
+            "symbol": "emptyCircle",
+            "symbolSize": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "atlas",
+      "title": "Open pivot lists across three orbits · 64 × 64 images · level 7",
+      "kind": "chart",
+      "datasets": [
+        "matrix"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category"
+        },
+        "yAxis": {
+          "type": "category"
+        },
+        "visualMap": {
+          "min": 0,
+          "max": 3,
+          "dimension": 2,
+          "orient": "horizontal",
+          "bottom": 0,
+          "left": "center"
+        },
+        "series": [
+          {
+            "type": "heatmap",
+            "label": {
+              "show": false
+            },
+            "encode": {
+              "x": "col",
+              "y": "row",
+              "value": "count"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tree",
+      "title": "SAT tree · last five splits on the next depth-first path · branches by zero count in the sorted block",
+      "kind": "chart",
+      "datasets": [
+        "links",
+        "waiting",
+        "solved",
+        "removed",
+        "route"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Zero count",
+          "minInterval": 1,
+          "min": 0
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "Depth",
+          "minInterval": 1,
+          "inverse": true
+        },
+        "series": [
+          {
+            "name": "Edges",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "line",
+            "silent": true,
+            "showSymbol": false,
+            "lineStyle": {
+              "width": 1,
+              "opacity": 0.5
+            }
+          },
+          {
+            "name": "Pending subtree",
+            "datasetIndex": 1,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "circle",
+            "symbolSize": 14
+          },
+          {
+            "name": "Closed subtree",
+            "datasetIndex": 2,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "rect",
+            "symbolSize": 13
+          },
+          {
+            "name": "Rank cut",
+            "datasetIndex": 3,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "diamond",
+            "symbolSize": 10
+          },
+          {
+            "name": "Selected path",
+            "datasetIndex": 4,
+            "encode": {
+              "x": "k",
+              "y": "depth",
+              "tooltip": [
+                "name",
+                "depth",
+                "k"
+              ]
+            },
+            "type": "scatter",
+            "symbol": "roundRect",
+            "symbolSize": 19
+          }
+        ]
+      }
+    },
+    {
+      "id": "rate",
+      "title": "Last batch · Mflip/s",
+      "datasets": [
+        "metrics"
+      ],
+      "kind": "kpi",
+      "field": "rate",
+      "reduce": "last"
+    },
+    {
+      "id": "batch",
+      "title": "Last CUDA orbit",
+      "datasets": [
+        "metrics"
+      ],
+      "kind": "kpi",
+      "field": "batch",
+      "reduce": "last"
+    },
+    {
+      "id": "verified",
+      "title": "GPU states checked",
+      "datasets": [
+        "metrics"
+      ],
+      "kind": "kpi",
+      "field": "verified",
+      "reduce": "last"
+    },
+    {
+      "id": "overlap",
+      "title": "CPU + GPU overlap (ms)",
+      "datasets": [
+        "metrics"
+      ],
+      "kind": "kpi",
+      "field": "overlap",
+      "reduce": "last"
+    },
+    {
+      "id": "guidance",
+      "title": "Cumulative verified CUDA starts by source",
+      "datasets": [
+        "trace"
+      ],
+      "kind": "chart",
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "minInterval": 1,
+          "min": 0
+        },
+        "series": [
+          {
+            "name": "SAT prefix",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "satstarts"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "Open pivot",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "pivotstarts"
+            },
+            "step": "end",
+            "showSymbol": false
+          },
+          {
+            "name": "Free",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "seconds",
+              "y": "free"
+            },
+            "step": "end",
+            "showSymbol": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "witness",
+      "title": "Full witness",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "status",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "bestGpu",
+      "title": "Verified GPU best",
+      "datasets": [
+        "cudaRanks"
+      ],
+      "field": "best",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "lastMin",
+      "title": "Current minimum · batch end",
+      "datasets": [
+        "cudaRanks"
+      ],
+      "field": "current",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "lastResidual",
+      "title": "Batch residual · before adding fixed terms",
+      "datasets": [
+        "cudaRanks"
+      ],
+      "field": "residual",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "bestPlot",
+      "title": "Verified GPU best · target ≤31",
+      "kind": "chart",
+      "datasets": [
+        "cudaRanks"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "Length",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Batch best",
+            "type": "scatter",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "batchbest",
+              "tooltip": [
+                "orbit",
+                "batchbest",
+                "residual"
+              ]
+            },
+            "symbolSize": 5
+          },
+          {
+            "name": "Verified GPU best",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "best",
+              "tooltip": [
+                "orbit",
+                "best",
+                "residual"
+              ]
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "solid",
+              "width": 3
+            }
+          },
+          {
+            "name": "Target",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "target",
+              "tooltip": [
+                "orbit",
+                "target",
+                "residual"
+              ]
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "dashed",
+              "width": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "currentPlot",
+      "title": "Current length across 4096 walkers",
+      "kind": "chart",
+      "datasets": [
+        "cudaRanks"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "value",
+          "name": "Elapsed (s)"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "Length",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Current maximum",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "maximum",
+              "tooltip": [
+                "orbit",
+                "maximum",
+                "residual"
+              ]
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "solid",
+              "width": 2
+            }
+          },
+          {
+            "name": "Current median",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "median",
+              "tooltip": [
+                "orbit",
+                "median",
+                "residual"
+              ]
+            },
+            "showSymbol": false,
+            "lineStyle": {
+              "type": "solid",
+              "width": 3
+            }
+          },
+          {
+            "name": "Current minimum",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "elapsed",
+              "y": "current",
+              "tooltip": [
+                "orbit",
+                "current",
+                "residual"
+              ]
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "dashed",
+              "width": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "algebra0",
+      "title": "Pivots screened",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "screens",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "algebra1",
+      "title": "Pivots excluded",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "cuts",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "algebra2",
+      "title": "Projected SAT reviews",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "reviews",
+      "kind": "kpi",
+      "reduce": "last"
+    },
+    {
+      "id": "koszul",
+      "kind": "kpi",
+      "title": "Koszul matrices tested",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "koszul",
+      "reduce": "last"
+    },
+    {
+      "id": "kcuts",
+      "kind": "kpi",
+      "title": "Koszul exclusions",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "kcuts",
+      "reduce": "last"
+    },
+    {
+      "id": "splits",
+      "kind": "kpi",
+      "title": "Direct sums found",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "splits",
+      "reduce": "last"
+    },
+    {
+      "id": "peeled",
+      "kind": "kpi",
+      "title": "Terms peeled across screens",
+      "datasets": [
+        "decisions"
+      ],
+      "field": "peeled",
+      "reduce": "last"
+    }
+  ],
+  "layout": [
+    {
+      "title": "Residual completion · target ≤31",
+      "panels": [
+        {
+          "title": "Current level",
+          "columns": 4,
+          "widgets": [
+            "phase",
+            "level",
+            "profile",
+            "open",
+            "orbits",
+            "left",
+            "pending",
+            "steps"
+          ]
+        },
+        {
+          "title": "SS4 · full length including frozen terms",
+          "columns": 4,
+          "widgets": [
+            "witness",
+            "bestGpu",
+            "lastMin",
+            "lastResidual"
+          ]
+        },
+        {
+          "title": "GPU rank · one sample per batch",
+          "columns": 2,
+          "widgets": [
+            "bestPlot",
+            "currentPlot"
+          ]
+        },
+        {
+          "title": "Algebraic reduction · current level",
+          "columns": 3,
+          "widgets": [
+            "algebra0",
+            "algebra1",
+            "algebra2"
+          ]
+        },
+        {
+          "title": "Concision and lower bounds · current level",
+          "columns": 4,
+          "widgets": [
+            "koszul",
+            "kcuts",
+            "splits",
+            "peeled"
+          ]
+        },
+        {
+          "title": "Continuous CUDA · 4096 walkers",
+          "columns": 4,
+          "widgets": [
+            "rate",
+            "batch",
+            "verified",
+            "overlap"
+          ]
+        },
+        {
+          "title": "CPU guidance and device time",
+          "columns": 2,
+          "widgets": [
+            "guidance",
+            "cost"
+          ]
+        },
+        {
+          "title": "Structure and projection coverage",
+          "columns": 2,
+          "widgets": [
+            "slots",
+            "atlas"
+          ]
+        },
+        {
+          "title": "Recursive search",
+          "columns": 1,
+          "widgets": [
+            "tree"
+          ]
+        },
+        {
+          "title": "Retained triples",
+          "columns": 2,
+          "widgets": [
+            "retained",
+            "jump"
+          ]
+        },
+        {
+          "title": "Changes",
+          "columns": 1,
+          "widgets": [
+            "history"
+          ]
+        },
+        {
+          "title": "Current level · pivot and SAT counters reset at each level",
+          "columns": 2,
+          "widgets": [
+            "dfs",
+            "sat",
+            "work"
+          ]
+        }
+      ]
+    }
+  ]
+}

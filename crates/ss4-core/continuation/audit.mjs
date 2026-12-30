@@ -1,0 +1,130 @@
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+const read=name=>JSON.parse(fs.readFileSync(name,'utf8'))
+const sha=x=>crypto.createHash('sha256').update(x).digest('hex')
+// Rust serializes object keys in lexical order, including numeric leaf IDs.
+const canonical=v=>v&&typeof v==='object'?(Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}'):JSON.stringify(v)
+const unpack=path=>{
+ const raw=fs.readFileSync(path,'utf8'),x=JSON.parse(raw)
+ const suffix=',"sha":"'+x.sha+'"}'
+ assert(raw.startsWith('{"data":')&&raw.endsWith(suffix))
+ assert.equal(sha(raw.slice(8,-suffix.length)),x.sha,path)
+ return x.data
+}
+function model(t,terms){
+ const [a,b,c]=t.dims
+ const x=Array(a*b).fill(0)
+ assert(terms.length<=17)
+ for(const [u,v,w] of terms){
+   assert(u>0&&u<2**a&&v>0&&v<2**b&&w>0&&w<2**c)
+   for(let i=0;i<a;i++)for(let j=0;j<b;j++)if((u>>i)&(v>>j)&1)x[i*b+j]^=w
+ }
+ assert.deepEqual(t.bits,x)
+}
+const s=read('results/summary.json'),old=read('seed/summary.json'),refs=read('frontier.json').frontier
+assert.equal(s.fixture,old.fixture)
+assert.equal(s.fixture,process.argv.includes('--fixture'))
+assert.deepEqual(s.parents.map(p=>p.name),old.parents.map(p=>p.name))
+const deep=unpack('results/deep.json')
+assert.equal(deep.seed,sha(fs.readFileSync('frontier.json')))
+assert.equal(deep.limit,65536)
+assert.equal(deep.checks.length,refs.length)
+if(!s.fixture)assert.equal(refs.length,26)
+const cut=r=>['h','flattening','koszul','centroid','quotient'].includes(r.reason)
+assert.equal(s.dfs_cuts,deep.checks.filter(cut).length)
+assert.equal(s.dfs_models,deep.checks.filter(r=>r.model).length)
+for(const [i,r] of deep.checks.entries()){
+ assert.equal(r.id,i)
+ if(r.model)model(refs[i].tensor,r.model)
+}
+const report=[]
+for(const p of s.parents){
+ const base='results/'+p.name+'/'
+ const expected=read('seed/'+p.name+'/map.json')
+ const list=fs.readdirSync(base).filter(x=>x.startsWith('prefix-'))
+ const c={reopened:0,repaired:0,resumed:0,deferred:0,attempts:0,checked:0,models:0,limits:0,switched:0,by_switch:0,by_sat:0,sat:0,unknown:0,sat_cuts:0}
+ const blocked=[]
+ const cuts=()=>expected.filter(v=>v>0&&v<=6).length
+ assert.equal(p.before,cuts())
+ for(const file of list){
+   const rec=unpack(base+file)
+   const {id,axis,attempts}=rec
+   assert.equal(rec.name,p.name)
+   assert.equal(file,'prefix-'+String(id).padStart(5,'0')+'.json')
+   assert([7,8].includes(expected[id]))
+   const warm=expected[id]===8
+   if(warm)c.reopened++;else c.resumed++
+   assert(attempts.length>0&&attempts.length<=3)
+   c.switched+=Number(attempts.length>1)
+   const masks=new Set()
+   const viable=attempts.map((a,i)=>[i,a]).filter(([,a])=>!a.models.length&&a.outstanding.length).sort((a,b)=>a[1].outstanding.length-b[1].outstanding.length)
+   let closed=false,models=0,satUsed=false
+   for(const [j,a] of attempts.entries()){
+      assert(!closed)
+      const [mode,mask,width]=a.stage
+      assert.equal(mode,axis);assert.equal(a.size,2**width);assert(a.size<=256&&mask>0&&mask<2*a.size)
+      assert(!masks.has(mask));masks.add(mask)
+      assert.equal(a.size,a.inherited+a.checks.length)
+      assert.equal(a.checks.length,a.inputs.length)
+      if(warm&&j===0){
+        const ids=refs.map((v,k)=>[v,k]).filter(([v])=>v.parent===p.name&&v.ab===id).sort(([a],[b])=>a.leaf-b.leaf)
+        assert(ids.length>0)
+        assert.equal(a.checks.length,ids.length)
+        for(const [k,[ref,index]] of ids.entries()){
+          assert.deepEqual(a.checks[k],{...deep.checks[index],id:ref.leaf})
+          assert.equal(a.inputs[k],sha(canonical(ref.tensor)))
+          if(ref.stage)assert.deepEqual(a.stage,ref.stage)
+        }
+      }else{
+        assert.equal(a.inherited,0)
+        assert(a.checks.every((r,i)=>r.id===i))
+      }
+      c.attempts++;c.checked+=a.checks.length
+      const unresolved=[],witnesses=[]
+      for(const [k,r] of a.checks.entries()){
+        assert(r.nodes<=65536)
+        if(cut(r)){assert.equal(r.model,null);continue}
+        const t=a.witnesses[r.id]
+        assert.equal(a.inputs[k],sha(canonical(t)))
+        if(r.model){assert.equal(r.reason,'model');model(t,r.model);witnesses.push(r.id)}
+        else{assert(['nodes','gap','dims','light'].includes(r.reason));unresolved.push(r.id)}
+      }
+      assert.deepEqual(unresolved,a.outstanding)
+      assert.deepEqual(witnesses,a.models)
+      models+=witnesses.length;c.limits+=unresolved.length
+      let confirmed=0
+      if(a.sat.length){
+        assert(!satUsed);satUsed=true
+        assert.equal(j,viable[0][0])
+        assert.equal(attempts.length,3)
+      }
+      for(const z of a.sat){
+         c.sat++
+         assert.equal(z.index,unresolved[confirmed])
+         if(z.native==='unsat'&&z.chain==='unsat'){confirmed++;c.sat_cuts++}
+         else{
+           assert(z===a.sat.at(-1))
+           if(z.native==='model'){model(a.witnesses[z.index],z.model);models++}
+           else{assert(z.native==='unknown'||z.native==='unsat'&&z.chain==='unknown');c.unknown++}
+         }
+      }
+      closed=!witnesses.length&&confirmed===unresolved.length
+      if(closed){
+        if(j>0)c.by_switch++
+        if(confirmed)c.by_sat++
+      }
+   }
+   c.models+=models
+   if(closed&&warm)c.repaired++
+   if(!closed){assert.equal(attempts.length,3);c.deferred++;blocked.push(id)}
+   expected[id]=closed?6:models?9:8
+ }
+ for(const [key,n] of Object.entries(c))assert.equal(p.stats[key],n,p.name+' '+key)
+ assert.deepEqual(expected,read(base+'map.json'))
+ assert.equal(cuts(),p.cuts)
+ assert.equal(p.phase==='Closed',p.cuts===16384)
+ if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
+ report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,blocked,...c})
+}
+console.log(JSON.stringify(report))
