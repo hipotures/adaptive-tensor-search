@@ -174,6 +174,7 @@ impl Batch {
 }
 
 pub struct Clock {
+    publication: Arc<Mutex<()>>,
     pending: Arc<Mutex<Batch>>,
     stop: mpsc::Sender<()>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -187,6 +188,8 @@ impl Clock {
     fn start(root: PathBuf) -> Self {
         let pending = Arc::new(Mutex::new(Batch::default()));
         let work = pending.clone();
+        let publication = Arc::new(Mutex::new(()));
+        let publishing = publication.clone();
         let (stop, rx) = mpsc::channel();
         let writer = std::thread::spawn(move || {
             let mut last = Instant::now();
@@ -196,6 +199,7 @@ impl Clock {
                     Err(mpsc::RecvTimeoutError::Timeout) => false,
                     Ok(()) => true,
                 };
+                let _guard = publishing.lock().unwrap();
                 let batch = std::mem::take(&mut *work.lock().unwrap());
                 last = Instant::now();
                 batch.flush(&root);
@@ -205,6 +209,7 @@ impl Clock {
             }
         });
         Self {
+            publication,
             pending,
             stop,
             writer: Some(writer),
@@ -232,6 +237,31 @@ impl Clock {
                 .or_default()
                 .insert(r.id, bytes);
         }
+    }
+    // A parked SAT wave owns only IDs. Synchronize with the handoff from
+    // pending memory to the atomic pack so there is no stale-read interval.
+    fn latest_bytes(&self, dir: &Path, id: usize) -> Vec<u8> {
+        let _guard = self.publication.lock().unwrap();
+        let legacy = dir.join(format!("prefix-{id:05}.json"));
+        {
+            let batch = self.batch();
+            if let Some(bytes) = batch.prefixes.get(dir).and_then(|m| m.get(&id)) {
+                return compact::expand(bytes);
+            }
+            if let Some(bytes) = batch.files.get(&legacy) {
+                return bytes.clone();
+            }
+        }
+        let index = Index::load(dir);
+        if index.offsets.contains_key(&id) {
+            compact::expand(&index.bytes(id))
+        } else {
+            fs::read(legacy).unwrap()
+        }
+    }
+    pub fn latest_prefix(&self, p: &Parent, id: usize) -> Record {
+        let bytes = self.latest_bytes(&Path::new("results").join(&p.name), id);
+        compact::decode(p, id, &bytes)
     }
     pub fn wave(&self, path: &str, data: &Value) {
         let bytes = encode(data);
@@ -267,6 +297,28 @@ mod tests {
         assert_eq!(read(target.to_str().unwrap()), 9999);
         assert_eq!(unseal(wave.to_str().unwrap())["pending"], 0);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn parked_sat_reads_updates_before_and_after_publication() {
+        let dir = sandbox("sat");
+        let old = encode(&json!({"sat":[]}));
+        let new = encode(&json!({"sat":["unknown"]}));
+        Index::default().merge(&dir, BTreeMap::from([(8, old.clone())]));
+        let mut clock = Clock::start(dir.clone());
+        assert_eq!(clock.latest_bytes(&dir, 8), old);
+        clock
+            .batch()
+            .prefixes
+            .entry(dir.clone())
+            .or_default()
+            .insert(8, compact::compress(new.clone()));
+        assert_eq!(clock.latest_bytes(&dir, 8), new);
+        assert_eq!(Index::load(&dir).bytes(8), old);
+        clock.finish();
+        let mut resumed = Clock::start(dir.clone());
+        assert_eq!(resumed.latest_bytes(&dir, 8), new);
+        resumed.finish();
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn sparse_merge_preserves_seals_holes_and_live_readers() {

@@ -175,15 +175,23 @@ fn refine(
     passes
 }
 
-// Keep the full portfolio for each SAT query. Interleave short SAT turns
-// with new independent waves instead of oversubscribing the same CPUs.
-const SAT_WINDOW: usize = 4;
+// Defer SAT until every wave has completed its algebraic pass.
+// Park only IDs, proof metadata and maps. Prefix bytes stay with the
+// checkpoint writer and no snapshot file descriptors remain pinned.
 struct SatWave {
     index: usize,
     start: usize,
     parents: Vec<Parent>,
     passes: Vec<Refinement>,
     memo: deferred::Memo,
+}
+
+fn sat_ready(done: &[Value], total: usize, waiting: usize) -> bool {
+    waiting > 0
+        && done.len() == total
+        && done
+            .iter()
+            .all(|r| r["pending"] == 0 || r["phase"] == "SAT")
 }
 
 fn sat_only(rows: &[Value]) -> bool {
@@ -243,7 +251,7 @@ fn sat_turn(
     let until = deadline.min(Instant::now() + Duration::from_millis(SAT_MS));
     for (p, pass) in wave.parents.iter_mut().zip(&mut wave.passes) {
         while pass.proof.is_none() && Instant::now() < until && !scheduler::stopping() {
-            let Some(&id) = p.sat_queue.keys().next() else {
+            let Some(&id) = p.sat_queue.first() else {
                 break;
             };
             assert!(p.queue.is_empty());
@@ -488,6 +496,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         if finished {
             seal_wave(i, &seed, wave, &rows, &rt.clock);
         } else if !fixture && sat_only(&rows) {
+            for p in &mut active {
+                p.index = Default::default();
+                p.queue.shrink_to_fit();
+            }
             waiting.push_back(SatWave {
                 index: i,
                 start: done.len(),
@@ -503,16 +515,17 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         if fixture {
             break;
         }
-        while !waiting.is_empty() && Instant::now() < deadline && !scheduler::stopping() {
-            sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
-            show(&mut view, &rt, start, &done, &[], "SAT", "running");
-            if waiting.len() < SAT_WINDOW {
-                break;
+    }
+    while sat_ready(&done, names.len(), waiting.len())
+        && Instant::now() < deadline
+        && !scheduler::stopping()
+    {
+        sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
+        if let Some(worker) = gpu.as_mut() {
+            if let Some(wave) = waiting.front() {
+                rt.gpu = worker.refresh(&wave.parents);
             }
         }
-    }
-    while !waiting.is_empty() && Instant::now() < deadline && !scheduler::stopping() {
-        sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
         show(&mut view, &rt, start, &done, &[], "SAT", "running");
     }
     if let Some(gpu) = gpu {
@@ -545,13 +558,23 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn no_backlog_size_can_interrupt_the_algebraic_sweep() {
+        let mut done = vec![json!({"phase":"SAT","pending":4}); 20];
+        assert!(!sat_ready(&done, 21, 20));
+        done.push(json!({"phase":"Prefixes","pending":1}));
+        assert!(!sat_ready(&done, 21, 20));
+        done[20] = json!({"phase":"Closed","pending":0});
+        assert!(sat_ready(&done, 21, 20));
+        assert!(!sat_ready(&done, 21, 0));
+    }
+    #[test]
     fn expired_sat_turn_preserves_old_slots_and_later_results() {
         let mut roots = Roots::new();
         let mut p = parent("0123467-221", &mut roots, false);
         p.sat_policy = deferred::Policy::Deferred;
         p.map.fill(6);
         p.map[0] = 9;
-        p.sat_queue.insert(0, vec![]);
+        p.sat_queue.insert(0);
         let names = vec![vec![p.name.clone()], vec!["later".to_string()]];
         let passes = vec![Refinement::default()];
         let later = json!({"name":"later","phase":"Closed","pending":0});

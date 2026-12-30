@@ -71,7 +71,7 @@ struct Parent {
     map: Vec<u8>,
     queue: VecDeque<usize>,
     sat_policy: deferred::Policy,
-    sat_queue: BTreeMap<usize, Vec<u8>>,
+    sat_queue: std::collections::BTreeSet<usize>,
     stats: Counts,
     old: Option<(usize, Vec<usize>)>,
     before: usize,
@@ -340,10 +340,7 @@ impl Parent {
             self.capacity_ids.push(id);
         }
         if self.sat_policy == deferred::Policy::Deferred && rec.remaining_sat().is_some() {
-            assert!(self
-                .sat_queue
-                .insert(id, serde_json::to_vec(rec).unwrap())
-                .is_none());
+            assert!(self.sat_queue.insert(id));
         }
         self.map[id] = state;
         let c = &mut self.stats;

@@ -74,9 +74,7 @@ impl Parent {
         }
         self.map[r.id] = status(r);
         if r.remaining_sat().is_none() {
-            assert!(self.sat_queue.remove(&r.id).is_some());
-        } else {
-            self.sat_queue.insert(r.id, serde_json::to_vec(r).unwrap());
+            assert!(self.sat_queue.remove(&r.id));
         }
     }
 
@@ -87,8 +85,8 @@ impl Parent {
         deadline: Instant,
         clock: &checkpoint::Clock,
     ) -> bool {
-        assert!(self.queue.is_empty() && self.sat_queue.contains_key(&id));
-        let mut r: Record = serde_json::from_slice(&self.sat_queue[&id]).unwrap();
+        assert!(self.queue.is_empty() && self.sat_queue.contains(&id));
+        let mut r = clock.latest_prefix(self, id);
         let (t, axis) = self.image(id);
         assert_eq!(
             (&r.name, r.id, r.axis, &r.hash),
@@ -231,7 +229,7 @@ fn replacing_a_record_matches_reimport() {
     let initial = p.clone();
     p.accept(&r, 0);
     for i in 0..2 {
-        assert!(p.sat_queue.contains_key(&id));
+        assert!(p.sat_queue.contains(&id));
         r.attempts[0].sat.push(SatCheck {
             index: i,
             native: "unsat".into(),

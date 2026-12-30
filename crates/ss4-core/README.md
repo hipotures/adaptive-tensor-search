@@ -121,9 +121,11 @@ Preparation seals `SS4_LEVEL7_SAT` in `sat-policy`. The default `deferred` tries
 
 SAT refinements update the live record and replace earlier queued versions at the next checkpoint. On restart it imports saved checks, resumes partial attempts and stops at the first inconclusive result. In deferred rows `sat_pending` counts open prefixes awaiting SAT. These are included in both `pending` and the deferred cell count. A successful parent proof discharges this work without changing individual cells. A wave with unfinished SAT work stays unsealed.
 
-### Interleaved deferred SAT and level-seven recovery
+### Deferred SAT and level-seven recovery
 
-A wave can yield to later work only after screening and ordinary refinement finish or a verified parent proof covers the remaining prefixes. The coordinator rotates up to four waves awaiting SAT. After each new wave, the oldest gets a 500 ms turn. The current solver call and its independent confirmation may finish beyond the turn. At the window limit the coordinator takes additional turns until a slot opens. The portfolio keeps the full CPU allocation. Stop and search deadlines apply across all turns.
+A wave can yield to later work only after screening and ordinary refinement finish or a verified parent proof covers the remaining prefixes. During deferred refinement the checker retries unresolved children of the best complete cover with 262,144 DFS nodes. It rechecks multiplicity and tight residuals on the surviving directions. An inconclusive result supplies no negative premise. Parent proofs also support rank-four tight contractions. The auditor regenerates these inferences and retains the previous proof engines for archived records.
+
+All ordinary waves take priority over SAT. Only after the last wave has finished screening and algebraic refinement does the coordinator rotate the SAT backlog in 500 ms turns. The portfolio keeps the full CPU allocation. A running solver call and its independent confirmation may finish beyond the turn. Parked waves release their pack handles. The queue retains prefix IDs and reads the latest record from the pending checkpoint or durable pack when needed. No extra checkpoint is required to switch phases.
 
 Rows retain their queue indices throughout the segment. Only completed waves receive seals and qualify for audit reuse, including completed waves after a SAT gap. Resume restores the outstanding prefixes of each gap. Audit checks every unsealed row and requires any gap before a later wave to consist solely of pending SAT work. An exhausted SAT queue can still leave an open parent.
 
