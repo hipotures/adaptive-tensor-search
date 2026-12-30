@@ -1,20 +1,40 @@
 import fs from 'node:fs'
 const d=JSON.parse(fs.readFileSync('continuation/probe.json'))
-d.title='SS4 · Level 7 · 11,068 remaining parents'
-d.session.title='SS4 · Level 7 · Three residual orbits'
-d.description='Continuation from v10.3 with ten later parent exclusions inherited separately. Each wave takes one pivot per available orbit. A complete grid or a verified parent implication closes a pivot. Cell models are local. Only CUDA walks on original residuals can supply a full witness here. Counts include prior waves. GPU counters and new files refer to this run.'
-d.widgets=d.widgets.filter(w=>['gpuorbit','gpubest','gpucurrent','gpuflips','rankPlot','atlas','parents'].includes(w.id))
-d.widgets.find(x=>x.id==='atlas').title='Active wave · B images without an exclusion per A image · last snapshot'
-d.widgets.find(x=>x.id==='parents').title='Most recent 12 parents · pending includes unscreened cells'
+d.title='SS4 · Level 7'
+d.session.title='SS4 · Three orbits'
+d.description='11,068 parents, conditional on inherited exclusions. Each wave takes one pivot per available orbit. A full grid or a verified parent implication closes a pivot. SAT queue counts deferred prefixes, SAT parents counts distinct parents waiting, and SAT checks counts leaf checks including reuse. SAT avoided counts new prefix proofs from the extra algebraic pass in this run. Pending also includes unscreened cells. The heatmap shows B images without an exclusion per A image. Local models are not full witnesses. GPU ranks refer to original residuals. GPU counters and saved records cover this run.'
+const titles={gpuorbit:'GPU orbit',gpubest:'Best rank',gpucurrent:'Batch min',gpuflips:'GPU flips',rankPlot:'GPU rank · target 31',atlas:'Uncut B per A',parents:'Last 12 parents'}
+d.widgets=d.widgets.filter(w=>Object.hasOwn(titles,w.id))
+for(const w of d.widgets)w.title=titles[w.id]
+const rank=d.widgets.find(w=>w.id==='rankPlot').option
+rank.xAxis.name='s'
+rank.series.forEach((s,i)=>s.name=i?'Batch min':'Best')
 d.datasets=d.datasets.filter(x=>['device','ranks','matrix'].includes(x.id))
-const fields={phase:'Phase',closed:'New parents excluded',completed:'Parents processed',remaining:'Parents to process',screened:'AB images screened',cuts:'AB cells excluded',deferred:'Processed cells without exclusion',proofs:'Nested parent exclusions',checked:'B leaf checks',capacity:'Prefix capacity cuts',sat:'SAT checks',saved:'New prefix records'}
+const fields={phase:'Phase',closed:'Closed',completed:'Processed',remaining:'Remaining',screened:'AB screened',cuts:'AB cuts',deferred:'No cut',proofs:'Parent cuts',checked:'B checks',capacity:'Cap. cuts',sat:'SAT checks',saved:'New records'}
+const sat={queued:'SAT queue',waiting:'SAT parents',avoided:'SAT avoided'}
 function dataset(id,fields,str=[],mode='snapshot'){d.datasets.push({id,mode,dimensions:Object.entries(fields).map(([id,label])=>str.includes(id)?{id,label,type:'string',domain:'categorical'}:{id,label,type:'integer',domain:'discrete',quantization:1,min:0,max:null})})}
 dataset('metrics',fields,['phase'])
-dataset('detail',{parent:'Orbit and pivot',phase:'Status',size:'Grid size',before:'Direct cuts',cuts:'Excluded',left:'Pending',open:'Without cut',capacity:'Multiplicity',sat:'SAT',unknown:'Inconclusive'},['parent','phase'])
-dataset('trace',{s:'Seconds',completed:'Processed',closed:'Excluded',screened:'Screened',cuts:'Cuts'},[],'append')
-for(const [id,title] of Object.entries(fields))d.widgets.push({id,kind:'kpi',title,datasets:['metrics'],field:id,reduce:'last'})
-for(const [id,title,ys] of [['progress','Parents · cumulative',['completed','closed']],['cells','AB images · cumulative',['screened','cuts']]]){
- d.widgets.push({id,title,kind:'chart',datasets:['trace'],option:{legend:{},xAxis:{type:'value',name:'Seconds'},yAxis:{type:'value',min:0,minInterval:1},series:ys.map((y,i)=>({name:fields[y],type:'line',datasetIndex:0,encode:{x:'s',y},showSymbol:false,step:'end',lineStyle:{type:i?'dashed':'solid'}}))}})
+// Display large counters compactly, preserving exact integers in the spool.
+for(const [id,key] of [['device','flips'],['metrics','checked']]){
+ const dim=d.datasets.find(x=>x.id===id).dimensions.find(x=>x.id===key)
+ Object.assign(dim,{notation:'scientific',precision:2})
 }
-d.layout=[{title:'Level 7 · conditional on inherited exclusions',panels:[{title:'Queue',columns:4,widgets:Object.keys(fields)},{title:'Coverage',columns:2,widgets:['progress','cells']},{title:'Unprojected residuals · 4096 walkers',columns:4,widgets:['gpuorbit','gpubest','gpucurrent','gpuflips']},{title:'Full rank',columns:1,widgets:['rankPlot']},{title:'Orbit and pivot detail',columns:1,widgets:['parents','atlas']}]}]
+dataset('satStatus',sat)
+dataset('satLeaders',{parent:'Parent',queued:'Prefixes'},['parent'])
+dataset('detail',{parent:'Parent',phase:'Status',size:'Size',before:'Direct',cuts:'Cuts',left:'Pending',open:'No cut',capacity:'Cap.',sat:'SAT',unknown:'Unknown'},['parent','phase'])
+dataset('trace',{s:'Seconds',completed:'Processed',closed:'Closed',screened:'Screened',cuts:'Cuts'},[],'append')
+dataset('satTrace',{s:'Seconds',queued:'Prefixes'},[],'append')
+for(const [id,title] of Object.entries({...fields,...sat}))d.widgets.push({id,kind:'kpi',title,datasets:[id in sat?'satStatus':'metrics'],field:id,reduce:'last'})
+for(const [id,title,ys] of [['progress','Parents',['completed','closed']],['cells','AB images',['screened','cuts']],['backlog','SAT queue · prefixes',['queued']]]){
+ d.widgets.push({id,title,kind:'chart',datasets:[id==='backlog'?'satTrace':'trace'],option:{legend:{show:ys.length>1},xAxis:{type:'value',name:'s'},yAxis:{type:'value',min:0,minInterval:1},series:ys.map((y,i)=>({name:fields[y]??sat[y],type:'line',datasetIndex:0,encode:{x:'s',y},showSymbol:false,step:'end',lineStyle:{type:i?'dashed':'solid'}}))}})
+}
+d.widgets.push({id:'leaders',kind:'table',title:'Largest SAT queues',datasets:['satLeaders']})
+d.layout=[{title:'Level 7',panels:[
+ {title:'Progress',columns:4,widgets:['phase','closed','completed','remaining','queued','waiting','avoided','sat','saved']},
+ {title:'Deferred SAT',columns:2,widgets:['backlog','leaders']},
+ {title:'Coverage',columns:2,widgets:['progress','cells']},
+ {title:'Diagnostics',columns:4,widgets:['screened','cuts','deferred','proofs','checked','capacity','gpuorbit','gpubest','gpucurrent','gpuflips']},
+ {title:'Residuals',columns:2,widgets:['rankPlot','atlas']},
+ {title:'Recent',columns:1,widgets:['parents']}
+]}]
 fs.writeFileSync('level7/probe.json',JSON.stringify(d,null,2))

@@ -4,7 +4,7 @@
   "experiment_id": "EXPID",
   "session": {
     "id": "SESSIONID",
-    "title": "SS4 · Level 7 · Three residual orbits",
+    "title": "SS4 · Three orbits",
     "group_id": "core",
     "group_title": "SS4 · fixed triples",
     "planned_trials": 1
@@ -13,8 +13,8 @@
     "cadence_s": 10,
     "budget_s": 600
   },
-  "title": "SS4 · Level 7 · 11,068 remaining parents",
-  "description": "Continuation from v10.3 with ten later parent exclusions inherited separately. Each wave takes one pivot per available orbit. A complete grid or a verified parent implication closes a pivot. Cell models are local. Only CUDA walks on original residuals can supply a full witness here. Counts include prior waves. GPU counters and new files refer to this run.",
+  "title": "SS4 · Level 7",
+  "description": "11,068 parents, conditional on inherited exclusions. Each wave takes one pivot per available orbit. A full grid or a verified parent implication closes a pivot. SAT queue counts deferred prefixes, SAT parents counts distinct parents waiting, and SAT checks counts leaf checks including reuse. SAT avoided counts new prefix proofs from the extra algebraic pass in this run. Pending also includes unscreened cells. The heatmap shows B images without an exclusion per A image. Local models are not full witnesses. GPU ranks refer to original residuals. GPU counters and saved records cover this run.",
   "datasets": [
     {
       "id": "matrix",
@@ -78,7 +78,9 @@
           "domain": "discrete",
           "quantization": 1,
           "min": 0,
-          "max": null
+          "max": null,
+          "notation": "scientific",
+          "precision": 2
         }
       ]
     },
@@ -127,7 +129,7 @@
         },
         {
           "id": "closed",
-          "label": "New parents excluded",
+          "label": "Closed",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -136,7 +138,7 @@
         },
         {
           "id": "completed",
-          "label": "Parents processed",
+          "label": "Processed",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -145,7 +147,7 @@
         },
         {
           "id": "remaining",
-          "label": "Parents to process",
+          "label": "Remaining",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -154,7 +156,7 @@
         },
         {
           "id": "screened",
-          "label": "AB images screened",
+          "label": "AB screened",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -163,7 +165,7 @@
         },
         {
           "id": "cuts",
-          "label": "AB cells excluded",
+          "label": "AB cuts",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -172,7 +174,7 @@
         },
         {
           "id": "deferred",
-          "label": "Processed cells without exclusion",
+          "label": "No cut",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -181,7 +183,7 @@
         },
         {
           "id": "proofs",
-          "label": "Nested parent exclusions",
+          "label": "Parent cuts",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -190,16 +192,18 @@
         },
         {
           "id": "checked",
-          "label": "B leaf checks",
+          "label": "B checks",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
           "min": 0,
-          "max": null
+          "max": null,
+          "notation": "scientific",
+          "precision": 2
         },
         {
           "id": "capacity",
-          "label": "Prefix capacity cuts",
+          "label": "Cap. cuts",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -217,7 +221,61 @@
         },
         {
           "id": "saved",
-          "label": "New prefix records",
+          "label": "New records",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "satStatus",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "queued",
+          "label": "SAT queue",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "waiting",
+          "label": "SAT parents",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "avoided",
+          "label": "SAT avoided",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "satLeaders",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "parent",
+          "label": "Parent",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "queued",
+          "label": "Prefixes",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -232,7 +290,7 @@
       "dimensions": [
         {
           "id": "parent",
-          "label": "Orbit and pivot",
+          "label": "Parent",
           "type": "string",
           "domain": "categorical"
         },
@@ -244,7 +302,7 @@
         },
         {
           "id": "size",
-          "label": "Grid size",
+          "label": "Size",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -253,7 +311,7 @@
         },
         {
           "id": "before",
-          "label": "Direct cuts",
+          "label": "Direct",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -262,7 +320,7 @@
         },
         {
           "id": "cuts",
-          "label": "Excluded",
+          "label": "Cuts",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -280,7 +338,7 @@
         },
         {
           "id": "open",
-          "label": "Without cut",
+          "label": "No cut",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -289,7 +347,7 @@
         },
         {
           "id": "capacity",
-          "label": "Multiplicity",
+          "label": "Cap.",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -307,7 +365,7 @@
         },
         {
           "id": "unknown",
-          "label": "Inconclusive",
+          "label": "Unknown",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -340,7 +398,7 @@
         },
         {
           "id": "closed",
-          "label": "Excluded",
+          "label": "Closed",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -366,13 +424,37 @@
           "max": null
         }
       ]
+    },
+    {
+      "id": "satTrace",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "queued",
+          "label": "Prefixes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
     }
   ],
   "widgets": [
     {
       "id": "gpuorbit",
       "kind": "kpi",
-      "title": "CUDA orbit",
+      "title": "GPU orbit",
       "datasets": [
         "device"
       ],
@@ -382,7 +464,7 @@
     {
       "id": "gpubest",
       "kind": "kpi",
-      "title": "Best verified full rank",
+      "title": "Best rank",
       "datasets": [
         "device"
       ],
@@ -392,7 +474,7 @@
     {
       "id": "gpucurrent",
       "kind": "kpi",
-      "title": "Latest minimum full rank",
+      "title": "Batch min",
       "datasets": [
         "device"
       ],
@@ -402,7 +484,7 @@
     {
       "id": "gpuflips",
       "kind": "kpi",
-      "title": "CUDA flips",
+      "title": "GPU flips",
       "datasets": [
         "device"
       ],
@@ -411,7 +493,7 @@
     },
     {
       "id": "rankPlot",
-      "title": "Full rank on CUDA · target 31 · sampled after each batch",
+      "title": "GPU rank · target 31",
       "kind": "chart",
       "datasets": [
         "ranks"
@@ -420,7 +502,7 @@
         "legend": {},
         "xAxis": {
           "type": "value",
-          "name": "Seconds"
+          "name": "s"
         },
         "yAxis": {
           "type": "value",
@@ -429,7 +511,7 @@
         },
         "series": [
           {
-            "name": "Best verified full rank",
+            "name": "Best",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -440,7 +522,7 @@
             "showSymbol": true
           },
           {
-            "name": "Latest minimum full rank",
+            "name": "Batch min",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -455,7 +537,7 @@
     },
     {
       "id": "atlas",
-      "title": "Active wave · B images without an exclusion per A image · last snapshot",
+      "title": "Uncut B per A",
       "kind": "chart",
       "datasets": [
         "matrix"
@@ -498,7 +580,7 @@
     {
       "id": "parents",
       "kind": "table",
-      "title": "Most recent 12 parents · pending includes unscreened cells",
+      "title": "Last 12 parents",
       "datasets": [
         "detail"
       ]
@@ -516,7 +598,7 @@
     {
       "id": "closed",
       "kind": "kpi",
-      "title": "New parents excluded",
+      "title": "Closed",
       "datasets": [
         "metrics"
       ],
@@ -526,7 +608,7 @@
     {
       "id": "completed",
       "kind": "kpi",
-      "title": "Parents processed",
+      "title": "Processed",
       "datasets": [
         "metrics"
       ],
@@ -536,7 +618,7 @@
     {
       "id": "remaining",
       "kind": "kpi",
-      "title": "Parents to process",
+      "title": "Remaining",
       "datasets": [
         "metrics"
       ],
@@ -546,7 +628,7 @@
     {
       "id": "screened",
       "kind": "kpi",
-      "title": "AB images screened",
+      "title": "AB screened",
       "datasets": [
         "metrics"
       ],
@@ -556,7 +638,7 @@
     {
       "id": "cuts",
       "kind": "kpi",
-      "title": "AB cells excluded",
+      "title": "AB cuts",
       "datasets": [
         "metrics"
       ],
@@ -566,7 +648,7 @@
     {
       "id": "deferred",
       "kind": "kpi",
-      "title": "Processed cells without exclusion",
+      "title": "No cut",
       "datasets": [
         "metrics"
       ],
@@ -576,7 +658,7 @@
     {
       "id": "proofs",
       "kind": "kpi",
-      "title": "Nested parent exclusions",
+      "title": "Parent cuts",
       "datasets": [
         "metrics"
       ],
@@ -586,7 +668,7 @@
     {
       "id": "checked",
       "kind": "kpi",
-      "title": "B leaf checks",
+      "title": "B checks",
       "datasets": [
         "metrics"
       ],
@@ -596,7 +678,7 @@
     {
       "id": "capacity",
       "kind": "kpi",
-      "title": "Prefix capacity cuts",
+      "title": "Cap. cuts",
       "datasets": [
         "metrics"
       ],
@@ -616,7 +698,7 @@
     {
       "id": "saved",
       "kind": "kpi",
-      "title": "New prefix records",
+      "title": "New records",
       "datasets": [
         "metrics"
       ],
@@ -624,17 +706,49 @@
       "reduce": "last"
     },
     {
+      "id": "queued",
+      "kind": "kpi",
+      "title": "SAT queue",
+      "datasets": [
+        "satStatus"
+      ],
+      "field": "queued",
+      "reduce": "last"
+    },
+    {
+      "id": "waiting",
+      "kind": "kpi",
+      "title": "SAT parents",
+      "datasets": [
+        "satStatus"
+      ],
+      "field": "waiting",
+      "reduce": "last"
+    },
+    {
+      "id": "avoided",
+      "kind": "kpi",
+      "title": "SAT avoided",
+      "datasets": [
+        "satStatus"
+      ],
+      "field": "avoided",
+      "reduce": "last"
+    },
+    {
       "id": "progress",
-      "title": "Parents · cumulative",
+      "title": "Parents",
       "kind": "chart",
       "datasets": [
         "trace"
       ],
       "option": {
-        "legend": {},
+        "legend": {
+          "show": true
+        },
         "xAxis": {
           "type": "value",
-          "name": "Seconds"
+          "name": "s"
         },
         "yAxis": {
           "type": "value",
@@ -643,7 +757,7 @@
         },
         "series": [
           {
-            "name": "Parents processed",
+            "name": "Processed",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -657,7 +771,7 @@
             }
           },
           {
-            "name": "New parents excluded",
+            "name": "Closed",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -675,16 +789,18 @@
     },
     {
       "id": "cells",
-      "title": "AB images · cumulative",
+      "title": "AB images",
       "kind": "chart",
       "datasets": [
         "trace"
       ],
       "option": {
-        "legend": {},
+        "legend": {
+          "show": true
+        },
         "xAxis": {
           "type": "value",
-          "name": "Seconds"
+          "name": "s"
         },
         "yAxis": {
           "type": "value",
@@ -693,7 +809,7 @@
         },
         "series": [
           {
-            "name": "AB images screened",
+            "name": "AB screened",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -707,7 +823,7 @@
             }
           },
           {
-            "name": "AB cells excluded",
+            "name": "AB cuts",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
@@ -722,28 +838,79 @@
           }
         ]
       }
+    },
+    {
+      "id": "backlog",
+      "title": "SAT queue · prefixes",
+      "kind": "chart",
+      "datasets": [
+        "satTrace"
+      ],
+      "option": {
+        "legend": {
+          "show": false
+        },
+        "xAxis": {
+          "type": "value",
+          "name": "s"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "SAT queue",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "queued"
+            },
+            "showSymbol": false,
+            "step": "end",
+            "lineStyle": {
+              "type": "solid"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "leaders",
+      "kind": "table",
+      "title": "Largest SAT queues",
+      "datasets": [
+        "satLeaders"
+      ]
     }
   ],
   "layout": [
     {
-      "title": "Level 7 · conditional on inherited exclusions",
+      "title": "Level 7",
       "panels": [
         {
-          "title": "Queue",
+          "title": "Progress",
           "columns": 4,
           "widgets": [
             "phase",
             "closed",
             "completed",
             "remaining",
-            "screened",
-            "cuts",
-            "deferred",
-            "proofs",
-            "checked",
-            "capacity",
+            "queued",
+            "waiting",
+            "avoided",
             "sat",
             "saved"
+          ]
+        },
+        {
+          "title": "Deferred SAT",
+          "columns": 2,
+          "widgets": [
+            "backlog",
+            "leaders"
           ]
         },
         {
@@ -755,9 +922,15 @@
           ]
         },
         {
-          "title": "Unprojected residuals · 4096 walkers",
+          "title": "Diagnostics",
           "columns": 4,
           "widgets": [
+            "screened",
+            "cuts",
+            "deferred",
+            "proofs",
+            "checked",
+            "capacity",
             "gpuorbit",
             "gpubest",
             "gpucurrent",
@@ -765,18 +938,18 @@
           ]
         },
         {
-          "title": "Full rank",
-          "columns": 1,
+          "title": "Residuals",
+          "columns": 2,
           "widgets": [
-            "rankPlot"
+            "rankPlot",
+            "atlas"
           ]
         },
         {
-          "title": "Orbit and pivot detail",
+          "title": "Recent",
           "columns": 1,
           "widgets": [
-            "parents",
-            "atlas"
+            "parents"
           ]
         }
       ]

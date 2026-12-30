@@ -10,8 +10,18 @@ pub struct Runtime {
     pub workers: usize,
     pub tasks: Vec<usize>,
     pub saved: usize,
+    /// Newly proved prefixes only. Replayed proofs do not save another SAT attempt.
+    pub sat_avoided: usize,
     pub replayed: usize,
     pub gpu: Option<Value>,
+}
+
+impl Runtime {
+    fn account_prefix(&mut self, fresh: bool, r: &Record) {
+        self.saved += fresh as usize;
+        self.replayed += (!fresh) as usize;
+        self.sat_avoided += usize::from(fresh && r.engine == 2 && r.capacity.is_some());
+    }
 }
 
 fn schedule(
@@ -166,12 +176,36 @@ pub fn dispatch_selected(
             }
             all[j].accept(&r, ns);
             rt.tasks[worker] += 1;
-            rt.saved += fresh as usize;
-            rt.replayed += (!fresh) as usize;
+            rt.account_prefix(fresh, &r);
             if last.elapsed() >= Duration::from_millis(300) {
                 report(all, rt);
                 last = Instant::now();
             }
         }
     });
+}
+
+#[test]
+fn only_fresh_successful_retries_avoid_sat() {
+    let mut rt = Runtime::default();
+    let mut r = Record {
+        engine: 1,
+        name: "test".into(),
+        id: 0,
+        axis: 0,
+        hash: String::new(),
+        attempts: vec![],
+        capacity: Some(json!({"axis":0})),
+        prefix_model: None,
+        ms: 0,
+    };
+    rt.account_prefix(true, &r);
+    r.engine = 2;
+    r.capacity = None;
+    rt.account_prefix(true, &r);
+    r.capacity = Some(json!({"pre_sat":0}));
+    rt.account_prefix(false, &r);
+    assert_eq!(rt.sat_avoided, 0);
+    rt.account_prefix(true, &r);
+    assert_eq!((rt.saved, rt.replayed, rt.sat_avoided), (3, 1, 1));
 }
