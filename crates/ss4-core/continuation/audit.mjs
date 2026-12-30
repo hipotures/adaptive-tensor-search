@@ -116,6 +116,7 @@ for(const p of s.parents){
  const {map:expected,hashes}=sweep?screen(p,base):{map:read('seed/'+p.name+'/map.json')}
  const list=fs.readdirSync(base).filter(x=>x.startsWith('prefix-'))
  const c={reopened:0,repaired:0,resumed:0,deferred:0,attempts:0,checked:0,models:0,limits:0,switched:0,by_switch:0,by_sat:0,sat:0,unknown:0,sat_cuts:0}
+ let satLeft=0
  const blocked=[],capacity=[]
  const cuts=()=>expected.filter(v=>v>=1&&v<=4||v===6).length
  assert.equal(p.before,cuts())
@@ -210,6 +211,10 @@ for(const p of s.parents){
      assert.equal(sha(canonical(rec.prefix_model.input)),rec.hash)
      model(rec.prefix_model.input,rec.prefix_model.terms,18)
    }
+   if(!closed&&!rec.prefix_model&&viable.length){
+     const a=viable[0][1]
+     if(a.sat.length<a.outstanding.length&&a.sat.every(z=>z.native==='unsat'&&z.chain==='unsat'))satLeft++
+   }
    expected[id]=closed?6:(models||rec.prefix_model)?9:8
  }
  for(const [key,n] of Object.entries(c))assert.equal(p.stats[key],n,p.name+' '+key)
@@ -231,8 +236,10 @@ for(const p of s.parents){
        assert(p.held_directions.includes(inner))
      }
    }
-   assert.equal(p.pending+skipped,expected.filter(x=>x===0||x===7).length)
-   assert.equal(p.cuts+p.pending+skipped+c.deferred+p.direct_models+p.unsupported,p.size)
+   if(p.sat_pending!=null)assert.equal(p.sat_pending,p.capacity_parent?0:satLeft)
+   const unvisited=p.pending-(p.sat_pending??0)
+   assert.equal(unvisited+skipped,expected.filter(x=>x===0||x===7).length)
+   assert.equal(p.cuts+unvisited+skipped+c.deferred+p.direct_models+p.unsupported,p.size)
  }else if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
  report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,...(sweep&&p.bypassed!=null?{bypassed:p.bypassed}:{}),blocked,...c})
 }

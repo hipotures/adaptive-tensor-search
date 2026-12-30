@@ -67,8 +67,10 @@ pub fn alternatives(t: &TensorF2, axis: usize, primary: u32, goal: usize) -> Vec
     candidates.into_iter().take(EXTRA).map(|x| x.1).collect()
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct SatCheck {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     pub index: usize,
     pub native: String,
     pub chain: Option<String>,
@@ -88,7 +90,13 @@ fn tag(a: &Answer) -> String {
     }
     .into()
 }
-fn confirm(t: &TensorF2, goal: usize, index: usize, ms: u64, threads: usize) -> SatCheck {
+pub(super) fn confirm(
+    t: &TensorF2,
+    goal: usize,
+    index: usize,
+    ms: u64,
+    threads: usize,
+) -> SatCheck {
     let start = Instant::now();
     let native = t.complete_ordered(goal, ms, threads, &[], Encoding::NativeXor);
     let chain = (native == Answer::Unsat)
@@ -104,6 +112,7 @@ fn confirm(t: &TensorF2, goal: usize, index: usize, ms: u64, threads: usize) -> 
         None
     };
     SatCheck {
+        reused: false,
         index,
         native: tag(&native),
         chain: chain.as_ref().map(tag),

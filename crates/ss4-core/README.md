@@ -108,3 +108,9 @@ On success the checker writes `results/audit.json` and `results/audit-index.json
 Only completed level-seven waves qualify for reuse. Preparation checks the preceding manifest and seals the previous index as an input. An index entry binds the checker executable, queue digest, fixture flag, complete parent summary and every file path and digest under that parent. Every segment rehashes the files. A missing index or changed checker causes a cold audit. A changed parent is checked again. The partial wave and current GPU evidence are always checked. Identical level-seven build provenance allows preparation to copy the preceding sealed executable.
 
 Run `./checker --audit` in the job directory for a full read-only replay that ignores the index. Use `../checker --audit --fixture` inside the isolated fixture. The optional reference check is `node audit.mjs`. Compare parsed JSON because key order can differ.
+
+### Level-seven SAT policy
+
+Preparation seals `SS4_LEVEL7_SAT` in `sat-policy`. The default `deferred` tries a whole-parent proof before spending SAT time. It shares exact leaf answers within a wave and checks the parent again after a new cell exclusion. A reused SAT entry has `reused: true`, takes zero milliseconds and still counts as a logical check. Unknown answers supply no exclusion. The `inline` policy retains the previous prefix policy. The `off` policy leaves unresolved cells open. Standalone continuation retains inline SAT.
+
+The coordinator atomically replaces each refined prefix. On restart it imports saved checks, resumes partial attempts and stops at the first inconclusive result. In deferred rows `sat_pending` counts open prefixes awaiting SAT. These are included in both `pending` and the deferred cell count. A successful parent proof discharges this work without changing individual cells. A wave with unfinished SAT work stays unsealed.

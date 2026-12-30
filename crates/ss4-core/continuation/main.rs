@@ -3,6 +3,7 @@
 mod audit;
 mod cache;
 mod capacity;
+mod deferred;
 #[cfg(feature = "gpu")]
 mod device;
 mod display;
@@ -66,6 +67,8 @@ struct Parent {
     plan: Mixed,
     map: Vec<u8>,
     queue: VecDeque<usize>,
+    sat_policy: deferred::Policy,
+    sat_queue: std::collections::BTreeSet<usize>,
     stats: Counts,
     old: Option<(usize, Vec<usize>)>,
     before: usize,
@@ -167,6 +170,8 @@ impl Parent {
             plan,
             map,
             queue,
+            sat_policy: deferred::Policy::Inline,
+            sat_queue: Default::default(),
             stats: Counts::default(),
             old,
             before,
@@ -293,7 +298,10 @@ impl Parent {
             if capacity.is_none() && !attempts.iter().any(Attempt::closed) {
                 (capacity, prefix_model) = capacity::stronger(&t, &attempts);
             }
-            if capacity.is_none() && prefix_model.is_none() && !attempts.iter().any(Attempt::closed)
+            if self.sat_policy == deferred::Policy::Inline
+                && capacity.is_none()
+                && prefix_model.is_none()
+                && !attempts.iter().any(Attempt::closed)
             {
                 if let Some(j) = best(&attempts) {
                     solve_remaining(&plans[j], &mut attempts[j], 17, deadline)
@@ -325,6 +333,9 @@ impl Parent {
         let state = status(rec);
         if rec.capacity.is_some() {
             self.capacity_ids.push(id);
+        }
+        if self.sat_policy == deferred::Policy::Deferred && rec.remaining_sat().is_some() {
+            assert!(self.sat_queue.insert(id));
         }
         self.map[id] = state;
         let c = &mut self.stats;

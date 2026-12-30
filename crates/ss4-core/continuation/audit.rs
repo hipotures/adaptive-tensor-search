@@ -387,9 +387,17 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
         if r.capacity.is_some() {
             replay(p, &r);
         }
-        (id, state, r.capacity.is_some(), stats)
+        (
+            id,
+            state,
+            r.capacity.is_some(),
+            r.remaining_sat().is_some(),
+            stats,
+        )
     });
-    for (id, state, capacity, stats) in results {
+    let mut sat_left = 0;
+    for (id, state, capacity, needs_sat, stats) in results {
+        sat_left += usize::from(needs_sat);
         map[id] = state;
         if capacity {
             capacity_ids.push(id);
@@ -427,6 +435,12 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
     let pending = num(&data["pending"]);
     let mut report = json!({"name":p.name,"phase":data["phase"],"gain":n-before,"pending":pending,"blocked":blocked});
     if sweep {
+        // SAT work is also counted among unresolved cells, not unvisited cells.
+        let pending_sat = data.get("sat_pending").map_or(0, |v| {
+            assert_eq!(num(v), if proof { 0 } else { sat_left });
+            num(v)
+        });
+        let pending = pending.checked_sub(pending_sat).unwrap();
         let skipped = data.get("bypassed").map_or(0, num);
         if data.get("bypassed").is_some() {
             report["bypassed"] = json!(skipped);

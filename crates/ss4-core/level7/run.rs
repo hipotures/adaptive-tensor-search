@@ -60,6 +60,8 @@ pub(super) fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
         plan,
         map: vec![0; size],
         queue: VecDeque::new(),
+        sat_policy: deferred::Policy::level7(),
+        sat_queue: Default::default(),
         stats: Counts::default(),
         old: None,
         before: 0,
@@ -239,12 +241,26 @@ fn refine(
             deadline,
             rt,
             |j, _, _| passes[j].proof.is_none(),
-            report,
+            &mut report,
         );
     }
     for (p, pass) in all.iter().zip(&mut passes) {
         if p.queue.is_empty() && pass.proof.is_none() {
             pass.check(p, deadline);
+        }
+    }
+    // A successful parent inference discharges the whole SAT queue.
+    // Recheck the parent after every newly closed cell.
+    let mut memo = deferred::Memo::default();
+    for j in 0..all.len() {
+        while running() && all[j].queue.is_empty() && passes[j].proof.is_none() {
+            let Some(&id) = all[j].sat_queue.first() else {
+                break;
+            };
+            if all[j].refine_sat(id, &mut memo, deadline) {
+                passes[j].check(&all[j], deadline);
+            }
+            report(all, rt);
         }
     }
     passes
@@ -257,7 +273,15 @@ fn describe(p: &Parent, pass: Option<&Refinement>) -> Value {
     row["nested_capacity"] = json!(false);
     row["size"] = json!(p.map.len());
     row["unscreened"] = json!(left);
-    row["pending"] = json!(left + p.queue.len());
+    let pending_sat = if pass.is_some_and(|r| r.proof.is_some()) {
+        0
+    } else {
+        p.sat_queue.len()
+    };
+    if p.sat_policy == deferred::Policy::Deferred {
+        row["sat_pending"] = json!(pending_sat);
+    }
+    row["pending"] = json!(left + p.queue.len() + pending_sat);
     row["direct_models"] = json!(count(5));
     row["unsupported"] = json!(count(10));
     row["stages"] = json!(p.plan.stages());
@@ -265,6 +289,8 @@ fn describe(p: &Parent, pass: Option<&Refinement>) -> Value {
         row["phase"] = json!("Screening")
     } else if !p.queue.is_empty() && row["phase"] != "Closed" {
         row["phase"] = json!("Prefixes")
+    } else if pending_sat > 0 {
+        row["phase"] = json!("SAT")
     }
     if let Some(pass) = pass {
         row["held_directions"] = json!(pass.held);

@@ -76,7 +76,10 @@ case "$stage" in
             node "$pkg/level7/queue.mjs" "$SS4_V103" "$SS4_V105" "$prev"
         fi
         printf '%s\n' "${SS4_LEVEL7_SECONDS:-600}" >budget_s
-        cp level7.json budget_s isolated/
+        policy=${SS4_LEVEL7_SAT:-deferred}
+        case $policy in inline|deferred|off) ;; *) echo "Invalid level seven SAT policy" >&2; exit 64 ;; esac
+        echo "$policy" >sat-policy
+        cp level7.json budget_s sat-policy isolated/
         ;;
     hybrid)
         features=(--features gpu)
