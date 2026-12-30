@@ -35,6 +35,10 @@ pub struct Stats {
     pub redirected_soft: u64,
     pub redirected_preserve: u64,
     pub by_stream: [u64; 3],
+    pub direct34: [u64; 3],
+    pub origins34: [u64; 3],
+    pub origin_ops: [u64; 6],
+    pub origin_lags: [u64; 4],
     #[serde(skip)]
     pub history: Vec<Value>,
 }
@@ -44,6 +48,12 @@ impl Stats {
             "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
+            "linked34":self.origins34.iter().sum::<u64>(),
+            "origin_flip":self.origin_ops[0],"origin_group":self.origin_ops[1],
+            "origin_plus":self.origin_ops[2],"origin_bridge":self.origin_ops[3],
+            "origin_reload":self.origin_ops[4],"origin_host":self.origin_ops[5],
+            "lag2":self.origin_lags[0],"lag16":self.origin_lags[1],
+            "lag256":self.origin_lags[2],"lag_long":self.origin_lags[3],
             "detached":self.detached_best, "blocked":self.protected_best,
             "soft_redirects":self.redirected_soft, "preserve_redirects":self.redirected_preserve,
             "to34":self.redirected34,"fresh":self.reseeded,"promoted":self.promoted}));
@@ -315,9 +325,13 @@ mod online {
             log: &mut File,
             starts: &[Scheme],
             events: &[Event],
+            origins: Option<&[Event]>,
             base: u64,
             steps: u64,
         ) -> Result<()> {
+            if let Some(os) = origins {
+                ensure!(os.len() == events.len(), "unaligned E34 origin buffer");
+            }
             let mut stats = d.routing.take().unwrap();
             let half = ((self.split.end - self.split.exploit) / 2) as u64;
             stats.control.budgeted_steps += half * steps;
@@ -330,7 +344,7 @@ mod online {
             let mut writer = BufWriter::new(log);
             let mut replacements = Vec::new();
             let before = stats.detached_best;
-            for e in events {
+            for (index, e) in events.iter().enumerate() {
                 let w = e.walk as usize;
                 let arm = self.split.arm(w);
                 let stream = if w < self.split.exploit {
@@ -348,6 +362,40 @@ mod online {
                         && extract_ss4_features(&s).elliptic_o36 as u32 == e.ell_after,
                     "inconsistent parked event"
                 );
+                let direct = e.before == 34 && e.ell_before > 0;
+                stats.direct34[stream] += direct as u64;
+                let mut origin = Value::Null;
+                if let Some(os) = origins.filter(|_| direct) {
+                    let o = &os[index];
+                    let input = o.scheme().map_err(anyhow::Error::msg)?;
+                    verify(&input)?;
+                    ensure!(
+                        o.walk == e.walk
+                            && o.generation == e.generation
+                            && o.episode == e.episode
+                            && o.after == 34
+                            && o.step <= e.step
+                            && o.op < 6
+                            && o.ell_after > 0
+                            && extract_ss4_features(&input).elliptic_o36 as u32 == o.ell_after,
+                        "inconsistent E34 origin for walker {}",
+                        w
+                    );
+                    let lag = e.step - o.step;
+                    let bin = match lag {
+                        0..=2 => 0,
+                        3..=16 => 1,
+                        17..=256 => 2,
+                        _ => 3,
+                    };
+                    stats.origins34[stream] += 1;
+                    stats.origin_ops[o.op as usize] += 1;
+                    stats.origin_lags[bin] += 1;
+                    origin = json!({"walk":o.walk,"generation":o.generation,"episode":o.episode,
+                        "step":o.step,"lag":lag,"before":o.before,"ell_before":o.ell_before,
+                        "ell_after":o.ell_after,"op":(["flip","group","plus","bridge","reload","host"][o.op as usize]),
+                        "scheme":input.to_text("ss4-origin","verified E34 episode start")});
+                }
                 let obs = self.counter.record(&mut stats, &s, arm, w)?;
                 let a = match arm {
                     0 => &mut stats.control,
@@ -412,6 +460,7 @@ mod online {
                    "before":e.before,"after":33,"ell_before":e.ell_before,"ell_after":e.ell_after,
                    "class":if obs.cert.is_some(){"pivot_to_c32"}else{"unresolved"},
                    "class_id":obs.id,"first_in_arm":obs.first,"pivot_mode_i_j_k":obs.cert,
+                   "origin34":origin,
                    "local_best_before":e.parked_best(),"retained_id":retained_id,"skip":skip,
                    "probe":probe,"redirect":next,"scheme":s.to_text("ss4-event","verified SS4/F2 transition")});
                 if obs.cert.is_none() {

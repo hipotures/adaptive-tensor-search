@@ -80,6 +80,9 @@ fn archive_transitions(
             discovery.dropped_by_stream[i][k] += omitted;
         }
         if let Some(stats) = &discovery.routing {
+            if stats.direct34[i] != f.down33 {
+                bail!("incomplete E34 to E33 transitions for {}", names[i]);
+            }
             if stats.by_stream[i] != f.parked33 || trace.filled[i * 5 + 2] != 0 {
                 bail!("incomplete E33 event capture for {}", names[i]);
             }
@@ -531,6 +534,7 @@ pub fn run_ss4_escape_trial(
                     &mut discovery_log,
                     &starts,
                     &r.parked,
+                    r.origins.as_deref(),
                     step_base,
                     launch_steps,
                 )?;
@@ -1375,6 +1379,7 @@ mod gpu_parity_tests {
                 &mut log,
                 &starts,
                 parked,
+                step.origins.as_deref(),
                 launch * 256,
                 256,
             )?;
@@ -1409,6 +1414,78 @@ mod gpu_parity_tests {
     }
 
     #[test]
+    fn gpu_e34_origins_follow_launches_and_clones_without_changing_walks() {
+        use fmm::ss4_gpu::{
+            SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32, SS4_FLAG_TRACE_ORIGINS,
+        };
+        let starts = crate::ss4_discovery::guard_inputs();
+        let p = GpuSs4Params {
+            walks: 1024,
+            probes: 16,
+            slack: 6,
+            target: 31,
+            plus_denom: 0,
+            flags: 0,
+            exploit_walks: 0,
+            preserve_walks: 1024,
+            trap_stall_steps: 0,
+            elliptic_protect_steps: 0,
+            plateau: 0,
+            seed: 20261230,
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32,
+        };
+        let mut baseline = GpuSs4Search::new_multi(&starts, p).unwrap();
+        let mut gpu = GpuSs4Search::new_multi(
+            &starts,
+            GpuSs4Params {
+                ss4_flags: p.ss4_flags | SS4_FLAG_TRACE_ORIGINS,
+                ..p
+            },
+        )
+        .unwrap();
+        let mut counts = [0; 2];
+        let mut cloned_slots = HashSet::new();
+        for steps in [1, 255] {
+            let reference = baseline.step(steps).unwrap();
+            let step = gpu.step(steps).unwrap();
+            assert!(reference.origins.is_none());
+            assert_eq!(reference.parked.len(), step.parked.len());
+            assert_eq!(
+                baseline.eval_metrics(false).unwrap(),
+                gpu.eval_metrics(false).unwrap()
+            );
+            for ((a, b), o) in reference
+                .parked
+                .iter()
+                .zip(&step.parked)
+                .zip(step.origins.unwrap())
+            {
+                assert_eq!((a.walk, a.step), (b.walk, b.step));
+                assert_eq!(a.scheme().unwrap().terms, b.scheme().unwrap().terms);
+                if steps > 1 && o.after == 34 && o.op == 5 {
+                    let cloned = usize::from(cloned_slots.contains(&o.walk));
+                    // Only slots actually written by copy_walks have a new generation.
+                    assert_eq!((o.generation, o.step), (cloned as u32, cloned as u64));
+                    counts[cloned] += 1;
+                    crate::ss4_discovery::verify(&o.scheme().unwrap()).unwrap();
+                }
+            }
+            if steps == 1 {
+                let metrics = gpu.eval_metrics(false).unwrap();
+                let pairs: Vec<_> = (0..512)
+                    .filter(|&i| is_e34(&metrics[i]))
+                    .map(|i| (i as i32 + 512, i as i32))
+                    .collect();
+                cloned_slots.extend(pairs.iter().map(|&(dst, _)| dst as u32));
+                for instance in [&mut baseline, &mut gpu] {
+                    instance.copy_walks(&pairs, false, true, 0).unwrap();
+                }
+            }
+        }
+        assert!(counts.iter().all(|n| *n > 0));
+    }
+
+    #[test]
     fn gpu_redirect_retains_32_without_reloading_it() -> Result<()> {
         use crate::ss4_route::{RETAINED, Router, Split};
         use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
@@ -1425,7 +1502,8 @@ mod gpu_parity_tests {
             preserve_walks: 512,
             trap_stall_steps: 0,
             elliptic_protect_steps: 0,
-            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32,
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32
+                | fmm::ss4_gpu::SS4_FLAG_TRACE_ORIGINS,
             plateau: 0,
             seed: 20261230,
         };
@@ -1444,10 +1522,34 @@ mod gpu_parity_tests {
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
         let initial = gpu.eval_metrics(false).unwrap();
         record_starts(&mut d, &initial, 0, 512);
-        let parked = gpu.step(256).unwrap().parked;
+        let step = gpu.step(256).unwrap();
+        let parked = step.parked;
+        let origins = step.origins.as_deref().unwrap();
+        assert!(parked.len() > fmm::ss4_gpu::EVENT_CAPACITY);
+        for (e, o) in parked.iter().zip(origins) {
+            assert_eq!(e.generation, 2);
+            assert_eq!((o.walk, o.generation, o.step, o.op), (e.walk, 2, 0, 5));
+            let mut saved = o.scheme().unwrap().terms;
+            let mut expected = starts[e.walk as usize % 2].terms.clone();
+            saved.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(saved, expected);
+        }
         assert!(parked.iter().all(|e| e.parked_best() == 32));
         let before = gpu.eval_metrics(false).unwrap();
-        router.dispatch(&mut gpu, &mut d, &mut log, &starts, &parked, 0, 256)?;
+        router.dispatch(
+            &mut gpu,
+            &mut d,
+            &mut log,
+            &starts,
+            &parked,
+            Some(origins),
+            0,
+            256,
+        )?;
+        let stats = d.routing.as_ref().unwrap();
+        assert_eq!(stats.direct34, stats.origins34);
+        assert_eq!(stats.origin_ops[5], parked.len() as u64);
         let after = gpu.eval_metrics(false).unwrap();
         let mut routed = [0; 3];
         for e in &parked {

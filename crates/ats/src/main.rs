@@ -768,8 +768,12 @@ mod publication_cli_tests{
         assert!(!budget.ss4.ss4_escape);
         assert!(!budget.ss4.ss4_route_c32);
         assert!(!budget.ss4.ss4_detach_best);
+        assert!(!budget.ss4.ss4_trace_origins);
         let mut config = budget.ss4.clone();
         config.ss4_escape = true;
+        config.ss4_trace_origins = true;
+        assert!(config.validate().is_err());
+        config.ss4_trace_origins = false;
         config.ss4_detach_best = true;
         assert!(config.validate().is_err());
         config.ss4_route_c32 = true;

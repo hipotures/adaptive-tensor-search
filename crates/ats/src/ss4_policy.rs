@@ -1020,6 +1020,10 @@ pub struct Ss4EscapeConfig {
     #[arg(long)]
     #[serde(default)]
     pub ss4_detach_best: bool,
+    /// Attach the exact E34 episode origin to each direct E33 arrival outside the capped sample.
+    #[arg(long)]
+    #[serde(default)]
+    pub ss4_trace_origins: bool,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1072,6 +1076,7 @@ impl Default for Ss4EscapeConfig {
             ss4_escape: false,
             ss4_route_c32: false,
             ss4_detach_best: false,
+            ss4_trace_origins: false,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1089,6 +1094,9 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_trace_origins && !self.ss4_route_c32 {
+            bail!("--ss4-trace-origins requires --ss4-route-c32");
+        }
         if self.ss4_detach_best && !self.ss4_route_c32 {
             bail!("--ss4-detach-best requires --ss4-route-c32");
         }
@@ -1135,6 +1143,9 @@ impl Ss4EscapeConfig {
         let mut f = 0u32;
         if self.ss4_route_c32 {
             f |= fmm::ss4_gpu::SS4_FLAG_ROUTE_C32;
+        }
+        if self.ss4_trace_origins {
+            f |= fmm::ss4_gpu::SS4_FLAG_TRACE_ORIGINS;
         }
         if !self.no_plus_filter {
             f |= fmm::ss4_gpu::SS4_FLAG_PLUS_FILTER | fmm::ss4_gpu::SS4_FLAG_SKIP_C32_PLUS;

@@ -13,6 +13,7 @@ pub const SS4_FLAG_TAU_RESTART: u32 = 1 << 3;
 pub const SS4_FLAG_SKIP_C32_PLUS: u32 = 1 << 4;
 pub const SS4_FLAG_ELLIPTIC_PRESERVE: u32 = 1 << 5;
 pub const SS4_FLAG_ROUTE_C32: u32 = 1 << 6;
+pub const SS4_FLAG_TRACE_ORIGINS: u32 = 1 << 7;
 
 pub const SS4_STALL_BUCKETS: usize = 12;
 
@@ -184,6 +185,8 @@ pub struct GpuSs4StepResult {
     pub counters: GpuSs4Counters,
     pub kernel_ms: f32,
     pub parked: Vec<Event>,
+    /// Aligned with parked events. A missing E34 predecessor is marked by after == 0.
+    pub origins: Option<Vec<Event>>,
 }
 
 unsafe extern "C" {
@@ -242,9 +245,10 @@ unsafe extern "C" {
         vecs: *const u16,
         n: i32,
     ) -> i32;
-    fn fg_ss4_take_parked(
+    fn fg_ss4_take_parked_v2(
         h: *mut c_void,
         out: *mut Event,
+        origins: *mut Event,
         capacity: usize,
         event_bytes: usize,
         count: *mut u32,
@@ -279,6 +283,7 @@ pub struct GpuSs4Search {
     slots: usize,
     walks: usize,
     route_c32: bool,
+    trace_origins: bool,
 }
 
 impl GpuSs4Search {
@@ -301,6 +306,9 @@ impl GpuSs4Search {
 
     pub fn new_multi(starts: &[Scheme], p: GpuSs4Params) -> Result<Self, String> {
         let ss4_fmt = Self::ss4_format();
+        if p.ss4_flags & SS4_FLAG_TRACE_ORIGINS != 0 && p.ss4_flags & SS4_FLAG_ROUTE_C32 == 0 {
+            return Err("SS4 origin tracing requires parked arrivals".into());
+        }
         if p.walks == 0
             || p.walks > i32::MAX as u32 / 32
             || p.exploit_walks > p.walks
@@ -359,6 +367,7 @@ impl GpuSs4Search {
             slots,
             walks: p.walks as usize,
             route_c32: p.ss4_flags & SS4_FLAG_ROUTE_C32 != 0,
+            trace_origins: p.ss4_flags & SS4_FLAG_TRACE_ORIGINS != 0,
         })
     }
 
@@ -380,15 +389,21 @@ impl GpuSs4Search {
             return Err(err());
         }
         let mut parked = Vec::<Event>::new();
+        let mut origins = self
+            .trace_origins
+            .then(|| Vec::<Event>::with_capacity(self.walks));
         if self.route_c32 {
             parked.reserve_exact(self.walks);
             let mut n = 0u32;
             // The ABI checks both sizes and initializes the first n records. The
             // device zeroes all unused slots before the first launch.
             unsafe {
-                if fg_ss4_take_parked(
+                if fg_ss4_take_parked_v2(
                     self.h,
                     parked.as_mut_ptr(),
+                    origins
+                        .as_mut()
+                        .map_or(std::ptr::null_mut(), Vec::as_mut_ptr),
                     self.walks,
                     std::mem::size_of::<Event>(),
                     &mut n,
@@ -398,8 +413,32 @@ impl GpuSs4Search {
                 }
                 assert!(n as usize <= self.walks);
                 parked.set_len(n as usize);
+                if let Some(os) = &mut origins {
+                    os.set_len(n as usize);
+                }
             }
             parked.sort_unstable_by_key(|e| e.walk);
+            if let Some(os) = &mut origins {
+                os.sort_unstable_by_key(|o| o.walk);
+                for (e, o) in parked.iter().zip(os.iter()) {
+                    let direct = e.before == 34 && e.ell_before > 0;
+                    if o.walk != e.walk
+                        || (!direct && o.after != 0)
+                        || (direct
+                            && (o.after != 34
+                                || o.ell_after == 0
+                                || o.step > e.step
+                                || o.op > 5
+                                || o.stream != e.stream
+                                || o.generation != e.generation
+                                || o.parent != e.parent
+                                || o.parent_generation != e.parent_generation
+                                || o.episode != e.episode))
+                    {
+                        return Err("missing or stale SS4 E34 origin".into());
+                    }
+                }
+            }
             if parked.windows(2).any(|p| p[0].walk == p[1].walk)
                 || parked
                     .iter()
@@ -410,6 +449,7 @@ impl GpuSs4Search {
         }
         Ok(GpuSs4StepResult {
             parked,
+            origins,
             best_rank: best_rank as usize,
             best_walk,
             counters,

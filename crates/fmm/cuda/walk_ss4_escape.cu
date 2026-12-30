@@ -74,6 +74,7 @@ constexpr uint32_t kSs4TauRestart = 1u << 3;
 constexpr uint32_t kSs4SkipC32Plus = 1u << 4;
 constexpr uint32_t kSs4EllipticPreserve = 1u << 5;
 constexpr uint32_t kSs4RouteC32 = 1u << 6;
+constexpr uint32_t kSs4TraceOrigins = 1u << 7;
 
 constexpr int kSs4StallBuckets = 12;
 constexpr uint32_t kSs4StallBins = 8194; // last bin is overflow
@@ -563,6 +564,36 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   // stops after its first elliptic 33, before plateau or burst handling.
   unsigned park_slot = ~0u;
   unsigned long long tick = 0;
+  // After the ordinary queues: W parked events, optionally W aligned
+  // origins for the host and W persistent walker-local episode starts.
+  constexpr unsigned mailbox = kEventQueues*kEventCapacity;
+  const bool trace_origins = st.parked && (p.ss4_flags & kSs4TraceOrigins);
+  auto snapshot = [&](Ss4Event& ev, int old_rank, int old_ell, unsigned op) {
+    if (lane==0) {
+      const auto id=st.lineage[w];
+      ev.step=st.step_base+tick;
+      ev.episode=id.episode;
+      ev.walk=w; ev.generation=id.generation; ev.parent=id.parent;
+      ev.parent_generation=id.parent_generation; ev.stream=stream; ev.op=op;
+      ev.before=old_rank; ev.after=rank; ev.ell_before=old_ell; ev.ell_after=cur_ell;
+    }
+#pragma unroll
+    for (int i=0;i<S;i++)
+#pragma unroll
+      for (int c=0;c<3;c++) ev.data[(i*3+c)*32+lane]=t.at(i,c);
+  };
+  auto start_origin = [&](int before, int ell, unsigned op) {
+    snapshot(st.events[mailbox+2*p.walks+w], before, ell, op);
+  };
+  // A launch boundary does not end an episode. Host starts, clones and
+  // replacements have a new generation even when their rank is unchanged.
+  if (trace_origins && rank==34 && cur_ell>0) {
+    const auto& active = st.events[mailbox+2*p.walks+w];
+    int fresh = 0;
+    if (lane==0) fresh = active.after!=34 ||
+        active.generation!=st.lineage[w].generation || active.episode!=st.lineage[w].episode;
+    if (__shfl_sync(kFull,fresh,0)) start_origin(0,0,5);
+  }
   auto changed = [&](int old_rank, int old_ell, unsigned op) {
     if (old_rank == rank && (old_ell>0)==(cur_ell>0)) return;
     if (old_ell && !cur_ell) {
@@ -578,6 +609,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       count(Enter34);
       if (op==3) count(Bridge34);
       if (lane==0) ++st.lineage[w].episode;
+      if (trace_origins) start_origin(old_rank,old_ell,op);
     }
     if (rank>34 || (rank>32 && !cur_ell)) return;
     unsigned bucket = rank<=31 ? 0u : (rank==32 ? 1u : (rank==33 ? 2u : 3u));
@@ -593,26 +625,32 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       if (lane == 0) park_slot = atomicAdd(st.parked, 1u);
       park_slot = __shfl_sync(kFull, park_slot, 0);
       if (park_slot >= p.walks) return; // host rejects any overflow
-      slot = kEventQueues*kEventCapacity + park_slot;
+      slot = mailbox + park_slot;
+      if (trace_origins) {
+        auto& dst = st.events[slot+p.walks];
+        if (was34) {
+          __syncwarp(kFull);
+          const auto& src = st.events[mailbox+2*p.walks+w];
+          if (lane==0) {
+            dst.step=src.step; dst.walk=src.walk; dst.generation=src.generation;
+            dst.parent=src.parent; dst.parent_generation=src.parent_generation;
+            dst.stream=src.stream; dst.op=src.op; dst.before=src.before; dst.after=src.after;
+            dst.ell_before=src.ell_before; dst.ell_after=src.ell_after; dst.episode=src.episode;
+          }
+#pragma unroll
+          for (int j=0;j<3*S;j++) dst.data[j*32+lane]=src.data[j*32+lane];
+        } else if (lane==0) {
+          dst.walk=w;
+          dst.after=0; // no direct E34 predecessor, ignore the rest
+        }
+      }
     } else {
       if (lane==0) slot=atomicAdd(&st.trace->filled[bucket],1ULL);
       slot=__shfl_sync(kFull,slot,0);
       if (slot>=kEventCapacity) return;
       slot += bucket*kEventCapacity;
     }
-    Ss4Event& ev=st.events[slot];
-    if (lane==0) {
-      const auto id=st.lineage[w];
-      ev.step=st.step_base+tick;
-      ev.episode=id.episode;
-      ev.walk=w; ev.generation=id.generation; ev.parent=id.parent;
-      ev.parent_generation=id.parent_generation; ev.stream=stream; ev.op=op;
-      ev.before=old_rank; ev.after=rank; ev.ell_before=old_ell; ev.ell_after=cur_ell;
-    }
-#pragma unroll
-    for (int i=0;i<S;i++)
-#pragma unroll
-      for (int c=0;c<3;c++) ev.data[(i*3+c)*32+lane]=t.at(i,c);
+    snapshot(st.events[slot],old_rank,old_ell,op);
   };
 
   auto group_reduce = [&](uint32_t G, int s_own, int d) -> bool {
@@ -729,6 +767,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
   };
 
   auto reload = [&](bool allow_tau) {
+    const int prior_rank=rank, prior_ell=cur_ell;
     count(Reloaded);
     if (bridge_active) count(CancelledBridge);
     if (rank==34 && cur_ell>0) count(Reset34);
@@ -765,6 +804,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     if (rank==34 && cur_ell>0) {
       count(Enter34); count(Reload34);
       if (lane==0) ++st.lineage[w].episode;
+      if (trace_origins) start_origin(prior_rank,prior_ell,4);
     }
     ++cnt.resets;
   };
@@ -1474,6 +1514,13 @@ __global__ void ss4_force_bridge_kernel(Ss4DevState st, uint32_t protect_steps,
     st.rank[w] = rank;
     st.protect_rem[w] = protect_steps;
     // This is a host-forced state, outside the autonomous bridge cohort.
+    // Invalidate any prior E34 start in the same slot.
+    if (st.parked) {
+      auto& id=st.lineage[w];
+      ++id.generation;
+      id.parent=~0u;
+      id.parent_generation=0;
+    }
     st.bridge_active[w] = 0u;
     st.bridge_age[w] = 0u;
     st.trap_stall[w] = 0u;
@@ -1559,7 +1606,8 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
   SS4_CK(cudaMalloc(&h->bridge_active, W * sizeof(uint8_t)));
   SS4_CK(cudaMalloc(&h->counters, W * sizeof(Ss4WalkCounters)));
   SS4_CK(cudaMalloc(&h->stall_hist, kSs4StallBuckets * sizeof(unsigned long long)));
-  const size_t mailboxes = (params->ss4_flags & kSs4RouteC32) ? W : 0;
+  const size_t mailboxes = (params->ss4_flags & kSs4RouteC32)
+      ? W * ((params->ss4_flags & kSs4TraceOrigins) ? 3 : 1) : 0;
   if (mailboxes) {
     SS4_CK(cudaMalloc(&h->parked, sizeof(unsigned)));
     SS4_CK(cudaMemset(h->parked, 0, sizeof(unsigned)));
@@ -1861,18 +1909,23 @@ int fg_ss4_force_bridge_2to4(void* handle, const int* walk_ids, const int* i_idx
   return 0;
 }
 
-int fg_ss4_take_parked(void* handle, Ss4Event* out, size_t capacity,
+int fg_ss4_take_parked_v2(void* handle, Ss4Event* out, Ss4Event* origins, size_t capacity,
                         size_t event_bytes, unsigned* n) {
   auto* h = static_cast<Ss4Handle*>(handle);
   *n = 0;
   if (!h->parked) return 0;
   SS4_CK(cudaMemcpy(n,h->parked,sizeof(*n),cudaMemcpyDeviceToHost));
-  if (*n > capacity || *n > h->p.walks || event_bytes != sizeof(Ss4Event)) {
+  if (*n > capacity || *n > h->p.walks || event_bytes != sizeof(Ss4Event) ||
+      bool(origins) != bool(h->p.ss4_flags & kSs4TraceOrigins)) {
     snprintf(g_ss4_err,sizeof(g_ss4_err),"SS4 arrival count or ABI mismatch");
     return 1;
   }
   if (*n) {
     SS4_CK(cudaMemcpy(out,h->events+kEventQueues*kEventCapacity,*n*sizeof(Ss4Event),cudaMemcpyDeviceToHost));
+    if (origins) {
+      SS4_CK(cudaMemcpy(origins,h->events+kEventQueues*kEventCapacity+h->p.walks,
+                       *n*sizeof(Ss4Event),cudaMemcpyDeviceToHost));
+    }
     SS4_CK(cudaMemset(h->parked,0,sizeof(unsigned)));
   }
   return 0;

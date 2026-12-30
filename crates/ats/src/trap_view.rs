@@ -386,7 +386,7 @@ pub fn extend(d: &mut Value) {
 
 /// Only enabled for the comparison. A snapshot holds every epoch, even
 /// when Visualis receives a coarser series of immutable measurements.
-pub fn extend_routing(d: &mut Value) {
+pub fn extend_routing(d: &mut Value, trace_origins: bool) {
     let mut dims = vec![
         json!({"id":"time","label":"Time","type":"time"}),
         json!({"id":"elapsed_s","label":"Elapsed","type":"number","unit":"s","min":0}),
@@ -408,6 +408,17 @@ pub fn extend_routing(d: &mut Value) {
         ("blocked", "Redirects blocked by best"),
         ("soft_redirects", "Soft redirects"),
         ("preserve_redirects", "Preserve redirects"),
+        ("linked34", "Verified E34 origins"),
+        ("origin_flip", "Flip"),
+        ("origin_group", "Group"),
+        ("origin_plus", "Plus"),
+        ("origin_bridge", "Bridge"),
+        ("origin_reload", "Reload"),
+        ("origin_host", "Host"),
+        ("lag2", "0–2 steps"),
+        ("lag16", "3–16 steps"),
+        ("lag256", "17–256 steps"),
+        ("lag_long", "257+ steps"),
     ] {
         dims.push(json!({"id":field,"label":title,"type":"integer","domain":"discrete","min":0,"quantization":1}));
     }
@@ -468,7 +479,36 @@ pub fn extend_routing(d: &mut Value) {
             "Redirects by protection policy",
             "Redirects",
             "Actual replacements in the redirect arm. Both streams have 768 slots in the 4096-walker comparison with a 75% escape fraction and a 50% preserve fraction.",
-            vec![("soft_redirects", "Soft"), ("preserve_redirects", "Preserve")],
+            vec![
+                ("soft_redirects", "Soft"),
+                ("preserve_redirects", "Preserve"),
+            ],
+        ),
+        (
+            "e33-origins",
+            "How each E34 episode started",
+            "Exits to E33",
+            "Verified origins on direct E34 to E33 exits across all walkers, independent of the capped E34 sample. Host includes starts, clones and replacements.",
+            vec![
+                ("origin_flip", "Flip"),
+                ("origin_group", "Group"),
+                ("origin_plus", "Plus"),
+                ("origin_bridge", "Bridge"),
+                ("origin_reload", "Reload"),
+                ("origin_host", "Host"),
+            ],
+        ),
+        (
+            "e33-lags",
+            "Steps from entering E34 to reaching E33",
+            "Exits to E33",
+            "Cumulative counts by iteration difference within one continuous E34 episode. A step may contain multiple operations.",
+            vec![
+                ("lag2", "0–2"),
+                ("lag16", "3–16"),
+                ("lag256", "17–256"),
+                ("lag_long", "257+"),
+            ],
         ),
         (
             "e33-actions",
@@ -482,6 +522,9 @@ pub fn extend_routing(d: &mut Value) {
             ],
         ),
     ] {
+        if !trace_origins && matches!(id, "e33-origins" | "e33-lags") {
+            continue;
+        }
         let series: Vec<_> = fields
             .iter()
             .enumerate()
@@ -508,6 +551,15 @@ pub fn extend_routing(d: &mut Value) {
            {"title":"Walker routing","columns":2,"widgets":["e33-entries","e33-actions"]}
         ]
     }));
+    if trace_origins {
+        d["layout"][0]["panels"].as_array_mut().unwrap().insert(
+            2,
+            json!({
+                "title":"Direct E34 → E33 exits · verified episode origins",
+                "columns":2,"widgets":["e33-origins","e33-lags"]
+            }),
+        );
+    }
 }
 
 pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
@@ -711,7 +763,7 @@ mod tests {
             "pending":3,"censored":4,"stream":"preserve","walkers":1536,"active":30,
             "enter34":4,"down33":1,"down32":0,"down_target":0,"lost34":0,"up34":1,"reset34":1,
             "rejected":9,"injected":10,"continuous100":2,"lost_bridge":1,"reloaded":1,"hard_violations":0}));
-        extend_routing(&mut def);
+        extend_routing(&mut def, true);
         mv_protocol::validate_definition(&def).unwrap();
         let stats = pol.discovery.routing.get_or_insert_with(Default::default);
         stats.snapshot(0.0);
@@ -719,6 +771,9 @@ mod tests {
         stats.redirect.classes = 3;
         stats.classes = 5;
         stats.detached_best = 3;
+        stats.origins34[2] = 2;
+        stats.origin_ops[3] = 2;
+        stats.origin_lags[2] = 2;
         stats.redirected_soft = 4;
         stats.redirected_preserve = 2;
         stats.snapshot(30.0);
@@ -727,6 +782,9 @@ mod tests {
         assert_eq!(ds["ss4-classes-v1"][1]["detached"], 3);
         assert_eq!(ds["ss4-classes-v1"][1]["blocked"], 0);
         assert_eq!(ds["ss4-classes-v1"][1]["soft_redirects"], 4);
+        assert_eq!(ds["ss4-classes-v1"][1]["linked34"], 2);
+        assert_eq!(ds["ss4-classes-v1"][1]["origin_bridge"], 2);
+        assert_eq!(ds["ss4-classes-v1"][1]["lag256"], 2);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",
