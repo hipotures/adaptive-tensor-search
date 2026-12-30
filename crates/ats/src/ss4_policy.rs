@@ -1036,10 +1036,14 @@ pub struct Ss4EscapeConfig {
     #[arg(long)]
     #[serde(default)]
     pub ss4_shift_core: bool,
-    /// Shift exactly five of the ten traceless isolated terms before refactoring.
+    /// Shift five isolated terms before refactoring. All five are traceless by default.
     #[arg(long)]
     #[serde(default)]
     pub ss4_half_shift: bool,
+    /// Number of the five shifted terms with tr(C)=1. Requires --ss4-half-shift.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
+    #[serde(default)]
+    pub ss4_shift_trace_ones: u8,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1097,6 +1101,7 @@ impl Default for Ss4EscapeConfig {
             ss4_link_mix: false,
             ss4_shift_core: false,
             ss4_half_shift: false,
+            ss4_shift_trace_ones: 0,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1114,6 +1119,9 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_shift_trace_ones > 5 || (self.ss4_shift_trace_ones > 0 && !self.ss4_half_shift) {
+            bail!("--ss4-shift-trace-ones must be 0..=5 and requires --ss4-half-shift when positive");
+        }
         if self.ss4_half_shift && !self.ss4_shift_core {
             bail!("--ss4-half-shift requires --ss4-shift-core");
         }

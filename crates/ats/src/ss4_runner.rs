@@ -323,7 +323,7 @@ pub fn run_ss4_escape_trial(
             b.ss4.ss4_pivot_mix,
             b.ss4.ss4_link_mix,
             if b.ss4.ss4_half_shift {
-                crate::ss4_mix::ShiftMode::Half
+                crate::ss4_mix::ShiftMode::Half(b.ss4.ss4_shift_trace_ones)
             } else if b.ss4.ss4_shift_core {
                 crate::ss4_mix::ShiftMode::Full
             } else {
@@ -1506,12 +1506,17 @@ mod gpu_parity_tests {
 
     #[test]
     fn gpu_half_shift_matches_saved_terms() -> Result<()> {
-        check_pivot_restart(crate::ss4_mix::ShiftMode::Half)
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Half(0))
+    }
+
+    #[test]
+    fn gpu_trace_one_shift_matches_saved_terms() -> Result<()> {
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Half(5))
     }
 
     fn check_pivot_restart(mode: crate::ss4_mix::ShiftMode) -> Result<()> {
         let shift = mode != crate::ss4_mix::ShiftMode::Off;
-        let half = mode == crate::ss4_mix::ShiftMode::Half;
+        let half = matches!(mode, crate::ss4_mix::ShiftMode::Half(_));
         use crate::ss4_route::{RETAINED, Router, Split};
         use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
         let starts = crate::ss4_discovery::guard_inputs();
@@ -1604,7 +1609,12 @@ mod gpu_parity_tests {
         assert_eq!(stats.shifted, if shift { stats.mixed } else { 0 });
         assert_eq!(stats.half_shifts, if half { stats.mixed } else { 0 });
         if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift) {
-            fs::copy(tmp.join("events.jsonl"), std::path::PathBuf::from(dir).join(if half { "half-events.jsonl" } else { "shift-events.jsonl" }))?;
+            let file = match mode {
+                crate::ss4_mix::ShiftMode::Half(0) => "half-events.jsonl",
+                crate::ss4_mix::ShiftMode::Half(_) => "trace-events.jsonl",
+                _ => "shift-events.jsonl",
+            };
+            fs::copy(tmp.join("events.jsonl"), std::path::PathBuf::from(dir).join(file))?;
         }
         assert_eq!(stats.mixed + stats.mix_no_candidate, stats.redirect.returns);
         for line in fs::read_to_string(tmp.join("events.jsonl"))?.lines() {
@@ -1614,6 +1624,13 @@ mod gpu_parity_tests {
                 let w = row["walk"].as_i64().unwrap() as i32;
                 let saved = Scheme::parse(row["redirect"]["scheme"].as_str().unwrap()).unwrap();
                 assert_eq!(row["redirect"]["mix"]["shift"].is_object(), shift);
+                if let crate::ss4_mix::ShiftMode::Half(n) = mode {
+                    let before = Scheme::parse(row["scheme"].as_str().unwrap()).unwrap();
+                    let after = crate::ss4_mix::isolated(&saved);
+                    let lost = crate::ss4_mix::isolated(&before).into_iter()
+                        .filter(|t| crate::ss4_mix::trace_one(t) && !after.contains(t)).count();
+                    assert_eq!(lost, n as usize);
+                }
                 assert_eq!(saved.rank(), if shift || row["redirect"]["link"].is_object() { 35 } else { 34 });
                 assert_eq!(saved.terms, gpu.current_scheme(w).unwrap().terms);
             }

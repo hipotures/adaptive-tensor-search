@@ -31,6 +31,8 @@ pub struct Stats {
     pub redirected35: u64,
     pub core_restored: u64,
     pub core_changed: u64,
+    pub trace_one_changed: u64,
+    pub trace_one_kept: u64,
     pub shifted: u64,
     pub half_shifts: u64,
     pub shift_completed: u64,
@@ -58,6 +60,24 @@ pub struct Stats {
     pub history: Vec<Value>,
 }
 impl Stats {
+    #[cfg(any(test, feature = "gpu"))]
+    fn record_trace_terms(
+        &mut self,
+        original: &[fmm::scheme::Term],
+        injected: Option<&[fmm::scheme::Term]>,
+        current: &[fmm::scheme::Term],
+    ) {
+        use crate::ss4_mix::trace_one;
+        if original.iter().any(|t| trace_one(t) && !current.contains(t)) {
+            self.trace_one_changed += 1;
+        }
+        if injected.is_some_and(|terms| terms.iter().any(|t| {
+            trace_one(t) && !original.contains(t) && current.contains(t)
+        })) {
+            self.trace_one_kept += 1;
+        }
+    }
+
     pub fn snapshot(&mut self, elapsed: f64) {
         let mut row = json!({"elapsed_s":elapsed,"time":crate::telemetry::now(),
             "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
@@ -65,6 +85,8 @@ impl Stats {
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
             "linked34":self.origins34.iter().sum::<u64>()});
         let mix = json!({
+            "trace_one_changed":self.trace_one_changed,"trace_one_kept":self.trace_one_kept,
+            "trace_one_restored":self.core_restored+self.core_changed-self.trace_one_changed,
             "half_shifts":self.half_shifts,"full_shifts":self.shifted-self.half_shifts,
             "shift_completed":self.shift_completed,"shifted":self.shifted,"shift_kept":self.shift_kept,"shift_other":self.shift_other,
             "linked35":self.redirected35-self.shifted,
@@ -471,6 +493,7 @@ mod online {
                     } else {
                         depth = old.depth;
                         let current = crate::ss4_mix::isolated(&s);
+                        stats.record_trace_terms(&old.isolated, old.injected.as_deref(), &current);
                         if old.isolated.iter().all(|t| current.contains(t)) {
                             stats.core_restored += 1;
                         } else {
@@ -555,7 +578,7 @@ mod online {
                                         (second, Some(m))
                                     }
                                     None if self.shift != ShiftMode::Off => {
-                                        stats.half_shifts += (self.shift == ShiftMode::Half) as u64;
+                                        stats.half_shifts += matches!(self.shift, ShiftMode::Half(_)) as u64;
                                         stats.shifted += 1;
                                         stats.redirected35 += 1;
                                         (cand, None)
@@ -573,7 +596,7 @@ mod online {
                                         isolated: crate::ss4_mix::isolated(&s),
                                         injected: (self.shift != ShiftMode::Off)
                                             .then(|| crate::ss4_mix::isolated(&cand)),
-                                        full_neighbor: (self.shift == ShiftMode::Half).then(|| {
+                                        full_neighbor: matches!(self.shift, ShiftMode::Half(_)).then(|| {
                                             crate::ss4_mix::full_neighbor(
                                                 &s,
                                                 cert[0],
@@ -652,6 +675,8 @@ mod online {
                     == stats.mix_same + stats.mix_different + stats.mix_unresolved
                     && stats.shifted <= stats.redirected35
                     && stats.half_shifts <= stats.shifted
+                    && stats.trace_one_changed <= stats.core_changed
+                    && stats.trace_one_kept <= stats.shifted
                     && stats.shift_completed <= stats.half_shifts
                     && (self.shift == ShiftMode::Off
                         || (stats.shifted == stats.mixed
@@ -685,6 +710,19 @@ pub use online::{Router, RETAINED};
 mod tests {
     use super::*;
     use crate::ss4_policy::{apply_tau, canon_c32_scheme, ELLIPTIC_VECS};
+
+    #[test]
+    fn trace_one_return_is_distinct_from_a_traceless_change() {
+        let original = [[1, 2, 1], [3, 4, 2]];
+        let shifted = [[1, 6, 1], [3, 4, 2]];
+        let mut stats = Stats::default();
+        stats.record_trace_terms(&original, Some(&shifted), &[[1, 2, 1], [3, 6, 2]]);
+        assert_eq!((stats.trace_one_changed, stats.trace_one_kept), (0, 0));
+        stats.record_trace_terms(&original, Some(&shifted), &shifted);
+        assert_eq!((stats.trace_one_changed, stats.trace_one_kept), (1, 1));
+        stats.record_trace_terms(&original, Some(&shifted), &[[1, 7, 1], [3, 4, 2]]);
+        assert_eq!((stats.trace_one_changed, stats.trace_one_kept), (2, 1));
+    }
 
     #[test]
     fn disjoint_matched_arms() {

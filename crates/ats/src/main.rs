@@ -782,6 +782,10 @@ mod publication_cli_tests{
         config.ss4_route_c32 = true;
         config.validate().unwrap();
         assert!(!config.ss4_half_shift);
+        assert_eq!(config.ss4_shift_trace_ones, 0);
+        config.ss4_shift_trace_ones = 5;
+        assert!(config.validate().is_err());
+        config.ss4_shift_trace_ones = 0;
         config.ss4_half_shift = true;
         assert!(config.validate().is_err());
         config.ss4_half_shift = false;
@@ -802,6 +806,10 @@ mod publication_cli_tests{
         config.validate().unwrap();
         config.ss4_half_shift = true;
         config.validate().unwrap();
+        config.ss4_shift_trace_ones = 5;
+        config.validate().unwrap();
+        config.ss4_shift_trace_ones = 6;
+        assert!(config.validate().is_err());
         assert!(budget.run_dir.is_none());
         assert_eq!(budget.static_arm(),core::portfolio()[0]);
         budget.validate().unwrap();

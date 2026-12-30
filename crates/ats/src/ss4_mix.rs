@@ -2,9 +2,9 @@
 //! verified factorization, never evidence of a rank improvement on its own.
 use crate::ss4_discovery::{reduce_slice, verify};
 use crate::ss4_policy::ORBIT_LUT;
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use fmm::scheme::{Scheme, Term};
-use rand::{seq::SliceRandom, Rng};
+use rand::{Rng, seq::SliceRandom};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -241,14 +241,37 @@ fn extend(span: &mut Vec<u128>, v: u128) {
 pub enum ShiftMode {
     Off,
     Full,
-    Half,
+    Half(u8),
+}
+
+pub fn trace_one(t: &Term) -> bool {
+    (t[2] & 0x8421).count_ones() % 2 == 1
+}
+
+// Each mask pair represents one five-term choice. The v10 case uses the
+// original ordering of the 252 traceless masks and the same RNG calls.
+fn mask_pairs(ones: u8) -> Vec<(u16, u16)> {
+    let masks = |n: u32, k: u8| {
+        if k == 0 {
+            return vec![0u16];
+        }
+        (0..(1u32 << n))
+            .filter(|m| m.count_ones() == u32::from(k))
+            .map(|m| m as u16)
+            .collect::<Vec<_>>()
+    };
+    let b = masks(16, ones);
+    masks(10, 5 - ones)
+        .into_iter()
+        .flat_map(|a| b.iter().map(move |&m| (a, m)))
+        .collect()
 }
 
 /// The full neighbor is a prediction in fixed coordinates, not a discovery.
 pub fn full_neighbor(s: &Scheme, d: usize, delta: u128) -> Vec<Term> {
     let mut set = isolated(s);
     for t in &mut set {
-        if (t[2] & 0x8421).count_ones() % 2 == 0 {
+        if !trace_one(t) {
             t[d] ^= delta;
         }
     }
@@ -275,27 +298,28 @@ pub fn shift_core(
         i != j && i != k && j != k && tri.iter().all(|&x| s.terms[x][d] == delta),
         "invalid common factor"
     );
-    let indices: Vec<_> = isolated_indices(&s.terms)
+    let (ones, zeros): (Vec<_>, Vec<_>) = isolated_indices(&s.terms)
         .into_iter()
-        .filter(|&x| (s.terms[x][2] & 0x8421).count_ones() % 2 == 0)
-        .collect();
-    if indices.len() != 10 {
+        .partition(|&x| trace_one(&s.terms[x]));
+    if zeros.len() != 10 || ones.len() != 16 {
         return Ok(None);
     }
     match mode {
         ShiftMode::Off => Ok(None),
-        ShiftMode::Full => factor_shift(s, tri, d, delta, indices, rng),
-        ShiftMode::Half => {
-            // Search a permutation of the 252 masks without replacement.
-            // Five terms must differ from each endpoint after factorization.
-            let mut masks: Vec<_> = (0..1024u16).filter(|m| m.count_ones() == 5).collect();
+        ShiftMode::Full => factor_shift(s, tri, d, delta, zeros, rng),
+        ShiftMode::Half(count) => {
+            ensure!(count <= 5, "invalid number of trace-one terms");
+            let mut masks = mask_pairs(count);
             masks.shuffle(rng);
-            for mask in masks {
-                let subset = indices
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, &i)| (mask >> j & 1 != 0).then_some(i))
-                    .collect();
+            for (a, b) in masks {
+                let mut subset = Vec::with_capacity(5);
+                for (mut mask, pool) in [(a, &zeros), (b, &ones)] {
+                    while mask != 0 {
+                        subset.push(pool[mask.trailing_zeros() as usize]);
+                        mask &= mask - 1;
+                    }
+                }
+                subset.sort_unstable();
                 if let Some(pair) = factor_shift(s, tri, d, delta, subset, rng)? {
                     return Ok(Some(pair));
                 }
@@ -344,6 +368,21 @@ fn factor_shift(
     else {
         return Ok(None);
     };
+    // Each shifted trace-one term moves away from both the original and the
+    // ten-term neighbor. Require the exact intended set, including isolation.
+    let expected: Vec<_> = isolated_indices(&s.terms)
+        .into_iter()
+        .map(|i| {
+            let mut term = s.terms[i];
+            if indices.contains(&i) {
+                term[d] ^= delta;
+            }
+            term
+        })
+        .collect();
+    let moved_ones = indices.iter().filter(|&&i| trace_one(&s.terms[i])).count();
+    let original = isolated(s);
+    let neighbor = full_neighbor(s, d, delta);
     for _ in 0..64 {
         space.shuffle(rng);
         let mut span = vec![0, ell];
@@ -374,12 +413,10 @@ fn factor_shift(
         if settled(&out.terms)
             && elliptic(&out.terms)
             && after.len() == 26
-            && isolated(s).iter().filter(|x| !after.contains(x)).count() == indices.len()
-            && full_neighbor(s, d, delta)
-                .iter()
-                .filter(|x| !after.contains(x))
-                .count()
-                == 10 - indices.len()
+            && expected.iter().all(|t| after.contains(t))
+            && original.iter().filter(|x| !after.contains(x)).count() == indices.len()
+            && neighbor.iter().filter(|x| !after.contains(x)).count()
+                == 10 - indices.len() + 2 * moved_ones
             && !short_exit(&out.terms)
         {
             verify(&out)?;
@@ -401,8 +438,8 @@ fn factor_shift(
 mod tests {
     use super::*;
     use crate::ss4_discovery::classify;
-    use crate::ss4_policy::{apply_tau, canon_c32_scheme, ELLIPTIC_VECS};
-    use rand::{rngs::StdRng, SeedableRng};
+    use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
+    use rand::{SeedableRng, rngs::StdRng};
     #[test]
     fn ten_term_shift_on_all_slices_and_transposes() -> Result<()> {
         let base = canon_c32_scheme();
@@ -435,7 +472,7 @@ mod tests {
                     assert!(new.contains(&t));
                 }
                 assert!(elliptic(&shifted.terms) && !short_exit(&shifted.terms));
-                let (partial, p) = shift_core(start, cert, ShiftMode::Half, &mut rng)?.unwrap();
+                let (partial, p) = shift_core(start, cert, ShiftMode::Half(0), &mut rng)?.unwrap();
                 verify(&partial)?;
                 let set = isolated(&partial);
                 assert_eq!(p.indices.len(), 5);
@@ -443,15 +480,62 @@ mod tests {
                 assert_eq!(set.len(), 26);
                 assert_eq!(set.iter().filter(|t| old.contains(t)).count(), 21);
                 assert_eq!(set.iter().filter(|t| new.contains(t)).count(), 21);
-                assert!(full_neighbor(start, p.axis, p.delta)
-                    .iter()
-                    .all(|t| new.contains(t)));
+                assert!(
+                    full_neighbor(start, p.axis, p.delta)
+                        .iter()
+                        .all(|t| new.contains(t))
+                );
                 assert!(elliptic(&partial.terms) && !short_exit(&partial.terms));
+                for count in 1..=5 {
+                    let (next, recipe) =
+                        shift_core(start, cert, ShiftMode::Half(count), &mut rng)?.unwrap();
+                    verify(&next)?;
+                    assert_eq!(next.rank(), 35);
+                    assert!(elliptic(&next.terms) && !short_exit(&next.terms));
+                    let changed = isolated(&next);
+                    assert_eq!(changed.len(), 26);
+                    assert_eq!(recipe.indices.len(), 5);
+                    assert_eq!(changed.iter().filter(|t| old.contains(t)).count(), 21);
+                    assert_eq!(
+                        changed.iter().filter(|t| new.contains(t)).count(),
+                        21 - 2 * count as usize
+                    );
+                    assert_eq!(
+                        recipe
+                            .indices
+                            .iter()
+                            .filter(|&&i| trace_one(&start.terms[i]))
+                            .count(),
+                        count as usize
+                    );
+                    for i in recipe.indices {
+                        let mut t = start.terms[i];
+                        t[recipe.axis] ^= recipe.delta;
+                        assert!(changed.contains(&t));
+                    }
+                }
                 shifts += 1;
             }
         }
         assert_eq!(shifts, 6);
         Ok(())
+    }
+    #[test]
+    fn masks_cover_all_five_term_subsets_once() {
+        for (k, n) in [252, 3360, 14400, 25200, 18200, 4368]
+            .into_iter()
+            .enumerate()
+        {
+            let mut masks = mask_pairs(k as u8);
+            assert!(
+                masks.iter().all(
+                    |(a, b)| a.count_ones() + b.count_ones() == 5 && b.count_ones() == k as u32
+                )
+            );
+            masks.sort_unstable();
+            masks.dedup();
+            assert_eq!(masks.len(), n);
+        }
     }
     #[test]
     fn replay_mixed_pivot_and_exhaust_two_flip_neighborhood() -> Result<()> {

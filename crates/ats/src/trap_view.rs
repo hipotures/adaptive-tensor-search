@@ -413,6 +413,9 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
         ("single", "Single E34 expansions"),
         ("core_restored", "All original isolated terms restored"),
         ("core_changed", "At least one original isolated term changed"),
+        ("trace_one_restored", "All 16 original trace-one terms present"),
+        ("trace_one_changed", "At least one original trace-one term missing"),
+        ("trace_one_kept", "At least one new trace-one term retained"),
         ("mix_pending", "Awaiting next E33"),
         ("fresh", "Fresh starts"),
         ("promoted", "Extra continuations"),
@@ -441,7 +444,7 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
     ] {
         dims.push(json!({"id":field,"label":title,"type":"integer","domain":"discrete","min":0,"quantization":1}));
     }
-    let ds = "ss4-classes-v1";
+    let ds = "ss4-classes-v2";
     d["datasets"]
         .as_array_mut()
         .unwrap()
@@ -510,7 +513,7 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-actions",
             "Pivot expansion and fallback",
             "Actions",
-            "Mix the pivot locally or shift ten isolated terms and refactor the slice. Use a donor after eight consecutive moves or if the local screen rejects all candidates.",
+            "Mix the pivot locally or shift selected isolated terms and refactor the slice. Use a donor after eight consecutive moves or if the local screen rejects all candidates.",
             vec![
                 ("mixed", "All mixed starts"),
                 ("mix_none", "No candidate"),
@@ -518,14 +521,25 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             ],
         ),
         (
+            "mix-trace",
+            "Did the 16 trace-one terms change at the next E33?",
+            "Matched returns",
+            "Same slot and generation in fixed coordinates. Count a change when an original isolated trace-one term is missing. Retention counts a newly shifted trace-one term still isolated on return. The two counts can overlap.",
+            vec![
+                ("trace_one_restored", "All 16 present"),
+                ("trace_one_changed", "Original missing"),
+                ("trace_one_kept", "Shifted term retained"),
+            ],
+        ),
+        (
             "mix-core",
             "Original isolated terms at next E33",
             "Starts",
-            "Compare isolated terms at the next E33 on this slot without a generation change. A partial shift starts five terms away from the original and the full neighbor. Other excludes both endpoints and the imposed set. Pending means no later E33 yet.",
+            "Compare all 26 isolated terms at the next E33 on this slot without a generation change. The full neighbor shifts all ten traceless terms. Other excludes both endpoints and the imposed set. Pending means no later E33 yet.",
             vec![
                 ("core_restored", "Original set"),
                 ("core_changed", "Changed (total)"),
-                ("shift_completed", "Completed to full neighbor"),
+                ("shift_completed", "Ten-term neighbor"),
                 ("shift_kept", "Imposed set"),
                 ("shift_other", "Other set after shift"),
                 ("mix_pending", "Pending"),
@@ -624,6 +638,9 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
     if mix {
         d["layout"][0]["panels"].as_array_mut().unwrap().insert(
             2,json!({"title":"Redirect · pivot expansion","columns":2,"widgets":["mix-core","mix-depth","mix-actions","mix-outcomes"]})
+        );
+        d["layout"][0]["panels"].as_array_mut().unwrap().insert(
+            1,json!({"title":"Redirect · trace-one terms","columns":1,"widgets":["mix-trace"]})
         );
     }
     if trace_origins {
@@ -737,7 +754,7 @@ pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
         .collect();
     let d = &policy.discovery;
     if let Some(stats) = &d.routing {
-        out.insert("ss4-classes-v1".into(), json!(&stats.history));
+        out.insert("ss4-classes-v2".into(), json!(&stats.history));
     }
     out.insert("ss4-flow-v1".into(), json!(&d.stream_rows));
     out.insert(
@@ -860,21 +877,23 @@ mod tests {
         stats.redirected_preserve = 2;
         stats.snapshot(30.0);
         let ds = datasets(&pol);
-        assert_eq!(ds["ss4-classes-v1"][1]["classes"], 5);
-        assert_eq!(ds["ss4-classes-v1"][1]["detached"], 3);
-        assert_eq!(ds["ss4-classes-v1"][1]["blocked"], 0);
-        assert_eq!(ds["ss4-classes-v1"][1]["soft_redirects"], 4);
-        assert_eq!(ds["ss4-classes-v1"][1]["linked34"], 2);
-        assert_eq!(ds["ss4-classes-v1"][1]["origin_bridge"], 2);
-        assert_eq!(ds["ss4-classes-v1"][1]["lag256"], 2);
-        assert_eq!(ds["ss4-classes-v1"][1]["mixed"],2);
-        assert_eq!(ds["ss4-classes-v1"][1]["mix_different"],1);
-        assert_eq!(ds["ss4-classes-v1"][1]["mix_pending"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["shift_completed"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["half_shifts"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["linked35"], 0);
-        assert_eq!(ds["ss4-classes-v1"][1]["single"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["to35"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["classes"], 5);
+        assert_eq!(ds["ss4-classes-v2"][1]["detached"], 3);
+        assert_eq!(ds["ss4-classes-v2"][1]["blocked"], 0);
+        assert_eq!(ds["ss4-classes-v2"][1]["soft_redirects"], 4);
+        assert_eq!(ds["ss4-classes-v2"][1]["linked34"], 2);
+        assert_eq!(ds["ss4-classes-v2"][1]["origin_bridge"], 2);
+        assert_eq!(ds["ss4-classes-v2"][1]["lag256"], 2);
+        assert_eq!(ds["ss4-classes-v2"][1]["mixed"],2);
+        assert_eq!(ds["ss4-classes-v2"][1]["mix_different"],1);
+        assert_eq!(ds["ss4-classes-v2"][1]["mix_pending"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["trace_one_restored"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["trace_one_changed"], 0);
+        assert_eq!(ds["ss4-classes-v2"][1]["shift_completed"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["half_shifts"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["linked35"], 0);
+        assert_eq!(ds["ss4-classes-v2"][1]["single"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["to35"], 1);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",
