@@ -39,6 +39,9 @@ git -C "$nodus" archive "$rev" src Cargo.toml Cargo.lock README.md LICENSE | tar
 pkg="$job/source/ats/crates/ss4-core"
 cp "$pkg/worker.sh" "$pkg/$stage/audit.mjs" .
 features=()
+if [[ $stage == continuation && ${SS4_CUDA:-0} == 1 ]]; then
+    features=(--features gpu)
+fi
 case "$stage" in
     hybrid)
         features=(--features gpu)
@@ -82,7 +85,7 @@ export CARGO_TARGET_DIR="$here/target/snapshot"
     echo "$rev"
     rustc -vV; cargo -V; echo "$RUSTFLAGS"
     grep -m1 'model name' /proc/cpuinfo
-    if [[ $stage == hybrid ]]; then
+    if [[ ${#features[@]} -gt 0 ]]; then
         nvidia-smi --query-gpu=name,driver_version --format=csv
         if [[ -n ${FMM_PREBUILT_GPU_LIB:-} ]]; then sha256sum "$FMM_PREBUILT_GPU_LIB"; fi
     fi

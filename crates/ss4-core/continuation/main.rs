@@ -1,7 +1,10 @@
 //! Stratified mixed projection diagnostic. Parent decisions stay local.
 #![allow(dead_code)]
 mod capacity;
+#[cfg(feature = "gpu")]
+mod device;
 mod display;
+mod scheduler;
 use nodus::tensor_f2::{
     centroid,
     reduce::{
@@ -34,7 +37,7 @@ use cover::*;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Counts {
     attempts: usize,
     checked: usize,
@@ -52,6 +55,7 @@ struct Counts {
     deferred: usize,
     ns: u64,
 }
+#[derive(Clone)]
 struct Parent {
     name: String,
     plan: Mixed,
@@ -212,14 +216,14 @@ impl Parent {
         assert_eq!(unknown, ids.len());
         assert_eq!(format!("{:x}", hash.finalize()), spec["input"]);
     }
-    fn step(&mut self, frontier: &[Row], deadline: Instant) {
-        let id = self.queue.pop_front().unwrap();
+    fn compute(&self, id: usize, frontier: &[Row], deadline: Instant) -> (Record, bool) {
         let clock = Instant::now();
         let (t, axis) = self.image(id);
         let hash = fingerprint(&t);
         let file = format!("results/{}/prefix-{id:05}.json", self.name);
         let inherited = self.map[id] == 8;
-        let rec: Record = if Path::new(&file).exists() {
+        let existing = Path::new(&file).exists();
+        let rec: Record = if existing {
             let r: Record = serde_json::from_value(unseal(&file)).unwrap();
             assert_eq!(
                 (&r.name, r.id, r.axis, &r.hash),
@@ -274,10 +278,20 @@ impl Parent {
                 capacity,
                 ms: clock.elapsed().as_millis() as u64,
             };
-            sealed(&file, &serde_json::to_value(&r).unwrap());
             r
         };
-        let state = status(&rec);
+        (rec, !existing)
+    }
+    fn accept(&mut self, rec: &Record, ns: u64) {
+        let id = rec.id;
+        let pos = self
+            .queue
+            .iter()
+            .position(|&x| x == id)
+            .expect("duplicate prefix");
+        self.queue.remove(pos);
+        let inherited = self.map[id] == 8;
+        let state = status(rec);
         if rec.capacity.is_some() {
             self.capacity_ids.push(id);
         }
@@ -306,7 +320,7 @@ impl Parent {
                 .count();
             c.sat_cuts += a.sat.iter().filter(|s| s.excluded()).count();
         }
-        c.ns += clock.elapsed().as_nanos() as u64;
+        c.ns += ns;
     }
     fn summary(&self, finished: bool) -> Value {
         let cuts = self.map.iter().filter(|x| matches!(x, 1..=4 | 6)).count();
@@ -336,12 +350,13 @@ fn emit(
     view: &mut display::View,
     front: &[Row],
     phase: &str,
+    runtime: &scheduler::Runtime,
 ) {
     let rows = all
         .iter()
         .map(|p| p.summary(status != "running"))
         .collect::<Vec<_>>();
-    let summary = json!({"status":status,"phase":phase,"urgent":urgent,"fixture":all[0].fixture,"elapsed_ms":start.elapsed().as_millis() as u64,"parents":rows,
+    let summary = json!({"runtime":runtime,"status":status,"phase":phase,"urgent":urgent,"fixture":all[0].fixture,"elapsed_ms":start.elapsed().as_millis() as u64,"parents":rows,
         "dfs_cuts":front.iter().filter(|r|r.cut()).count(),"dfs_models":front.iter().filter(|r|r.model.is_some()).count(),"dfs_total":front.len()});
     if status != "running" {
         for r in all {
@@ -416,7 +431,17 @@ fn main() {
         return;
     }
     let mut view = display::View::new();
-    emit(&all, start, "running", true, &mut view, &[], "Deep DFS");
+    let mut runtime = scheduler::Runtime::default();
+    emit(
+        &all,
+        start,
+        "running",
+        true,
+        &mut view,
+        &[],
+        "Deep DFS",
+        &runtime,
+    );
     let path = "results/deep.json";
     let mut front: Vec<Row> = if Path::new(path).exists() {
         let x = unseal(path);
@@ -438,48 +463,5 @@ fn main() {
         }
         r.id = refs[i]["leaf"].as_u64().unwrap() as usize;
     }
-    let mut phase = "Recovery";
-    emit(&all, start, "running", true, &mut view, &front, phase);
-    let mut last = Instant::now();
-    while all.iter().any(|p| !p.queue.is_empty()) {
-        for j in 0..all.len() {
-            let stopped = STOP.load(Ordering::Relaxed) || Path::new("STOP").exists();
-            if stopped || Instant::now() >= deadline {
-                emit(
-                    &all,
-                    start,
-                    if stopped { "interrupted" } else { "completed" },
-                    true,
-                    &mut view,
-                    &front,
-                    if stopped { "Paused" } else { "Budget reached" },
-                );
-                if stopped {
-                    std::process::exit(75)
-                }
-                return;
-            }
-            if all[j].queue.is_empty() {
-                continue;
-            }
-            all[j].step(&front, deadline);
-            if last.elapsed().as_millis() >= 300 {
-                emit(&all, start, "running", false, &mut view, &front, phase);
-                last = Instant::now()
-            }
-        }
-        if phase == "Recovery" {
-            phase = "Continuation";
-            emit(&all, start, "running", true, &mut view, &front, phase)
-        }
-    }
-    emit(
-        &all,
-        start,
-        "completed",
-        true,
-        &mut view,
-        &front,
-        "Finished",
-    )
+    scheduler::run(&mut all, &front, start, deadline, &mut runtime, &mut view);
 }

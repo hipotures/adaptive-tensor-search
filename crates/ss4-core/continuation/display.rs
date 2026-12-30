@@ -34,7 +34,24 @@ fn publish(dir: &Path, id: &str, f: &Frame) {
         .output()
         .unwrap();
     let msg = uid();
-    let data = json!({"metrics":[{"phase":s["phase"],"front":s["dfs_cuts"],"closed":closed,"gain":gain,"left":pending,"fixed":n("repaired"),"checked":n("checked"),"alt":n("switched"),"byalt":n("by_switch"),"sat":n("sat"),"satcut":n("sat_cuts"),"unknown":n("unknown"),"defer":n("deferred"),"models":n("models"),"s":elapsed/1000,"resume":n("resumed")}],"trace":[{"s":elapsed/1000,"gain":gain,"alt":n("switched"),"sat":n("sat"),"unknown":n("unknown")}],"detail":detail,"matrix":matrix});
+    let mut data = json!({"metrics":[{"phase":s["phase"],"front":s["dfs_cuts"],"closed":closed,"gain":gain,"left":pending,"fixed":n("repaired"),"checked":n("checked"),"alt":n("switched"),"byalt":n("by_switch"),"sat":n("sat"),"satcut":n("sat_cuts"),"unknown":n("unknown"),"defer":n("deferred"),"models":n("models"),"s":elapsed/1000,"resume":n("resumed")}],"trace":[{"s":elapsed/1000,"gain":gain,"alt":n("switched"),"sat":n("sat"),"unknown":n("unknown")}],"detail":detail,"matrix":matrix});
+    let rt = &s["runtime"];
+    let metrics = &mut data["metrics"][0];
+    metrics["workers"] = rt["workers"].clone();
+    metrics["saved"] = rt["saved"].clone();
+    metrics["capacity"] = json!(rows
+        .iter()
+        .map(|p| p["capacity_ids"].as_array().unwrap().len())
+        .sum::<usize>());
+    metrics["parentsByBound"] = json!(rows
+        .iter()
+        .filter(|p| !p["capacity_parent"].is_null())
+        .count());
+    let gpu = &rt["gpu"];
+    if !gpu.is_null() {
+        data["device"] = json!([{"orbit":gpu["orbit"],"best":gpu["best"],"current":gpu["current"],"flips":gpu["flips"]}]);
+        data["ranks"] = json!([{"s":elapsed/1000,"best":gpu["best"],"current":gpu["current"]}]);
+    }
     put(
         &dir.join("pending"),
         &format!("{msg}.json"),

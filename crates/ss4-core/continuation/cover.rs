@@ -165,7 +165,9 @@ pub fn attempt(
             }
             keys.push(key);
         }
-        for r in evaluate(&jobs, goal) {
+        // Parallelism is across independent prefixes. Never nest worker pools.
+        for (i, t) in jobs {
+            let r = Row::evaluate(i, &t, goal, tree());
             assert!(cache.insert(keys[r.id].clone(), r).is_none());
         }
         keys.iter()
@@ -222,9 +224,15 @@ pub fn best(attempts: &[Attempt]) -> Option<usize> {
         .map(|x| x.0)
 }
 pub fn solve_remaining(plan: &Mixed, attempt: &mut Attempt, goal: usize, deadline: Instant) {
+    // A single SAT portfolio already uses the full worker budget.
+    static PORTFOLIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PORTFOLIO.lock().unwrap();
     assert_eq!(attempt.stage, plan.stages()[0]);
     for &i in &attempt.outstanding {
-        if STOP.load(Ordering::Relaxed) || Path::new("STOP").exists() || Instant::now() >= deadline
+        if STOP.load(Ordering::Relaxed)
+            || Path::new("STOP").exists()
+            || Path::new(".a2/stop").exists()
+            || Instant::now() >= deadline
         {
             break;
         }

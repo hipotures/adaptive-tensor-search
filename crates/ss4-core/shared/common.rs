@@ -1,7 +1,7 @@
 fn save(name: &str, value: &impl Serialize) {
     let tmp = format!("{name}.tmp");
     let mut f = fs::File::create(&tmp).unwrap();
-    serde_json::to_writer(&mut f, value).unwrap();
+    f.write_all(&serde_json::to_vec(value).unwrap()).unwrap();
     f.sync_all().unwrap();
     drop(f);
     fs::rename(tmp, name).unwrap();

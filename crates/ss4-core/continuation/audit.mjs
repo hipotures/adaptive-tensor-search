@@ -140,4 +140,57 @@ for(const p of s.parents){
  if(!s.fixture)assert.equal(p.cuts+p.pending+c.deferred,16384)
  report.push({name:p.name,phase:p.phase,gain:p.cuts-p.before,pending:p.pending,blocked,...c})
 }
+
+// CPU trials with the parallel worker pool record durable completions.
+if (s.runtime) {
+ const rt=s.runtime
+ assert.equal(rt.tasks.length,rt.workers)
+ const processed=report.reduce((n,p)=>n+p.reopened+p.resumed,0)
+ assert.equal(rt.saved+rt.replayed,processed)
+ assert.equal(rt.tasks.reduce((n,x)=>n+x,0),processed)
+ if(rt.gpu){
+   const lines=name=>fs.readFileSync('results/'+name+'.jsonl','utf8').trim().split('\n').map(x=>JSON.parse(x))
+   const starts=lines('starts'),events=lines('cuda').slice(-rt.gpu.batches)
+   const bySeed=new Map(starts.map(x=>[x.seed,x]))
+   assert.equal(starts.length,bySeed.size)
+   const seen=new Set()
+   for(const batch of starts)for(const terms of batch.starts){
+     const key=JSON.stringify(terms)
+     assert(!seen.has(key));seen.add(key)
+   }
+   assert.equal(events.length,rt.gpu.batches)
+   assert.equal(new Set(events.map(e=>e.seed)).size,events.length)
+   for(const e of events){
+     const b=bySeed.get(e.seed)
+     assert.equal(e.orbit,b.orbit)
+     assert.equal(e.revision,b.revision)
+     assert.equal(e.fixed,9)
+     assert.equal(e.walkers,4096)
+     assert.equal(e.best_total,e.fixed+e.best_residual)
+     assert(e.best_total<=e.current_min && e.current_min<=e.current_median && e.current_median<=e.current_max)
+     assert(e.verified>0)
+     for(const pivot of b.pivots)assert(s.parents.some(p=>p.name===e.orbit+'-'+pivot))
+   }
+   assert.equal(rt.gpu.flips,events.reduce((a,e)=>a+e.flips,0))
+   assert.equal(rt.gpu.kernel_us,events.reduce((a,e)=>a+e.kernel_us,0))
+   assert.equal(rt.gpu.best,Math.min(...events.map(e=>e.best_total)))
+   assert.equal(rt.gpu.hit,rt.gpu.best<=31)
+   assert.equal(rt.gpu.hit,fs.existsSync('results/gpu-hit.json'))
+   if(rt.gpu.hit){
+     const hit=read('results/gpu-hit.json'),terms=read('results/witness.json')
+     assert.deepEqual(hit.terms,terms)
+     assert.equal(terms.length,rt.gpu.best)
+     assert(events.some(e=>e.seed===hit.seed&&e.best_total===terms.length))
+     const pairs=[]
+     for(let i=0;i<4;i++)for(let j=i;j<4;j++)pairs.push([i,j])
+     const val=([i,j],a,b)=>Number(i===a&&j===b||j===a&&i===b)
+     for(const [a,b,c] of terms)assert(a>0&&a<1024&&b>0&&b<1024&&c>0&&c<65536)
+     for(const [i,x] of pairs.entries())for(const [j,y] of pairs.entries()){
+       let ref=0
+       for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let h=0;h<4;h++)ref^=(val(x,a,h)&val(y,h,b))<<(a*4+b)
+       assert.equal(terms.reduce((z,[a,b,c])=>z^((a>>i&b>>j&1)?c:0),0),ref)
+     }
+   }
+ }
+}
 console.log(JSON.stringify(report))

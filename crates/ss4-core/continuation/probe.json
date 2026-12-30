@@ -13,8 +13,8 @@
     "cadence_s": 10,
     "budget_s": 600
   },
-  "title": "SS4 · DFS, alternate B and Nodus · v10.7",
-  "description": "Resume v10.6. Deep DFS on 26 recorded leaves, then up to two other directions per blocked prefix. Nodus checks the shortest viable list. A prefix requires one complete direction. Additional B and SAT successes can overlap. Models are local. Parent totals include one already closed. Work counters include replayed checkpoints.",
+  "title": "SS4 · Parallel prefixes and multiplicity cuts",
+  "description": "Resume v10.6. Deep DFS on 26 recorded leaves, then up to two other directions per blocked prefix. Nodus checks the shortest viable list. Cover and multiplicity cuts are separate. A parent implication may close an incomplete grid. With CUDA enabled, each batch uses the original residual. Ranks include all nine fixed terms. Additional B and SAT successes can overlap. Models are local. Parent totals include one already closed. Work counters include replayed checkpoints.",
   "datasets": [
     {
       "id": "metrics",
@@ -64,7 +64,7 @@
         },
         {
           "id": "left",
-          "label": "Still queued",
+          "label": "Pending including in flight",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -160,6 +160,42 @@
           "quantization": 1,
           "min": 0,
           "max": null
+        },
+        {
+          "id": "workers",
+          "label": "Prefix workers",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "saved",
+          "label": "Saved checkpoints",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "capacity",
+          "label": "Multiplicity cuts",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "parentsByBound",
+          "label": "Parent implications",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
         }
       ]
     },
@@ -233,6 +269,78 @@
         {
           "id": "n",
           "label": "Unresolved B prefixes",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "device",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "orbit",
+          "label": "CUDA orbit",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "best",
+          "label": "Best verified full rank",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "current",
+          "label": "Latest minimum full rank",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "flips",
+          "label": "CUDA flips",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        }
+      ]
+    },
+    {
+      "id": "ranks",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "s",
+          "label": "Seconds",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "best",
+          "label": "Best verified",
+          "type": "integer",
+          "domain": "discrete",
+          "quantization": 1,
+          "min": 0,
+          "max": null
+        },
+        {
+          "id": "current",
+          "label": "Current minimum",
           "type": "integer",
           "domain": "discrete",
           "quantization": 1,
@@ -352,6 +460,90 @@
   ],
   "widgets": [
     {
+      "id": "gpuorbit",
+      "kind": "kpi",
+      "title": "CUDA orbit",
+      "datasets": [
+        "device"
+      ],
+      "field": "orbit",
+      "reduce": "last"
+    },
+    {
+      "id": "gpubest",
+      "kind": "kpi",
+      "title": "Best verified full rank",
+      "datasets": [
+        "device"
+      ],
+      "field": "best",
+      "reduce": "last"
+    },
+    {
+      "id": "gpucurrent",
+      "kind": "kpi",
+      "title": "Latest minimum full rank",
+      "datasets": [
+        "device"
+      ],
+      "field": "current",
+      "reduce": "last"
+    },
+    {
+      "id": "gpuflips",
+      "kind": "kpi",
+      "title": "CUDA flips",
+      "datasets": [
+        "device"
+      ],
+      "field": "flips",
+      "reduce": "last"
+    },
+    {
+      "id": "rankPlot",
+      "title": "Full rank on CUDA · target 31 · sampled after each batch",
+      "kind": "chart",
+      "datasets": [
+        "ranks"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "Seconds"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "Best verified full rank",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "best"
+            },
+            "step": "end",
+            "showSymbol": true
+          },
+          {
+            "name": "Latest minimum full rank",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "s",
+              "y": "current"
+            },
+            "step": "end",
+            "showSymbol": true
+          }
+        ]
+      }
+    },
+    {
       "id": "phase",
       "kind": "kpi",
       "title": "Phase",
@@ -404,7 +596,7 @@
     {
       "id": "left",
       "kind": "kpi",
-      "title": "Still queued",
+      "title": "Pending including in flight",
       "datasets": [
         "metrics"
       ],
@@ -512,6 +704,46 @@
       "reduce": "last"
     },
     {
+      "id": "workers",
+      "kind": "kpi",
+      "title": "Prefix workers",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "workers",
+      "reduce": "last"
+    },
+    {
+      "id": "saved",
+      "kind": "kpi",
+      "title": "Saved checkpoints",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "saved",
+      "reduce": "last"
+    },
+    {
+      "id": "capacity",
+      "kind": "kpi",
+      "title": "Multiplicity cuts",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "capacity",
+      "reduce": "last"
+    },
+    {
+      "id": "parentsByBound",
+      "kind": "kpi",
+      "title": "Parent implications",
+      "datasets": [
+        "metrics"
+      ],
+      "field": "parentsByBound",
+      "reduce": "last"
+    },
+    {
       "id": "atlas",
       "title": "Unresolved prefixes by A image · lower is better",
       "kind": "chart",
@@ -556,7 +788,7 @@
     {
       "id": "parents",
       "kind": "table",
-      "title": "Coverage by parent · incomplete covers remain open",
+      "title": "Coverage by parent · phase includes parent implications",
       "datasets": [
         "detail"
       ]
@@ -671,7 +903,28 @@
             "sat",
             "satcut",
             "unknown",
-            "s"
+            "s",
+            "workers",
+            "saved",
+            "capacity",
+            "parentsByBound"
+          ]
+        },
+        {
+          "title": "CUDA · unprojected residuals only",
+          "columns": 4,
+          "widgets": [
+            "gpuorbit",
+            "gpubest",
+            "gpucurrent",
+            "gpuflips"
+          ]
+        },
+        {
+          "title": "Walkers",
+          "columns": 1,
+          "widgets": [
+            "rankPlot"
           ]
         },
         {
