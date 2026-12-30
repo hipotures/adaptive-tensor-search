@@ -322,7 +322,9 @@ pub fn run_ss4_escape_trial(
             b.ss4.ss4_detach_best,
             b.ss4.ss4_pivot_mix,
             b.ss4.ss4_link_mix,
-            if b.ss4.ss4_half_shift {
+            if b.ss4.ss4_coupled_shift {
+                crate::ss4_mix::ShiftMode::Coupled
+            } else if b.ss4.ss4_half_shift {
                 crate::ss4_mix::ShiftMode::Half(b.ss4.ss4_shift_trace_ones)
             } else if b.ss4.ss4_shift_core {
                 crate::ss4_mix::ShiftMode::Full
@@ -1528,9 +1530,15 @@ mod gpu_parity_tests {
         check_pivot_guard(crate::ss4_mix::ShiftMode::Half(3), 2048)
     }
 
+    #[test]
+    fn coupled_slices_preserve_three_trace_terms_at_restart() -> Result<()> {
+        check_pivot_guard(crate::ss4_mix::ShiftMode::Coupled, 2048)
+    }
+
     fn check_pivot_guard(mode: crate::ss4_mix::ShiftMode, guard: u32) -> Result<()> {
         let shift = mode != crate::ss4_mix::ShiftMode::Off;
         let half = matches!(mode, crate::ss4_mix::ShiftMode::Half(_));
+        let coupled = mode == crate::ss4_mix::ShiftMode::Coupled;
         use crate::ss4_route::{RETAINED, Router, Split};
         use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
         let starts = crate::ss4_discovery::guard_inputs();
@@ -1623,8 +1631,10 @@ mod gpu_parity_tests {
         assert!(stats.redirected35 > 0);
         assert_eq!(stats.shifted, if shift { stats.mixed } else { 0 });
         assert_eq!(stats.half_shifts, if half { stats.mixed } else { 0 });
-        if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift && guard == 0) {
+        assert_eq!(stats.coupled_shifts, if coupled { stats.mixed } else { 0 });
+        if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift && (guard == 0 || coupled)) {
             let file = match mode {
+                crate::ss4_mix::ShiftMode::Coupled => "coupled-events.jsonl",
                 crate::ss4_mix::ShiftMode::Half(0) => "half-events.jsonl",
                 crate::ss4_mix::ShiftMode::Half(3) => "mixed-events.jsonl",
                 crate::ss4_mix::ShiftMode::Half(_) => "trace-events.jsonl",
@@ -1753,7 +1763,8 @@ mod gpu_parity_tests {
                 assert!(terms.iter().any(|t| protected.terms.contains(t)));
             }
             if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR") {
-                fs::write(std::path::PathBuf::from(dir).join("trace-guards.jsonl"), records)?;
+                let file = if coupled { "coupled-guards.jsonl" } else { "trace-guards.jsonl" };
+                fs::write(std::path::PathBuf::from(dir).join(file), records)?;
             }
         }
         fs::write(tmp.join(RETAINED), "")?;

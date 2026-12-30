@@ -386,7 +386,7 @@ pub fn extend(d: &mut Value) {
 
 /// Only enabled for the comparison. A snapshot holds every epoch, even
 /// when Visualis receives a coarser series of immutable measurements.
-pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
+pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool, coupled: bool) {
     let mut dims = vec![
         json!({"id":"time","label":"Time","type":"time"}),
         json!({"id":"elapsed_s","label":"Elapsed","type":"number","unit":"s","min":0}),
@@ -549,8 +549,16 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-depth",
             "Restart method and length",
             "Starts",
-            "Partial and full shifts both refactor the common slice in a rank-five basis. All methods use the short reduction screen.",
-            vec![("single", "Single to E34"), ("linked35", "Linked to E35"), ("full_shifts", "Ten terms to E35"), ("half_shifts", "Five terms to E35")],
+            if coupled {
+                "Two slices share one translated trace-one term. The replacement uses bases of sizes 3 and 4 and must pass the short reduction screen."
+            } else {
+                "Partial and full shifts both refactor the common slice in a rank-five basis. All methods use the short reduction screen."
+            },
+            if coupled {
+                vec![("shifted", "Coupled shifts to E35")]
+            } else {
+                vec![("single", "Single to E34"), ("linked35", "Linked to E35"), ("full_shifts", "Ten terms to E35"), ("half_shifts", "Five terms to E35")]
+            },
         ),
         (
             "mix-outcomes",
@@ -887,7 +895,7 @@ mod tests {
             "pending":3,"censored":4,"stream":"preserve","walkers":1536,"active":30,
             "enter34":4,"down33":1,"down32":0,"down_target":0,"lost34":0,"up34":1,"reset34":1,
             "rejected":9,"injected":10,"continuous100":2,"lost_bridge":1,"reloaded":1,"hard_violations":0}));
-        extend_routing(&mut def, true, true);
+        extend_routing(&mut def, true, true, true);
         extend_trace_guard(&mut def);
         mv_protocol::validate_definition(&def).unwrap();
         let stats = pol.discovery.routing.get_or_insert_with(Default::default);
@@ -901,7 +909,7 @@ mod tests {
         stats.mixed=2;
         stats.mix_different=1;
         stats.core_changed = 1;
-        stats.half_shifts = 1;
+        stats.coupled_shifts = 1;
         stats.shift_completed = 1;
         stats.shifted = 1;
         stats.redirected35 = 1;
@@ -927,7 +935,8 @@ mod tests {
         assert_eq!(ds["ss4-classes-v2"][1]["trace_one_restored"], 1);
         assert_eq!(ds["ss4-classes-v2"][1]["trace_one_changed"], 0);
         assert_eq!(ds["ss4-classes-v2"][1]["shift_completed"], 1);
-        assert_eq!(ds["ss4-classes-v2"][1]["half_shifts"], 1);
+        assert_eq!(ds["ss4-classes-v2"][1]["half_shifts"], 0);
+        assert_eq!(ds["ss4-classes-v2"][1]["full_shifts"], 0);
         assert_eq!(ds["ss4-classes-v2"][1]["linked35"], 0);
         assert_eq!(ds["ss4-classes-v2"][1]["single"], 1);
         assert_eq!(ds["ss4-classes-v2"][1]["to35"], 1);

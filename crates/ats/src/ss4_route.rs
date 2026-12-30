@@ -50,6 +50,7 @@ pub struct Stats {
     pub trace_one_kept: u64,
     pub shifted: u64,
     pub half_shifts: u64,
+    pub coupled_shifts: u64,
     pub shift_completed: u64,
     pub shift_kept: u64,
     pub shift_other: u64,
@@ -107,7 +108,7 @@ impl Stats {
         let mix = json!({
             "trace_one_changed":self.trace_one_changed,"trace_one_kept":self.trace_one_kept,
             "trace_one_restored":self.core_restored+self.core_changed-self.trace_one_changed,
-            "half_shifts":self.half_shifts,"full_shifts":self.shifted-self.half_shifts,
+            "half_shifts":self.half_shifts,"full_shifts":self.shifted-self.half_shifts-self.coupled_shifts,
             "shift_completed":self.shift_completed,"shifted":self.shifted,"shift_kept":self.shift_kept,"shift_other":self.shift_other,
             "linked35":self.redirected35-self.shifted,
             "to35":self.redirected35,"single":self.mixed-self.redirected35,
@@ -424,7 +425,8 @@ mod online {
         }
         pub fn with_trace_guard(mut self, steps: u32, dir: &Path) -> Result<Self> {
             if steps > 0 {
-                ensure!(steps <= 2048 && self.shift == ShiftMode::Half(3), "expected a 3+2 shift");
+                ensure!(steps <= 2048 && matches!(self.shift, ShiftMode::Half(3) | ShiftMode::Coupled),
+                    "expected three shifted trace-one terms");
                 self.protection = Some(Protection {
                     steps,
                     log: File::create_new(dir.join("trace-guards.jsonl"))?,
@@ -703,6 +705,7 @@ mod online {
                                     }
                                     None if self.shift != ShiftMode::Off => {
                                         stats.half_shifts += matches!(self.shift, ShiftMode::Half(_)) as u64;
+                                        stats.coupled_shifts += (self.shift == ShiftMode::Coupled) as u64;
                                         stats.shifted += 1;
                                         stats.redirected35 += 1;
                                         (cand, None)
@@ -720,7 +723,7 @@ mod online {
                                         isolated: crate::ss4_mix::isolated(&s),
                                         injected: (self.shift != ShiftMode::Off)
                                             .then(|| crate::ss4_mix::isolated(&cand)),
-                                        full_neighbor: matches!(self.shift, ShiftMode::Half(_)).then(|| {
+                                        full_neighbor: matches!(self.shift, ShiftMode::Half(_) | ShiftMode::Coupled).then(|| {
                                             crate::ss4_mix::full_neighbor(
                                                 &s,
                                                 cert[0],
@@ -798,10 +801,10 @@ mod online {
                 stats.core_changed + stats.core_restored
                     == stats.mix_same + stats.mix_different + stats.mix_unresolved
                     && stats.shifted <= stats.redirected35
-                    && stats.half_shifts <= stats.shifted
+                    && stats.half_shifts + stats.coupled_shifts <= stats.shifted
                     && stats.trace_one_changed <= stats.core_changed
                     && stats.trace_one_kept <= stats.shifted
-                    && stats.shift_completed <= stats.half_shifts
+                    && stats.shift_completed <= stats.half_shifts + stats.coupled_shifts
                     && (self.shift == ShiftMode::Off
                         || (stats.shifted == stats.mixed
                             && stats.core_changed

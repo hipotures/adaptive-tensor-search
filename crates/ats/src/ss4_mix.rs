@@ -7,6 +7,8 @@ use fmm::scheme::{Scheme, Term};
 use rand::{Rng, seq::SliceRandom};
 use serde::Serialize;
 
+mod coupled;
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Move {
     pub expand: [usize; 4],
@@ -219,14 +221,15 @@ fn expand_and_mix(
     }
     Ok(None)
 }
-/// A rank-five factorization of the pivot slice after translating selected terms.
-/// For fixed d and delta, the ordered basis uniquely determines all five outputs.
+/// The ordered basis fixes the output factors for each translated slice.
 #[derive(Debug, Serialize)]
 pub struct Shift {
     axis: usize,
     delta: u128,
     indices: Vec<usize>,
     basis: Vec<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    second: Option<coupled::SecondSlice>,
 }
 
 fn extend(span: &mut Vec<u128>, v: u128) {
@@ -242,6 +245,7 @@ pub enum ShiftMode {
     Off,
     Full,
     Half(u8),
+    Coupled,
 }
 
 pub fn trace_one(t: &Term) -> bool {
@@ -307,6 +311,7 @@ pub fn shift_core(
     match mode {
         ShiftMode::Off => Ok(None),
         ShiftMode::Full => factor_shift(s, tri, d, delta, zeros, rng),
+        ShiftMode::Coupled => coupled::propose(s, d, delta, &ones, rng),
         ShiftMode::Half(count) => {
             ensure!(count <= 5, "invalid number of trace-one terms");
             let mut masks = mask_pairs(count);
@@ -427,6 +432,7 @@ fn factor_shift(
                     delta,
                     indices,
                     basis,
+                    second: None,
                 },
             )));
         }
@@ -457,6 +463,19 @@ mod tests {
             s.terms.push([v, b, x ^ base.terms[j][2]]);
             for start in [&s, &apply_tau(&s)] {
                 let cert = classify(start)?.1.unwrap();
+                let mut coupled_rng = StdRng::seed_from_u64(20261230);
+                let (two, recipe) = shift_core(start, cert, ShiftMode::Coupled, &mut coupled_rng)?.unwrap();
+                verify(&two)?;
+                assert_eq!(two.rank(), 35);
+                let old_terms = isolated(start);
+                let new_terms = isolated(&two);
+                assert_eq!(new_terms.len(), 26);
+                let changed: Vec<_> = old_terms.iter().filter(|t| !new_terms.contains(t)).collect();
+                assert_eq!(changed.len(), 3);
+                assert!(changed.iter().all(|t| trace_one(t)));
+                assert!(elliptic(&two.terms) && settled(&two.terms) && !short_exit(&two.terms));
+                assert_eq!(recipe.axis, cert[0]);
+                assert!(recipe.second.is_some());
                 let (shifted, m) = shift_core(start, cert, ShiftMode::Full, &mut rng)?.unwrap();
                 verify(&shifted)?;
                 assert_eq!(shifted.rank(), 35);
