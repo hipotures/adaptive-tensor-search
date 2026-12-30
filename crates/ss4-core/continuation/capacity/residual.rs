@@ -75,21 +75,34 @@ fn tight_parent(plan: &Mixed, map: &[u8], outer: &mut Capacity, open: &[usize]) 
     Some(result)
 }
 
-fn tight_row(plan: &Mixed, map: &[u8], i: usize) -> Option<Value> {
-    let (next, mut table) = grid(plan, map, i, 19)?;
-    let live: Vec<_> = (0..next.branches())
+fn tight_row(
+    plan: &Mixed,
+    map: &[u8],
+    i: usize,
+    extended: bool,
+    expired: impl Fn() -> bool,
+) -> Option<Value> {
+    let limit = if extended { 4 } else { 3 };
+    let live: Vec<_> = (0..plan.second(i)?.branches())
         .filter(|&j| !cut(map[cell(plan, i, j)]))
+        .take(limit + 1)
         .collect();
-    if live.len() > 3 {
+    if live.len() > limit {
         return None;
     }
+    let (next, mut table) = grid(plan, map, i, 19)?;
     for &j in &live {
         if tree().inspect(&next.child(j)?, 17).decision != Decision::Excluded {
             return None;
         }
         assert!(table.record(&next, j, 17));
     }
-    let mut result = tight(&table, &[])?;
+    let mut result = if extended {
+        let s = table.tight_cut_extended(&tree(), &[], expired)?;
+        json!({"rule":"tight","mask":s.mask,"live":s.live,"bases":s.bases,"residuals":s.residuals})
+    } else {
+        tight(&table, &[])?
+    };
     result["cap17"] = json!(live);
     Some(result)
 }
@@ -131,7 +144,12 @@ fn alternate_rows(
     Some(json!({"rule":"all_rows"}))
 }
 
-pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
+pub(super) fn parent(
+    plan: &Mixed,
+    map: &[u8],
+    deadline: Option<Instant>,
+    extended: bool,
+) -> Option<Value> {
     let first = plan.first()?;
     let mut outer = Capacity::new(&first, 20)?;
     let mut proofs = BTreeMap::new();
@@ -173,17 +191,20 @@ pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Opt
         // for full parent compatibility before paying for tight rows.
         if let Some(v) = span(&outer, true).or_else(|| tight_parent(plan, map, &mut outer, &open)) {
             v
-        } else if open.len() > 16 {
+        } else if !extended && open.len() > 16 {
             alternate_rows(plan, map, &open, &mut proofs, expired)?
         } else {
             for &i in &open {
                 if expired() {
                     return None;
                 }
-                if let Some(v) = tight_row(plan, map, i) {
+                if let Some(v) = tight_row(plan, map, i, extended, expired) {
                     proofs.insert(i, v);
                     assert!(outer.record(&first, i, 19));
                 }
+            }
+            if expired() {
+                return None;
             }
             if open.iter().all(|i| proofs.contains_key(i)) {
                 json!({"rule":"all_rows"})
@@ -272,15 +293,38 @@ mod tests {
         let v = tight_parent(&p, &map, &mut table, &open).unwrap();
         assert_eq!(v["bases"], 168);
         assert_eq!(v["residuals"], 6);
-        let v = tight_row(&p, &map, 352).unwrap();
+        let v = tight_row(&p, &map, 352, false, || false).unwrap();
         assert_eq!(v["residuals"], 168);
+    }
+    #[test]
+    fn rank_four_row_and_interruption() {
+        let t = TensorF2 {
+            dims: [6, 10, 14],
+            bits: vec![
+                17, 211, 68, 136, 194, 68, 136, 0, 0, 0, 256, 512, 1793, 1024, 0, 514, 0, 1540,
+                1032, 0, 2049, 4098, 8196, 14345, 0, 0, 4098, 0, 8196, 12296, 0, 480, 272, 0, 736,
+                1824, 1024, 1344, 1152, 0, 0, 2064, 0, 2064, 4128, 8256, 14496, 0, 8256, 10368, 0,
+                0, 2304, 2304, 0, 4608, 4608, 8960, 16128, 7168,
+            ],
+        };
+        let p = Mixed::fixed(&t, &[(1, 1), (0, 1)]).unwrap();
+        let mut map = vec![6; p.branches()];
+        for a in [0, 1, 3, 4] {
+            map[29 * 32 + a] = 9;
+        }
+        assert!(tight_row(&p, &map, 29, false, || false).is_none());
+        assert!(tight_row(&p, &map, 29, true, || true).is_none());
+        let proof = tight_row(&p, &map, 29, true, || false).unwrap();
+        assert_eq!(proof["bases"], 20160);
+        map[29 * 32 + 5] = 7;
+        assert!(tight_row(&p, &map, 29, true, || false).is_none());
     }
     #[test]
     fn surviving_span() {
         let (p, map) = fixture();
-        let v = parent(&p, &map, None).unwrap();
+        let v = parent(&p, &map, None, true).unwrap();
         assert_eq!(v["outer"]["rule"], "span");
         assert_eq!(v["outer"]["live"], json!([528, 736, 864]));
-        assert!(parent(&p, &map, Some(Instant::now())).is_none());
+        assert!(parent(&p, &map, Some(Instant::now()), true).is_none());
     }
 }

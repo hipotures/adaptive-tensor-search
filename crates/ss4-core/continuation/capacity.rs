@@ -183,7 +183,10 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
 /// A separate replay mode keeps archived parent decisions reproducible.
 /// The outer pass can visit every row, each with a bounded inner search.
 pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
-    version(nested(plan, map, true, deadline).or_else(|| residual::parent(plan, map, deadline)))
+    let mut data = nested(plan, map, true, deadline)
+        .or_else(|| residual::parent(plan, map, deadline, true))?;
+    data["engine"] = json!(2);
+    Some(data)
 }
 fn version(mut data: Option<Value>) -> Option<Value> {
     data.as_mut()?["engine"] = json!(1);
@@ -284,9 +287,15 @@ fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -
 
 pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value> {
     let adaptive = data["adaptive_capacity"] == true;
-    let nested = if data["capacity_parent"]["engine"] == 1 {
+    let nested = if data["capacity_parent"]["engine"] == 2 {
+        assert!(adaptive);
+        adaptive_parent(&p.plan, map, None)
+    } else if data["capacity_parent"]["engine"] == 1 {
         if adaptive {
-            adaptive_parent(&p.plan, map, None)
+            version(
+                nested(&p.plan, map, true, None)
+                    .or_else(|| residual::parent(&p.plan, map, None, false)),
+            )
         } else {
             parent(&p.plan, map)
         }
