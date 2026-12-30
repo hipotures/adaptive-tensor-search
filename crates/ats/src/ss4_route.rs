@@ -31,6 +31,9 @@ pub struct Stats {
     pub redirected35: u64,
     pub core_restored: u64,
     pub core_changed: u64,
+    pub shifted: u64,
+    pub shift_kept: u64,
+    pub shift_other: u64,
     pub reseeded: u64,
     pub promoted: u64,
     pub protected_best: u64,
@@ -54,17 +57,21 @@ pub struct Stats {
 }
 impl Stats {
     pub fn snapshot(&mut self, elapsed: f64) {
-        self.history.push(json!({"elapsed_s":elapsed,"time":crate::telemetry::now(),
+        let mut row = json!({"elapsed_s":elapsed,"time":crate::telemetry::now(),
             "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
-            "linked34":self.origins34.iter().sum::<u64>(),
+            "linked34":self.origins34.iter().sum::<u64>()});
+        let mix = json!({
+            "shifted":self.shifted,"shift_kept":self.shift_kept,"shift_other":self.shift_other,
+            "linked35":self.redirected35-self.shifted,
             "to35":self.redirected35,"single":self.mixed-self.redirected35,
             "core_restored":self.core_restored,"core_changed":self.core_changed,
             "mix_pending":self.mixed-self.core_restored-self.core_changed-self.mix_interrupted,
             "mixed":self.mixed,"mix_none":self.mix_no_candidate,"mix_cap":self.mix_capped,
             "mix_same":self.mix_same,"mix_different":self.mix_different,
-            "mix_unresolved":self.mix_unresolved,"mix_interrupted":self.mix_interrupted,
+            "mix_unresolved":self.mix_unresolved,"mix_interrupted":self.mix_interrupted});
+        let routing = json!({
             "origin_flip":self.origin_ops[0],"origin_group":self.origin_ops[1],
             "origin_plus":self.origin_ops[2],"origin_bridge":self.origin_ops[3],
             "origin_reload":self.origin_ops[4],"origin_host":self.origin_ops[5],
@@ -72,7 +79,13 @@ impl Stats {
             "lag256":self.origin_lags[2],"lag_long":self.origin_lags[3],
             "detached":self.detached_best, "blocked":self.protected_best,
             "soft_redirects":self.redirected_soft, "preserve_redirects":self.redirected_preserve,
-            "to34":self.redirected34,"fresh":self.reseeded,"promoted":self.promoted}));
+            "to34":self.redirected34,"fresh":self.reseeded,"promoted":self.promoted});
+        for fields in [mix, routing] {
+            if let Value::Object(fields) = fields {
+                row.as_object_mut().unwrap().extend(fields);
+            }
+        }
+        self.history.push(row);
     }
 }
 
@@ -219,11 +232,13 @@ mod online {
         generation: u32,
         class: usize,
         isolated: Vec<fmm::scheme::Term>,
+        injected: Option<Vec<fmm::scheme::Term>>,
         depth: u8,
     }
     const MIX_LIMIT: u8 = 8;
     pub struct Router {
         link: bool,
+        shift: bool,
         mix_rng: Option<StdRng>,
         pending_mix: HashMap<u32, PendingMix>,
         split: Split,
@@ -243,11 +258,14 @@ mod online {
             detach: bool,
             mix: bool,
             link: bool,
+            shift: bool,
         ) -> Result<Self> {
+            ensure!(!shift || (mix && !link), "incompatible core shift options");
             ensure!(!link || mix, "linked expansion requires pivot mixing");
             ensure!(!mix || detach, "mixing requires retained witnesses");
             Ok(Self {
                 link,
+                shift,
                 mix_rng: mix.then(|| StdRng::seed_from_u64(seed ^ 0xf21a_7734)),
                 pending_mix: HashMap::new(),
                 split,
@@ -449,6 +467,15 @@ mod online {
                             stats.core_restored += 1;
                         } else {
                             stats.core_changed += 1;
+                            if let Some(injected) = old.injected {
+                                if current.len() == injected.len()
+                                    && injected.iter().all(|t| current.contains(t))
+                                {
+                                    stats.shift_kept += 1;
+                                } else {
+                                    stats.shift_other += 1;
+                                }
+                            }
                         }
                         if obs.cert.is_none() {
                             stats.mix_unresolved += 1;
@@ -491,7 +518,13 @@ mod online {
                                     if depth >= MIX_LIMIT {
                                         stats.mix_capped += 1;
                                     } else {
-                                        proposal = crate::ss4_mix::propose(&s, cert, rng)?;
+                                        proposal = if self.shift {
+                                            crate::ss4_mix::shift_core(&s, cert, rng)?
+                                                .map(|(cand, m)| (cand, json!({"shift":m})))
+                                        } else {
+                                            crate::ss4_mix::propose(&s, cert, rng)?
+                                                .map(|(cand, m)| (cand, json!(m)))
+                                        };
                                         stats.mix_no_candidate += proposal.is_none() as u64;
                                     }
                                 }
@@ -508,6 +541,11 @@ mod online {
                                         stats.redirected35 += 1;
                                         (second, Some(m))
                                     }
+                                    None if self.shift => {
+                                        stats.shifted += 1;
+                                        stats.redirected35 += 1;
+                                        (cand, None)
+                                    }
                                     None => {
                                         stats.redirected34 += 1;
                                         (cand, None)
@@ -519,6 +557,9 @@ mod online {
                                         generation: e.generation.wrapping_add(1),
                                         class: obs.id,
                                         isolated: crate::ss4_mix::isolated(&s),
+                                        injected: self
+                                            .shift
+                                            .then(|| crate::ss4_mix::isolated(&cand)),
                                         depth: depth + 1,
                                     },
                                 );
@@ -589,6 +630,10 @@ mod online {
             ensure!(
                 stats.core_changed + stats.core_restored
                     == stats.mix_same + stats.mix_different + stats.mix_unresolved
+                    && stats.shifted <= stats.redirected35
+                    && (!self.shift
+                        || (stats.shifted == stats.mixed
+                            && stats.core_changed == stats.shift_kept + stats.shift_other))
                     && stats.redirected35 <= stats.mixed
                     && stats.mixed
                         == self.pending_mix.len() as u64

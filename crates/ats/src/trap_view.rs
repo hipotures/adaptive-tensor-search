@@ -402,7 +402,11 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
         ("arr_control", "Control arrivals"),
         ("arr_redirect", "Redirect arrivals"),
         ("to34", "Restarts at E34"),
-        ("to35", "Linked E35 restarts"),
+        ("to35", "All E35 restarts"),
+        ("linked35", "Linked E35 restarts"),
+        ("shifted", "Ten-term shifts"),
+        ("shift_kept", "Returned with imposed set"),
+        ("shift_other", "Returned with neither set"),
         ("single", "Single E34 expansions"),
         ("core_restored", "All original isolated terms restored"),
         ("core_changed", "At least one original isolated term changed"),
@@ -503,7 +507,7 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-actions",
             "Pivot expansion and fallback",
             "Actions",
-            "A pivot term is mixed with two isolated terms. Revert to the usual donor after eight consecutive expansions or when no candidate passes the local screen.",
+            "Mix the pivot locally or shift ten isolated terms and refactor the slice. Use a donor after eight consecutive moves or if the local screen rejects all candidates.",
             vec![
                 ("mixed", "All mixed starts"),
                 ("mix_none", "No candidate"),
@@ -514,19 +518,21 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
             "mix-core",
             "Original isolated terms at next E33",
             "Starts",
-            "Match the original terms in fixed coordinates on the same slot and generation. Changed means a formerly isolated term is missing or now shares a factor. Pending includes starts with no later E33 yet.",
+            "Compare isolated terms on the same slot and generation. Changed includes the set imposed by a shift. Only the third-set series excludes both original and imposed sets. Pending means no later E33 yet.",
             vec![
                 ("core_restored", "All restored"),
-                ("core_changed", "Changed"),
+                ("core_changed", "Changed (total)"),
+                ("shift_kept", "Imposed set"),
+                ("shift_other", "Third set after shift"),
                 ("mix_pending", "Pending"),
             ],
         ),
         (
             "mix-depth",
-            "Expansion depth at restart",
+            "Restart method and length",
             "Starts",
-            "A second expansion uses one modified term and two more isolated terms. Both stages must pass the short reduction screen.",
-            vec![("single", "Single to E34"), ("to35", "Linked to E35")],
+            "A linked expansion changes at least four terms. The ten-term shift refactors the common slice in a rank-five basis. All methods use the short reduction screen.",
+            vec![("single", "Single to E34"), ("linked35", "Linked to E35"), ("shifted", "Shift to E35")],
         ),
         (
             "mix-outcomes",
@@ -838,7 +844,9 @@ mod tests {
         stats.detached_best = 3;
         stats.mixed=2;
         stats.mix_different=1;
-        stats.core_restored = 1;
+        stats.core_changed = 1;
+        stats.shift_kept = 1;
+        stats.shifted = 1;
         stats.redirected35 = 1;
         stats.origins34[2] = 2;
         stats.origin_ops[3] = 2;
@@ -857,7 +865,8 @@ mod tests {
         assert_eq!(ds["ss4-classes-v1"][1]["mixed"],2);
         assert_eq!(ds["ss4-classes-v1"][1]["mix_different"],1);
         assert_eq!(ds["ss4-classes-v1"][1]["mix_pending"], 1);
-        assert_eq!(ds["ss4-classes-v1"][1]["core_restored"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["shift_kept"], 1);
+        assert_eq!(ds["ss4-classes-v1"][1]["linked35"], 0);
         assert_eq!(ds["ss4-classes-v1"][1]["single"], 1);
         assert_eq!(ds["ss4-classes-v1"][1]["to35"], 1);
         let m = json!({

@@ -219,12 +219,171 @@ fn expand_and_mix(
     }
     Ok(None)
 }
+/// A rank-five factorization of the pivot slice after translating ten terms.
+/// For fixed d and delta, the ordered basis uniquely determines all five outputs.
+#[derive(Debug, Serialize)]
+pub struct Shift {
+    axis: usize,
+    delta: u128,
+    indices: Vec<usize>,
+    basis: Vec<u128>,
+}
+
+fn extend(span: &mut Vec<u128>, v: u128) {
+    if !span.contains(&v) {
+        for k in 0..span.len() {
+            span.push(span[k] ^ v);
+        }
+    }
+}
+
+/// In the certified family the ten isolated terms with tr(C)=0 are exactly
+/// those moved between nearest distinct sets of isolated terms. Adding the
+/// tripled factor to each changes a single slice. Rebuild that slice from
+/// its 16 columns, including the contribution of the original three terms.
+pub fn shift_core(
+    s: &Scheme,
+    [d, i, j, k]: [usize; 4],
+    rng: &mut impl Rng,
+) -> Result<Option<(Scheme, Shift)>> {
+    let tri = [i, j, k];
+    ensure!(
+        s.rank() == 33 && d < 2 && tri.iter().all(|&x| x < 33),
+        "invalid shift certificate"
+    );
+    let delta = s.terms[i][d];
+    ensure!(
+        i != j && i != k && j != k && tri.iter().all(|&x| s.terms[x][d] == delta),
+        "invalid common factor"
+    );
+    let indices: Vec<_> = isolated_indices(&s.terms)
+        .into_iter()
+        .filter(|&x| (s.terms[x][2] & 0x8421).count_ones() % 2 == 0)
+        .collect();
+    if indices.len() != 10 {
+        return Ok(None);
+    }
+    let mut out = s.clone();
+    out.terms.clear();
+    let mut cols = [0u128; 16];
+    for (x, &term) in s.terms.iter().enumerate() {
+        let mut t = term;
+        if indices.contains(&x) || tri.contains(&x) {
+            for (p, col) in cols.iter_mut().enumerate() {
+                if t[2] >> p & 1 != 0 {
+                    *col ^= t[1 - d];
+                }
+            }
+            t[d] ^= delta;
+        }
+        if !tri.contains(&x) {
+            out.terms.push(t);
+        }
+    }
+    let mut space = vec![0];
+    for col in cols {
+        extend(&mut space, col);
+    }
+    if space.len() != 32 {
+        return Ok(None);
+    }
+    let Some(ell) = space
+        .iter()
+        .copied()
+        .find(|&v| matches!(ORBIT_LUT[v as usize], 3 | 6))
+    else {
+        return Ok(None);
+    };
+    for _ in 0..64 {
+        space.shuffle(rng);
+        let mut span = vec![0, ell];
+        let mut basis = vec![ell];
+        for &v in &space {
+            if !span.contains(&v) {
+                extend(&mut span, v);
+                basis.push(v);
+            }
+            if basis.len() == 5 {
+                break;
+            }
+        }
+        let mut outputs = [0u128; 5];
+        for (p, &col) in cols.iter().enumerate() {
+            let code = span.iter().position(|&x| x == col).unwrap();
+            for (r, c) in outputs.iter_mut().enumerate() {
+                *c |= (((code >> r) & 1) as u128) << p;
+            }
+        }
+        out.terms.truncate(30);
+        for (&v, c) in basis.iter().zip(outputs) {
+            let mut t = [delta, delta, c];
+            t[1 - d] = v;
+            out.terms.push(t);
+        }
+        if settled(&out.terms)
+            && elliptic(&out.terms)
+            && isolated(&out).len() == 26
+            && !short_exit(&out.terms)
+        {
+            verify(&out)?;
+            return Ok(Some((
+                out,
+                Shift {
+                    axis: d,
+                    delta,
+                    indices,
+                    basis,
+                },
+            )));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ss4_discovery::classify;
     use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
     use rand::{SeedableRng, rngs::StdRng};
+    #[test]
+    fn ten_term_shift_on_all_slices_and_transposes() -> Result<()> {
+        let base = canon_c32_scheme();
+        let mut rng = StdRng::seed_from_u64(20261230);
+        let mut shifts = 0;
+        for i in 0..32 {
+            let [_, b, x] = base.terms[i];
+            let Some(j) = (i + 1..32).find(|&j| base.terms[j][1] == b) else {
+                continue;
+            };
+            let mut s = base.clone();
+            let v = u128::from(ELLIPTIC_VECS[0]);
+            s.terms[i][0] ^= v;
+            s.terms[j][0] ^= v;
+            s.terms.push([v, b, x ^ base.terms[j][2]]);
+            for start in [&s, &apply_tau(&s)] {
+                let cert = classify(start)?.1.unwrap();
+                let (shifted, m) = shift_core(start, cert, &mut rng)?.unwrap();
+                verify(&shifted)?;
+                assert_eq!(shifted.rank(), 35);
+                assert_eq!(m.basis.len(), 5);
+                assert_eq!(m.indices.len(), 10);
+                let old = isolated(start);
+                let new = isolated(&shifted);
+                assert_eq!(new.len(), 26);
+                assert_eq!(new.iter().filter(|t| old.contains(t)).count(), 16);
+                for i in m.indices {
+                    let mut t = start.terms[i];
+                    t[m.axis] ^= m.delta;
+                    assert!(new.contains(&t));
+                }
+                assert!(elliptic(&shifted.terms) && !short_exit(&shifted.terms));
+                shifts += 1;
+            }
+        }
+        assert_eq!(shifts, 6);
+        Ok(())
+    }
     #[test]
     fn replay_mixed_pivot_and_exhaust_two_flip_neighborhood() -> Result<()> {
         let mut s = canon_c32_scheme();
