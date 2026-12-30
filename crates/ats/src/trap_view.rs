@@ -404,6 +404,10 @@ pub fn extend_routing(d: &mut Value) {
         ("to34", "Restarts at E34"),
         ("fresh", "Fresh starts"),
         ("promoted", "Extra continuations"),
+        ("detached", "Best witnesses retained"),
+        ("blocked", "Redirects blocked by best"),
+        ("soft_redirects", "Soft redirects"),
+        ("preserve_redirects", "Preserve redirects"),
     ] {
         dims.push(json!({"id":field,"label":title,"type":"integer","domain":"discrete","min":0,"quantization":1}));
     }
@@ -453,6 +457,20 @@ pub fn extend_routing(d: &mut Value) {
             vec![("arr_control", "Control"), ("arr_redirect", "Redirect")],
         ),
         (
+            "e33-records",
+            "Local best at confirmed returns",
+            "Events",
+            "Each saved witness was verified before replacing the local restart anchor. Repeated witnesses are counted per redirect.",
+            vec![("blocked", "Blocked by best"), ("detached", "Saved before redirect")],
+        ),
+        (
+            "e33-streams",
+            "Redirects by protection policy",
+            "Redirects",
+            "Actual replacements in the redirect arm. Both streams have 768 slots in the 4096-walker comparison with a 75% escape fraction and a 50% preserve fraction.",
+            vec![("soft_redirects", "Soft"), ("preserve_redirects", "Preserve")],
+        ),
+        (
             "e33-actions",
             "Actions after a confirmed return",
             "Actions",
@@ -486,6 +504,7 @@ pub fn extend_routing(d: &mut Value) {
         "panels":[
            {"title":"Unique classes · GL(4,2) and transpose","columns":4,"widgets":["e33-classes","e33-unresolved","e33-control","e33-redirect"]},
            {"title":"Cumulative class coverage","columns":2,"widgets":["e33-coverage","e33-other"]},
+           {"title":"Witness retention and redirects","columns":2,"widgets":["e33-records","e33-streams"]},
            {"title":"Walker routing","columns":2,"widgets":["e33-entries","e33-actions"]}
         ]
     }));
@@ -699,9 +718,15 @@ mod tests {
         stats.control.classes = 4;
         stats.redirect.classes = 3;
         stats.classes = 5;
+        stats.detached_best = 3;
+        stats.redirected_soft = 4;
+        stats.redirected_preserve = 2;
         stats.snapshot(30.0);
         let ds = datasets(&pol);
         assert_eq!(ds["ss4-classes-v1"][1]["classes"], 5);
+        assert_eq!(ds["ss4-classes-v1"][1]["detached"], 3);
+        assert_eq!(ds["ss4-classes-v1"][1]["blocked"], 0);
+        assert_eq!(ds["ss4-classes-v1"][1]["soft_redirects"], 4);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",

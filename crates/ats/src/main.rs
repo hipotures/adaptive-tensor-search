@@ -767,6 +767,13 @@ mod publication_cli_tests{
         let Cmd::Search{budget,..}=cli.cmd else{panic!("wrong command")};
         assert!(!budget.ss4.ss4_escape);
         assert!(!budget.ss4.ss4_route_c32);
+        assert!(!budget.ss4.ss4_detach_best);
+        let mut config = budget.ss4.clone();
+        config.ss4_escape = true;
+        config.ss4_detach_best = true;
+        assert!(config.validate().is_err());
+        config.ss4_route_c32 = true;
+        config.validate().unwrap();
         assert!(budget.run_dir.is_none());
         assert_eq!(budget.static_arm(),core::portfolio()[0]);
         budget.validate().unwrap();

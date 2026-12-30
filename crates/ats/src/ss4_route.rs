@@ -31,6 +31,9 @@ pub struct Stats {
     pub reseeded: u64,
     pub promoted: u64,
     pub protected_best: u64,
+    pub detached_best: u64,
+    pub redirected_soft: u64,
+    pub redirected_preserve: u64,
     pub by_stream: [u64; 3],
     #[serde(skip)]
     pub history: Vec<Value>,
@@ -41,6 +44,8 @@ impl Stats {
             "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
+            "detached":self.detached_best, "blocked":self.protected_best,
+            "soft_redirects":self.redirected_soft, "preserve_redirects":self.redirected_preserve,
             "to34":self.redirected34,"fresh":self.reseeded,"promoted":self.promoted}));
     }
 }
@@ -155,6 +160,33 @@ mod online {
         path::Path,
     };
 
+    // The device's best terms are an active restart anchor. This file only
+    // supplies evidence to the verifier, never to the next walk or its donors.
+    pub const RETAINED: &str = "retained-best.jsonl";
+    struct Retained {
+        file: File,
+        pending: Vec<Scheme>,
+    }
+
+    impl Retained {
+        fn save(&mut self, gpu: &GpuSs4Search, e: &Event, id: u64) -> Result<()> {
+            let witness = gpu.best_scheme(e.walk as i32).map_err(anyhow::Error::msg)?;
+            ensure!(
+                witness.rank() == e.parked_best() as usize && witness.rank() <= 32,
+                "inconsistent pre-redirect best for walker {}",
+                e.walk
+            );
+            let (class, _) = classify(&witness)?;
+            let row = json!({"id":id,"walk":e.walk,"step":e.step,"generation":e.generation,
+                "stream":e.stream,"rank":witness.rank(),"class":class,
+                "scheme":witness.to_text("retained-best","verified before redirect")});
+            serde_json::to_writer(&mut self.file, &row)?;
+            writeln!(self.file)?;
+            self.pending.push(witness);
+            Ok(())
+        }
+    }
+
     pub struct Router {
         split: Split,
         counter: Counter,
@@ -163,9 +195,10 @@ mod online {
         priority: VecDeque<(u32, u64, Scheme)>,
         rng: StdRng,
         rare: File,
+        retained: Option<Retained>,
     }
     impl Router {
-        pub fn new(split: Split, seed: u64, dir: &Path) -> Result<Self> {
+        pub fn new(split: Split, seed: u64, dir: &Path, detach: bool) -> Result<Self> {
             Ok(Self {
                 split,
                 counter: Counter::default(),
@@ -173,8 +206,49 @@ mod online {
                 priority: VecDeque::new(),
                 rng: StdRng::seed_from_u64(seed ^ 0x4c32_1833),
                 rare: File::create_new(dir.join("unresolved33.jsonl"))?,
+                retained: if detach {
+                    Some(Retained {
+                        file: File::create_new(dir.join(RETAINED))?,
+                        pending: Vec::new(),
+                    })
+                } else {
+                    None
+                },
             })
         }
+        pub fn drain_retained(&mut self, out: &mut Vec<Scheme>) {
+            if let Some(retained) = &mut self.retained {
+                out.append(&mut retained.pending);
+            }
+        }
+
+        pub fn verify_archive(&self, dir: &Path, stats: &Stats) -> Result<()> {
+            use std::io::{BufRead, BufReader};
+            let Some(retained) = &self.retained else {
+                return Ok(());
+            };
+            ensure!(
+                retained.pending.is_empty(),
+                "unharvested redirect witnesses"
+            );
+            let mut count = 0u64;
+            for line in BufReader::new(File::open(dir.join(RETAINED))?).lines() {
+                let row: Value = serde_json::from_str(&line?)?;
+                let s = Scheme::parse(row["scheme"].as_str().unwrap_or_default())
+                    .map_err(anyhow::Error::msg)?;
+                count += 1;
+                ensure!(
+                    row["id"] == count
+                        && s.rank() <= 32
+                        && row["rank"] == s.rank()
+                        && row["class"] == classify(&s)?.0,
+                    "invalid retained witness {count}"
+                );
+            }
+            ensure!(count == stats.detached_best, "missing retained witnesses");
+            Ok(())
+        }
+
         pub fn replenish(&mut self, events: &[Event]) -> Result<()> {
             for e in events.iter().filter(|e| {
                 e.after == 34 && e.ell_after > 0 && self.split.arm(e.walk as usize) == 1
@@ -255,6 +329,7 @@ mod online {
             }
             let mut writer = BufWriter::new(log);
             let mut replacements = Vec::new();
+            let before = stats.detached_best;
             for e in events {
                 let w = e.walk as usize;
                 let arm = self.split.arm(w);
@@ -284,15 +359,28 @@ mod online {
                 d.captured += 1;
                 d.elliptic33 += 1;
                 let mut next = None;
+                let mut retained_id = None;
+                let mut skip = None;
                 let mut probe = Value::Null;
                 if obs.cert.is_some() {
                     d.pivot33 += 1;
                     if arm == 1 {
-                        // Never overwrite a lower-length witness awaiting harvesting.
-                        if e.parked_best() <= 32 {
+                        if e.parked_best() <= 32 && self.retained.is_none() {
                             stats.protected_best += 1;
+                            skip = Some("legacy_best_guard");
                         } else {
+                            if e.parked_best() <= 32 {
+                                let id = stats.detached_best + 1;
+                                self.retained.as_mut().unwrap().save(gpu, e, id)?;
+                                stats.detached_best = id;
+                                retained_id = Some(id);
+                            }
                             let (src, t, s2) = self.replacement(e.walk, starts, &mut stats)?;
+                            if stream == 1 {
+                                stats.redirected_soft += 1;
+                            } else {
+                                stats.redirected_preserve += 1;
+                            }
                             let h = &mut d.host[stream];
                             h.interrupted_bridge += e.parked_bridge() as u64;
                             h.restarted34 += (s2.rank() == 34) as u64;
@@ -324,6 +412,7 @@ mod online {
                    "before":e.before,"after":33,"ell_before":e.ell_before,"ell_after":e.ell_after,
                    "class":if obs.cert.is_some(){"pivot_to_c32"}else{"unresolved"},
                    "class_id":obs.id,"first_in_arm":obs.first,"pivot_mode_i_j_k":obs.cert,
+                   "local_best_before":e.parked_best(),"retained_id":retained_id,"skip":skip,
                    "probe":probe,"redirect":next,"scheme":s.to_text("ss4-event","verified SS4/F2 transition")});
                 if obs.cert.is_none() {
                     serde_json::to_writer(&mut self.rare, &row)?;
@@ -331,6 +420,17 @@ mod online {
                 }
                 serde_json::to_writer(&mut writer, &row)?;
                 writeln!(writer)?;
+            }
+            ensure!(
+                stats.redirect.returns
+                    == stats.redirected_soft + stats.redirected_preserve + stats.protected_best
+                    && stats.redirected_soft + stats.redirected_preserve
+                        == stats.redirected34 + stats.reseeded + stats.promoted,
+                "unbalanced redirect actions"
+            );
+            // Fail closed on I/O errors, before any device anchor is changed.
+            if stats.detached_best != before {
+                self.retained.as_ref().unwrap().file.sync_data()?;
             }
             d.routing = Some(stats);
             writer.flush()?;
@@ -341,7 +441,7 @@ mod online {
     }
 }
 #[cfg(feature = "gpu")]
-pub use online::Router;
+pub use online::{RETAINED, Router};
 
 #[cfg(test)]
 mod tests {

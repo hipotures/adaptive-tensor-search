@@ -1016,6 +1016,10 @@ pub struct Ss4EscapeConfig {
     #[arg(long)]
     #[serde(default)]
     pub ss4_route_c32: bool,
+    /// Save a verified low-length witness before resetting its walker's local anchor.
+    #[arg(long)]
+    #[serde(default)]
+    pub ss4_detach_best: bool,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1067,6 +1071,7 @@ impl Default for Ss4EscapeConfig {
         Self {
             ss4_escape: false,
             ss4_route_c32: false,
+            ss4_detach_best: false,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1084,6 +1089,9 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_detach_best && !self.ss4_route_c32 {
+            bail!("--ss4-detach-best requires --ss4-route-c32");
+        }
         if self.ss4_route_c32 && (!self.ss4_escape || self.no_elliptic_bridge) {
             bail!("--ss4-route-c32 requires --ss4-escape with elliptic bridges");
         }

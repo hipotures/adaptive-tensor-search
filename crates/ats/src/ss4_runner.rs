@@ -312,7 +312,12 @@ pub fn run_ss4_escape_trial(
             b.walkers as usize,
             starts.len(),
         )?;
-        Some(crate::ss4_route::Router::new(split, seed, &dir)?)
+        Some(crate::ss4_route::Router::new(
+            split,
+            seed,
+            &dir,
+            b.ss4.ss4_detach_best,
+        )?)
     } else {
         None
     };
@@ -546,7 +551,7 @@ pub fn run_ss4_escape_trial(
         // 1) Harvest & classify rank <= 32 hits (prioritize rank <= 31 and non-C32-signature rank 32
         //    with NO cap so novel families or breakthroughs are never shadowed by C_32 hits).
         let v0 = Instant::now();
-        let rare = archive_transitions(
+        let mut rare = archive_transitions(
             &mut policy.discovery,
             &mut discovery_log,
             &trace,
@@ -557,6 +562,8 @@ pub fn run_ss4_escape_trial(
         )?;
         if let Some(router) = router.as_mut() {
             router.replenish(&batch)?;
+            // Always harvest the old anchors, even when the ordinary C32 sample is full.
+            router.drain_retained(&mut rare);
         }
         let mut c32_sig_harvested = 0usize;
         let mut candidates: Vec<(u8, bool, usize)> = Vec::new();
@@ -719,6 +726,16 @@ pub fn run_ss4_escape_trial(
 
     // Final independent verification of best witness & all saved witness files.
     let v0 = Instant::now();
+    if let Some(router) = &router {
+        router.verify_archive(
+            &dir,
+            policy
+                .discovery
+                .routing
+                .as_ref()
+                .context("missing routing stats")?,
+        )?;
+    }
     best.verify().map_err(anyhow::Error::msg)?;
     if !verify_ss4(&best) {
         bail!("final best SS4 scheme failed independent 1,600-coefficient verify_ss4");
@@ -759,6 +776,10 @@ pub fn run_ss4_escape_trial(
     if router.is_some() {
         diag["e33_capture"] = json!("one mailbox per walker per launch, outside sampled queues");
         diag["unresolved_log"] = json!(dir.join("unresolved33.jsonl"));
+    }
+    if b.ss4.ss4_detach_best {
+        diag["retained_log"] = json!(dir.join(crate::ss4_route::RETAINED));
+        diag["donor_rule"] = json!("same eligible elliptic donors in both arms");
     }
     diag["discovery_log"] = json!(dir.join("discovery.jsonl"));
     diag["capture_limit_per_stream_kind_epoch"] = json!(fmm::ss4_gpu::EVENT_CAPACITY);
@@ -1009,8 +1030,9 @@ fn apply_dual_stream_selection(
         // on elliptic states descending through 36 -> 35 -> 34 -> 33 -> 32 -> 31.
         let mut ell_ranked: Vec<usize> = (exploit_walks..total)
             .filter(eligible)
-            // Confirmed returns are never promoted to treatment donors.
-            .filter(|&w| arm == 0 || metrics[w].rank != 33)
+            // Keep the original control donor rule in both arms when comparing
+            // detached redirects. Only legacy v4 excludes E33 donors in one arm.
+            .filter(|&w| policy.config.ss4_detach_best || arm == 0 || metrics[w].rank != 33)
             .filter(|&w| metrics[w].elliptic_o36 > 0 && metrics[w].is_c32_exact_sig == 0)
             .collect();
         ell_ranked.sort_by(|&a, &b| {
@@ -1328,7 +1350,7 @@ mod gpu_parity_tests {
         let mut gpu = GpuSs4Search::new_multi(&starts, p).map_err(anyhow::Error::msg)?;
         let tmp = std::env::temp_dir().join(format!("ss4-route-{}", telemetry::id()));
         fs::create_dir(&tmp)?;
-        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp)?;
+        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp, false)?;
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
@@ -1383,6 +1405,96 @@ mod gpu_parity_tests {
             fs::remove_file(tmp.join(file))?;
         }
         fs::remove_dir(tmp)?;
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_redirect_retains_32_without_reloading_it() -> Result<()> {
+        use crate::ss4_route::{RETAINED, Router, Split};
+        use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
+        let starts = crate::ss4_discovery::guard_inputs();
+        let best = crate::ss4_policy::canon_c32_scheme();
+        let p = GpuSs4Params {
+            walks: 1024,
+            probes: 16,
+            slack: 6,
+            target: 31,
+            plus_denom: 0,
+            flags: 0,
+            exploit_walks: 0,
+            preserve_walks: 512,
+            trap_stall_steps: 0,
+            elliptic_protect_steps: 0,
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32,
+            plateau: 0,
+            seed: 20261230,
+        };
+        let split = Split::new(0, 512, 1024, starts.len())?;
+        let tmp = std::env::temp_dir().join(format!("ss4-retain-{}", telemetry::id()));
+        fs::create_dir(&tmp)?;
+        let mut gpu = GpuSs4Search::new_multi(&starts, p).map_err(anyhow::Error::msg)?;
+        // Force v4's failing condition: a verified 32 anchor while walking on E34.
+        let anchors: Vec<_> = (0..1024).map(|w| (w, &best)).collect();
+        let live: Vec<_> = (0..1024).map(|w| (w, &starts[w as usize % 2])).collect();
+        gpu.replace_walks(&anchors, true).unwrap();
+        gpu.replace_walks(&live, false).unwrap();
+        let mut d = crate::ss4_discovery::Discovery::default();
+        d.routing = Some(Default::default());
+        let mut router = Router::new(split, p.seed, &tmp, true)?;
+        let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
+        let initial = gpu.eval_metrics(false).unwrap();
+        record_starts(&mut d, &initial, 0, 512);
+        let parked = gpu.step(256).unwrap().parked;
+        assert!(parked.iter().all(|e| e.parked_best() == 32));
+        let before = gpu.eval_metrics(false).unwrap();
+        router.dispatch(&mut gpu, &mut d, &mut log, &starts, &parked, 0, 256)?;
+        let after = gpu.eval_metrics(false).unwrap();
+        let mut routed = [0; 3];
+        for e in &parked {
+            let w = e.walk as usize;
+            if split.arm(w) == 1 {
+                routed[e.stream as usize] += 1;
+                assert!(after[w].rank >= 34 && after[w].elliptic_o36 > 0);
+                assert_eq!(after[w].best_rank, after[w].rank);
+                assert_eq!(
+                    gpu.best_scheme(w as i32).unwrap().terms,
+                    gpu.current_scheme(w as i32).unwrap().terms
+                );
+            } else {
+                assert_eq!(before[w], after[w]);
+            }
+        }
+        let (trace, batch) = gpu.drain_trace().unwrap();
+        archive_transitions(&mut d, &mut log, &trace, &batch, &after, 0, 512)?;
+        let stats = d.routing.as_ref().unwrap();
+        assert!(routed[1] > 0 && routed[2] > 0 && stats.control.arrivals > 0);
+        assert_eq!(stats.redirected_soft, routed[1]);
+        assert_eq!(stats.redirected_preserve, routed[2]);
+        assert_eq!(stats.detached_best, stats.redirect.returns);
+        assert_eq!(stats.protected_best, 0);
+        let mut harvest = Vec::new();
+        router.drain_retained(&mut harvest);
+        router.drain_retained(&mut harvest);
+        assert_eq!(harvest.len() as u64, stats.detached_best);
+        assert!(harvest.iter().all(|s| s.terms == best.terms));
+        router.verify_archive(&tmp, stats)?;
+        let records = fs::read_to_string(tmp.join(RETAINED))?;
+        for (i, line) in records.lines().enumerate() {
+            let row: Value = serde_json::from_str(line)?;
+            assert_eq!(row["id"], i + 1);
+            assert_eq!(row["class"], "c32");
+            assert_eq!(
+                Scheme::parse(row["scheme"].as_str().unwrap())
+                    .unwrap()
+                    .terms,
+                best.terms
+            );
+        }
+        fs::write(tmp.join(RETAINED), "")?;
+        assert!(router.verify_archive(&tmp, stats).is_err());
+        drop(router);
+        drop(log);
+        fs::remove_dir_all(tmp)?;
         Ok(())
     }
 
