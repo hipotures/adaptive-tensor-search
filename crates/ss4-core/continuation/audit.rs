@@ -46,6 +46,21 @@ fn parallel_limit<T: Send>(n: usize, workers: usize, f: impl Fn(usize) -> T + Sy
 fn num(x: &Value) -> usize {
     usize::try_from(x.as_u64().unwrap()).unwrap()
 }
+// Use leaf counts only as a scheduling hint. Restore queue order before
+// binding reports to parents, blocked records or the reusable audit index.
+fn replay_ordered<T: Send>(
+    work: &mut [(usize, u64)],
+    workers: usize,
+    replay: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    work.sort_by_key(|&(_, weight)| std::cmp::Reverse(weight));
+    let mut reports = parallel_limit(work.len(), workers, |j| {
+        let i = work[j].0;
+        (i, replay(i))
+    });
+    reports.sort_unstable_by_key(|r| r.0);
+    reports.into_iter().map(|(_, r)| r).collect()
+}
 fn model(t: &Value, w: &[Triple], cap: usize) {
     let dims: [usize; 3] = serde_json::from_value(t["dims"].clone()).unwrap();
     assert!(dims.iter().all(|n| (1..=32).contains(n)));
@@ -644,7 +659,19 @@ pub(super) fn run(fixture: bool) {
         eprintln!("Replaying {fresh} parents, reusing {reused} sealed parent audits");
     }
     let finished = AtomicUsize::new(0);
-    let reports = parallel_limit(rows.len(), fresh.clamp(1, threads()), |i| {
+    let mut work: Vec<_> = parents
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let weight = if p.is_ok() {
+                0
+            } else {
+                rows[i]["stats"]["checked"].as_u64().unwrap_or(0)
+            };
+            (i, weight)
+        })
+        .collect();
+    let reports = replay_ordered(&mut work, fresh.clamp(1, threads()), |i| {
         match &parents[i] {
             Ok(report) => report.clone(),
             Err(p) => {
@@ -698,6 +725,15 @@ pub(super) fn run(fixture: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn heavy_first_preserves_report_identity_and_ties() {
+        for workers in [1, 2, 16] {
+            let mut work = [(0, 0), (1, 4), (2, 9), (3, 4)];
+            let out = replay_ordered(&mut work, workers, |i| format!("p{i}"));
+            assert_eq!(work.map(|p| p.0), [2, 1, 3, 0]);
+            assert_eq!(out, ["p0", "p1", "p2", "p3"]);
+        }
+    }
     #[test]
     fn only_sat_can_precede_a_later_seal() {
         let waves = [json!(["a", "b"]), json!(["c"]), json!(["d"])];
