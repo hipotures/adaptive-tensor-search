@@ -301,6 +301,43 @@ fn screen(p: &Value, base: &str, files: &[String], fixture: bool) -> (Vec<u8>, V
     (map, hashes)
 }
 
+fn replay(p: &Parent, r: &Record) {
+    let (t, axis) = p.image(r.id);
+    assert_eq!(axis, r.axis);
+    assert_eq!(fingerprint(&t), r.hash);
+    let (result, _) = capacity::replay_prefix(&t, axis, r);
+    if let Some(w) = &r.prefix_model {
+        w.check(&t);
+        let saved = json!(w);
+        let terms: Vec<Triple> = serde_json::from_value(saved["terms"].clone()).unwrap();
+        model(&saved["input"], &terms, 18);
+        assert!(result.is_none());
+    }
+    if r.capacity.is_some() {
+        assert_eq!(result, r.capacity);
+    }
+}
+
+// One parent can contain nearly all of the expensive inconclusive searches.
+// Reopen just these records to avoid holding all witnesses in memory.
+fn replay_blocked(parents: &[Result<Value, Parent>], reports: &[Value]) {
+    let mut tasks = vec![];
+    for (p, report) in parents.iter().zip(reports) {
+        if let Err(p) = p {
+            for id in report["blocked"].as_array().unwrap() {
+                tasks.push((p, num(id)));
+            }
+        }
+    }
+    parallel(tasks.len(), |i| {
+        let (p, id) = tasks[i];
+        let r = record(&fs::read(format!("results/{}/prefix-{id:05}.json", p.name)).unwrap());
+        assert_eq!((&r.name, r.id), (&p.name, id));
+        assert_ne!(status(&r), 6);
+        replay(p, &r);
+    });
+}
+
 fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers: usize) -> Value {
     let base = format!("results/{}", p.name);
     let mut files = fs::read_dir(&base)
@@ -347,18 +384,8 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
             &mut stats,
         );
         let state = status(&r);
-        if r.capacity.is_some() || state != 6 {
-            let (t, axis) = p.image(id);
-            assert_eq!(axis, r.axis);
-            assert_eq!(fingerprint(&t), r.hash);
-            let (result, _) = capacity::replay_prefix(&t, axis, &r);
-            if let Some(w) = &r.prefix_model {
-                w.check(&t);
-                assert!(result.is_none());
-            }
-            if r.capacity.is_some() {
-                assert_eq!(result, r.capacity);
-            }
+        if r.capacity.is_some() {
+            replay(p, &r);
         }
         (id, state, r.capacity.is_some(), stats)
     });
@@ -583,6 +610,7 @@ pub(super) fn run(fixture: bool) {
             }
         }
     });
+    replay_blocked(&parents, &reports);
     let rt = &summary["runtime"];
     if !rt.is_null() {
         let tasks = rt["tasks"].as_array().unwrap();
