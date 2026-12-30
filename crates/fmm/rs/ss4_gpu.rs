@@ -12,6 +12,7 @@ pub const SS4_FLAG_TRAP_BREAKER: u32 = 1 << 2;
 pub const SS4_FLAG_TAU_RESTART: u32 = 1 << 3;
 pub const SS4_FLAG_SKIP_C32_PLUS: u32 = 1 << 4;
 pub const SS4_FLAG_ELLIPTIC_PRESERVE: u32 = 1 << 5;
+pub const SS4_FLAG_ROUTE_C32: u32 = 1 << 6;
 
 pub const SS4_STALL_BUCKETS: usize = 12;
 
@@ -111,6 +112,7 @@ pub struct Flow {
     pub vector100: u64,
     pub replaced_bridge: u64,
     pub cancelled_bridge: u64,
+    pub parked33: u64,
 }
 #[repr(C)]
 pub struct Trace {
@@ -138,6 +140,13 @@ pub struct Event {
 }
 
 impl Event {
+    pub fn parked_bridge(&self) -> bool {
+        self.reserved & 1 != 0
+    }
+    pub fn parked_best(&self) -> u32 {
+        self.reserved >> 1
+    }
+
     pub fn scheme(&self) -> Result<Scheme, String> {
         let mut terms = Vec::new();
         for row in self.data.chunks_exact(96) {
@@ -174,6 +183,7 @@ pub struct GpuSs4StepResult {
     pub best_walk: i32,
     pub counters: GpuSs4Counters,
     pub kernel_ms: f32,
+    pub parked: Vec<Event>,
 }
 
 unsafe extern "C" {
@@ -232,6 +242,13 @@ unsafe extern "C" {
         vecs: *const u16,
         n: i32,
     ) -> i32;
+    fn fg_ss4_take_parked(
+        h: *mut c_void,
+        out: *mut Event,
+        capacity: usize,
+        event_bytes: usize,
+        count: *mut u32,
+    ) -> i32;
     fn fg_ss4_drain(
         h: *mut c_void,
         trace: *mut Trace,
@@ -261,6 +278,7 @@ pub struct GpuSs4Search {
     h: *mut c_void,
     slots: usize,
     walks: usize,
+    route_c32: bool,
 }
 
 impl GpuSs4Search {
@@ -340,6 +358,7 @@ impl GpuSs4Search {
             h,
             slots,
             walks: p.walks as usize,
+            route_c32: p.ss4_flags & SS4_FLAG_ROUTE_C32 != 0,
         })
     }
 
@@ -360,7 +379,37 @@ impl GpuSs4Search {
         {
             return Err(err());
         }
+        let mut parked = Vec::<Event>::new();
+        if self.route_c32 {
+            parked.reserve_exact(self.walks);
+            let mut n = 0u32;
+            // The ABI checks both sizes and initializes the first n records. The
+            // device zeroes all unused slots before the first launch.
+            unsafe {
+                if fg_ss4_take_parked(
+                    self.h,
+                    parked.as_mut_ptr(),
+                    self.walks,
+                    std::mem::size_of::<Event>(),
+                    &mut n,
+                ) != 0
+                {
+                    return Err(err());
+                }
+                assert!(n as usize <= self.walks);
+                parked.set_len(n as usize);
+            }
+            parked.sort_unstable_by_key(|e| e.walk);
+            if parked.windows(2).any(|p| p[0].walk == p[1].walk)
+                || parked
+                    .iter()
+                    .any(|e| e.walk as usize >= self.walks || e.after != 33 || e.ell_after == 0)
+            {
+                return Err("invalid or duplicate SS4 arrival".into());
+            }
+        }
         Ok(GpuSs4StepResult {
+            parked,
             best_rank: best_rank as usize,
             best_walk,
             counters,

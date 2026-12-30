@@ -384,6 +384,113 @@ pub fn extend(d: &mut Value) {
     );
 }
 
+/// Only enabled for the comparison. A snapshot holds every epoch, even
+/// when Visualis receives a coarser series of immutable measurements.
+pub fn extend_routing(d: &mut Value) {
+    let mut dims = vec![
+        json!({"id":"time","label":"Time","type":"time"}),
+        json!({"id":"elapsed_s","label":"Elapsed","type":"number","unit":"s","min":0}),
+    ];
+    for (field, title) in [
+        ("classes", "All confirmed classes"),
+        ("total", "Enumerated family"),
+        ("control", "Control classes"),
+        ("redirect", "Redirect classes"),
+        ("unresolved", "All unresolved classes"),
+        ("u_control", "Control unresolved"),
+        ("u_redirect", "Redirect unresolved"),
+        ("arr_control", "Control arrivals"),
+        ("arr_redirect", "Redirect arrivals"),
+        ("to34", "Restarts at E34"),
+        ("fresh", "Fresh starts"),
+        ("promoted", "Extra continuations"),
+    ] {
+        dims.push(json!({"id":field,"label":title,"type":"integer","domain":"discrete","min":0,"quantization":1}));
+    }
+    let ds = "ss4-classes-v1";
+    d["datasets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":ds,"mode":"snapshot","dimensions":dims}));
+    let w = d["widgets"].as_array_mut().unwrap();
+    for (field, title) in [
+        ("classes", "Known classes / 1,845"),
+        ("unresolved", "Unresolved classes"),
+        ("control", "Control classes"),
+        ("redirect", "Redirect classes"),
+    ] {
+        w.push(json!({"id":format!("e33-{field}"),"kind":"kpi","title":title,"datasets":[ds],"field":field,"reduce":"last"}));
+    }
+    for (id, title, unit, desc, fields) in [
+        (
+            "e33-coverage",
+            "Distinct E33 classes with a verified pivot to C32",
+            "Classes",
+            "Full terms modulo GL(4,2) and transpose. All includes exploit. The reference line counts this inverse-pivot family only.",
+            vec![
+                ("total", "Family size"),
+                ("classes", "All"),
+                ("control", "Control"),
+                ("redirect", "Redirect"),
+            ],
+        ),
+        (
+            "e33-other",
+            "E33 classes without a certified pivot",
+            "Classes",
+            "No certificate found by the triplet test. These are leads for replay, not verified new bounds.",
+            vec![
+                ("unresolved", "All"),
+                ("u_control", "Control"),
+                ("u_redirect", "Redirect"),
+            ],
+        ),
+        (
+            "e33-entries",
+            "Verified E33 arrivals",
+            "Arrivals",
+            "Cumulative arrivals including revisits. Control and redirect each use half of soft and preserve walkers.",
+            vec![("arr_control", "Control"), ("arr_redirect", "Redirect")],
+        ),
+        (
+            "e33-actions",
+            "Actions after a confirmed return",
+            "Actions",
+            "Treatment only. Known returns fund new continuations of unresolved classes when available.",
+            vec![
+                ("to34", "Other E34 parent"),
+                ("fresh", "Fresh bridge"),
+                ("promoted", "Unresolved continuation"),
+            ],
+        ),
+    ] {
+        let series: Vec<_> = fields
+            .iter()
+            .enumerate()
+            .map(|(i, (key, name))| {
+                json!({
+                   "type":"line","datasetIndex":0,"name":name,"showSymbol":false,"step":"end",
+                   "lineStyle":{"type":if i==0{"dashed"}else if i==1{"dotted"}else{"solid"}},
+                   "encode":{"x":"elapsed_s","y":key}
+                })
+            })
+            .collect();
+        w.push(
+            json!({"id":id,"kind":"chart","title":title,"description":desc,"datasets":[ds],
+         "option":{"xAxis":{"type":"value","name":"Elapsed (s)","min":0},
+                   "yAxis":{"type":"value","name":unit,"min":0,"minInterval":1},"series":series}}),
+        );
+    }
+    d["layout"].as_array_mut().unwrap().insert(0,json!({
+        "title":"SS4 · E33 class discovery",
+        "panels":[
+           {"title":"Unique classes · GL(4,2) and transpose","columns":4,"widgets":["e33-classes","e33-unresolved","e33-control","e33-redirect"]},
+           {"title":"Cumulative class coverage","columns":2,"widgets":["e33-coverage","e33-other"]},
+           {"title":"Walker routing","columns":2,"widgets":["e33-entries","e33-actions"]}
+        ]
+    }));
+}
+
 pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
     let mut out = Map::new();
     let last_occ = policy.trace.last().map(|s| &s.overall);
@@ -483,6 +590,9 @@ pub fn datasets(policy: &Ss4EscapePolicy) -> Map<String, Value> {
         })
         .collect();
     let d = &policy.discovery;
+    if let Some(stats) = &d.routing {
+        out.insert("ss4-classes-v1".into(), json!(&stats.history));
+    }
     out.insert("ss4-flow-v1".into(), json!(&d.stream_rows));
     out.insert(
         "ss4-discovery-v1".into(),
@@ -582,7 +692,16 @@ mod tests {
             "pending":3,"censored":4,"stream":"preserve","walkers":1536,"active":30,
             "enter34":4,"down33":1,"down32":0,"down_target":0,"lost34":0,"up34":1,"reset34":1,
             "rejected":9,"injected":10,"continuous100":2,"lost_bridge":1,"reloaded":1,"hard_violations":0}));
+        extend_routing(&mut def);
+        mv_protocol::validate_definition(&def).unwrap();
+        let stats = pol.discovery.routing.get_or_insert_with(Default::default);
+        stats.snapshot(0.0);
+        stats.control.classes = 4;
+        stats.redirect.classes = 3;
+        stats.classes = 5;
+        stats.snapshot(30.0);
         let ds = datasets(&pol);
+        assert_eq!(ds["ss4-classes-v1"][1]["classes"], 5);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",

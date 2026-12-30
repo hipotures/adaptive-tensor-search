@@ -73,6 +73,7 @@ constexpr uint32_t kSs4TrapBreaker = 1u << 2;
 constexpr uint32_t kSs4TauRestart = 1u << 3;
 constexpr uint32_t kSs4SkipC32Plus = 1u << 4;
 constexpr uint32_t kSs4EllipticPreserve = 1u << 5;
+constexpr uint32_t kSs4RouteC32 = 1u << 6;
 
 constexpr int kSs4StallBuckets = 12;
 constexpr uint32_t kSs4StallBins = 8194; // last bin is overflow
@@ -81,7 +82,7 @@ constexpr unsigned kEventQueues = 3 * 5;
 enum FlowIndex { Enter34, Down33, Down32, DownTarget, Lost34, Up34, Reset34,
                  Rejected, Injected, Continuous100, LostBridge, Reloaded, HardViolations,
                  Bridge34, Reload34, RejectedPlus, TrapReloads, Measured100,
-                 Present100, Vector100, ReplacedBridge, CancelledBridge, FlowCount };
+                 Present100, Vector100, ReplacedBridge, CancelledBridge, Parked33, FlowCount };
 struct Ss4Trace {
   unsigned long long flow[3][FlowCount];
   unsigned long long filled[kEventQueues]; // target, off-signature r32, elliptic r33, elliptic r34, signature r32
@@ -237,6 +238,7 @@ struct Ss4DevState {
   Ss4Event* events;
   Lineage* lineage;
   unsigned long long step_base;
+  unsigned* parked;
 };
 
 struct Ss4Handle {
@@ -254,6 +256,7 @@ struct Ss4Handle {
   Ss4Event* events;
   Lineage* lineage;
   unsigned long long step_base;
+  unsigned* parked;
   mutable int regs, blocks_per_sm, sms, smem_per_block;
 };
 
@@ -262,7 +265,7 @@ inline Ss4DevState ss4_dev_state(const Ss4Handle* h) {
       h->terms, h->best_terms, h->rank, h->best_rank, h->best_nnz,
       h->since, h->lane_rng, h->warp_rng, h->found,
       h->trap_stall, h->protect_rem, h->bridge_age, h->bridge_active,
-      h->counters, h->stall_hist, h->trace, h->events, h->lineage, h->step_base};
+      h->counters, h->stall_hist, h->trace, h->events, h->lineage, h->step_base, h->parked};
 }
 
 __device__ __forceinline__ bool is_elliptic_orb(uint8_t o) { return o == 3u || o == 6u; }
@@ -556,6 +559,9 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     return true;
   };
 
+  // One dedicated mailbox per possible arrival in this launch. A warp
+  // stops after its first elliptic 33, before plateau or burst handling.
+  unsigned park_slot = ~0u;
   unsigned long long tick = 0;
   auto changed = [&](int old_rank, int old_ell, unsigned op) {
     if (old_rank == rank && (old_ell>0)==(cur_ell>0)) return;
@@ -582,10 +588,19 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     }
     bucket+=5*stream;
     unsigned long long slot=0;
-    if (lane==0) slot=atomicAdd(&st.trace->filled[bucket],1ULL);
-    slot=__shfl_sync(kFull,slot,0);
-    if (slot>=kEventCapacity) return;
-    Ss4Event& ev=st.events[bucket*kEventCapacity+slot];
+    if (rank == 33 && st.parked) {
+      count(Parked33);
+      if (lane == 0) park_slot = atomicAdd(st.parked, 1u);
+      park_slot = __shfl_sync(kFull, park_slot, 0);
+      if (park_slot >= p.walks) return; // host rejects any overflow
+      slot = kEventQueues*kEventCapacity + park_slot;
+    } else {
+      if (lane==0) slot=atomicAdd(&st.trace->filled[bucket],1ULL);
+      slot=__shfl_sync(kFull,slot,0);
+      if (slot>=kEventCapacity) return;
+      slot += bucket*kEventCapacity;
+    }
+    Ss4Event& ev=st.events[slot];
     if (lane==0) {
       const auto id=st.lineage[w];
       ev.step=st.step_base+tick;
@@ -1115,7 +1130,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
       }
     }
 
-    if (!trap_broke) {
+    if (!trap_broke && park_slot == ~0u) {
       int plus_burst = 0;
       bool reload_on_fail = false;
       if (!flipped && p.plus_denom && below(ws, p.plus_denom) == 0u) plus_burst = 1;
@@ -1149,7 +1164,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
           for (int b = 0; b < plus_burst && rank + 1 <= best + slack; ++b) {
             if (do_plus(false)) {
               ok = true;
-              if (rank < best) break;
+              if (rank < best || park_slot != ~0u) break;
             } else {
               // If 1-plus was skipped (e.g. C_32 signature):
               // - In escape stream: fall back to 2->4 elliptic bridge.
@@ -1158,7 +1173,7 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
                 ok = true;
               } else if (!elliptic_bridge_en && rank == 32 && rank + 2 <= best + slack) {
                 if (do_plus(true)) {
-                  if (rank > target) do_plus(true);
+                  if (rank > target && park_slot == ~0u) do_plus(true);
                   ok = true;
                 }
               }
@@ -1205,7 +1220,12 @@ ss4_walk_kernel(FgSs4Params p, Ss4DevState st, unsigned long long steps) {
     } else if (anchor_drift && step_rank0 > rank && rank == best && best == step_best0) {
       maybe_drift();
     }
-    if (best <= target) break;
+    if (best <= target || park_slot != ~0u) break;
+  }
+
+  if (lane == 0 && park_slot < p.walks) {
+    st.events[kEventQueues*kEventCapacity + park_slot].reserved =
+        unsigned(bridge_active) | (unsigned(best) << 1);
   }
 
 #pragma unroll
@@ -1539,7 +1559,12 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
   SS4_CK(cudaMalloc(&h->bridge_active, W * sizeof(uint8_t)));
   SS4_CK(cudaMalloc(&h->counters, W * sizeof(Ss4WalkCounters)));
   SS4_CK(cudaMalloc(&h->stall_hist, kSs4StallBuckets * sizeof(unsigned long long)));
-  SS4_CK(cudaMalloc(&h->events, kEventQueues*kEventCapacity*sizeof(Ss4Event)));
+  const size_t mailboxes = (params->ss4_flags & kSs4RouteC32) ? W : 0;
+  if (mailboxes) {
+    SS4_CK(cudaMalloc(&h->parked, sizeof(unsigned)));
+    SS4_CK(cudaMemset(h->parked, 0, sizeof(unsigned)));
+  }
+  SS4_CK(cudaMalloc(&h->events, (kEventQueues*kEventCapacity+mailboxes)*sizeof(Ss4Event)));
   SS4_CK(cudaMalloc(&h->trace,sizeof(Ss4Trace)));
   SS4_CK(cudaMalloc(&h->lineage,W*sizeof(Lineage)));
 
@@ -1604,7 +1629,7 @@ int fg_ss4_create(const FgSs4Params* params, const uint64_t* starts, const uint3
   SS4_CK(cudaMemset(h->counters, 0, W * sizeof(Ss4WalkCounters)));
   SS4_CK(cudaMemset(h->stall_hist, 0, kSs4StallBuckets * sizeof(unsigned long long)));
   SS4_CK(cudaMemset(h->trace,0,sizeof(Ss4Trace)));
-  SS4_CK(cudaMemset(h->events,0,kEventQueues*kEventCapacity*sizeof(Ss4Event)));
+  SS4_CK(cudaMemset(h->events,0,(kEventQueues*kEventCapacity+mailboxes)*sizeof(Ss4Event)));
   SS4_CK(cudaMemset(h->lineage,0,W*sizeof(Lineage)));
   h->step_base=0;
 
@@ -1836,6 +1861,23 @@ int fg_ss4_force_bridge_2to4(void* handle, const int* walk_ids, const int* i_idx
   return 0;
 }
 
+int fg_ss4_take_parked(void* handle, Ss4Event* out, size_t capacity,
+                        size_t event_bytes, unsigned* n) {
+  auto* h = static_cast<Ss4Handle*>(handle);
+  *n = 0;
+  if (!h->parked) return 0;
+  SS4_CK(cudaMemcpy(n,h->parked,sizeof(*n),cudaMemcpyDeviceToHost));
+  if (*n > capacity || *n > h->p.walks || event_bytes != sizeof(Ss4Event)) {
+    snprintf(g_ss4_err,sizeof(g_ss4_err),"SS4 arrival count or ABI mismatch");
+    return 1;
+  }
+  if (*n) {
+    SS4_CK(cudaMemcpy(out,h->events+kEventQueues*kEventCapacity,*n*sizeof(Ss4Event),cudaMemcpyDeviceToHost));
+    SS4_CK(cudaMemset(h->parked,0,sizeof(unsigned)));
+  }
+  return 0;
+}
+
 int fg_ss4_drain(void* handle, Ss4Trace* trace, size_t trace_size, Ss4Event* out, size_t bytes) {
   auto* h=static_cast<Ss4Handle*>(handle);
   if (trace_size!=sizeof(Ss4Trace) || bytes!=kEventQueues*kEventCapacity*sizeof(Ss4Event)) {
@@ -1868,6 +1910,7 @@ void fg_ss4_destroy(void* handle) {
   cudaFree(h->stall_hist);
   cudaFree(h->trace);
   cudaFree(h->events);
+  if (h->parked) cudaFree(h->parked);
   cudaFree(h->lineage);
   delete h;
 }

@@ -862,6 +862,53 @@ impl Ss4C32Classifier {
         }
     }
 
+    /// Canonicalize a verified inverse pivot. The repeated input side fixes
+    /// tau. Removing one copy of its tripled factor gives the exit B multiset.
+    /// Exactly six GL elements return this multiset to reference coordinates.
+    /// Compare all full terms, including C. No orbit signature is a certificate.
+    pub fn inverse_key(&self, scheme: &Scheme, [d, _, _, k]: [usize; 4]) -> Result<Vec<u64>> {
+        use std::collections::HashMap;
+        static BACK: OnceLock<HashMap<Vec<u16>, Vec<usize>>> = OnceLock::new();
+        let back = BACK.get_or_init(|| {
+            let sym = std::array::from_fn(sym_basis_matrix);
+            let mut index = HashMap::<Vec<u16>, Vec<usize>>::new();
+            for (i, p) in (1..=u16::MAX).filter(|&p| mat4_inv(p) != 0).enumerate() {
+                let inv = Gl4Elem::build_sym_tables(mat4_tr(p), &sym);
+                let mut key: Vec<_> = CANON_C32_TERMS
+                    .iter()
+                    .map(|&(_, b, _)| inv.0[(b & 31) as usize] ^ inv.1[(b >> 5) as usize])
+                    .collect();
+                key.sort_unstable();
+                index.entry(key).or_default().push(i);
+            }
+            index
+        });
+        let mut b: Vec<_> = scheme
+            .terms
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k)
+            .map(|(_, t)| t[d] as u16)
+            .collect();
+        b.sort_unstable();
+        let Some(ids) = back.get(&b) else {
+            bail!("C32 pivot has no reference transform")
+        };
+        if ids.len() != 6 {
+            bail!("unexpected C32 stabilizer");
+        }
+        let src = if d == 0 {
+            pack_canonical(&apply_tau(scheme))
+        } else {
+            pack_canonical(scheme)
+        };
+        Ok(ids
+            .iter()
+            .map(|&i| self.elems[i].apply_scheme(&src))
+            .min()
+            .unwrap())
+    }
+
     /// Full sorted representative, not a fingerprint. Used offline after verification.
     pub fn canonical_key(&self, scheme: &Scheme) -> Vec<u64> {
         let a = pack_canonical(scheme);
@@ -965,6 +1012,10 @@ pub struct Ss4EscapeConfig {
     #[arg(long)]
     #[serde(default)]
     pub ss4_escape: bool,
+    /// Compare confirmed inverse-pivot redirects with a disjoint control on SS4/F2.
+    #[arg(long)]
+    #[serde(default)]
+    pub ss4_route_c32: bool,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1015,6 +1066,7 @@ impl Default for Ss4EscapeConfig {
     fn default() -> Self {
         Self {
             ss4_escape: false,
+            ss4_route_c32: false,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1032,6 +1084,9 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_route_c32 && (!self.ss4_escape || self.no_elliptic_bridge) {
+            bail!("--ss4-route-c32 requires --ss4-escape with elliptic bridges");
+        }
         if !self.escape_frac.is_finite() || !(0.0..=1.0).contains(&self.escape_frac) {
             bail!("--escape-frac must be in [0.0, 1.0]");
         }
@@ -1070,6 +1125,9 @@ impl Ss4EscapeConfig {
     #[cfg(feature = "gpu")]
     pub fn ss4_flags(&self) -> u32 {
         let mut f = 0u32;
+        if self.ss4_route_c32 {
+            f |= fmm::ss4_gpu::SS4_FLAG_ROUTE_C32;
+        }
         if !self.no_plus_filter {
             f |= fmm::ss4_gpu::SS4_FLAG_PLUS_FILTER | fmm::ss4_gpu::SS4_FLAG_SKIP_C32_PLUS;
         }

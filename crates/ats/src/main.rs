@@ -16,6 +16,7 @@ mod slp;
 mod slp_q;
 mod ss4_policy;
 mod ss4_discovery;
+mod ss4_route;
 mod telemetry;
 mod trap_report;
 mod trap_view;
@@ -765,6 +766,7 @@ mod publication_cli_tests{
         let cli=Cli::try_parse_from(["ats","search","--format","ss4","--ring","f2"]).unwrap();
         let Cmd::Search{budget,..}=cli.cmd else{panic!("wrong command")};
         assert!(!budget.ss4.ss4_escape);
+        assert!(!budget.ss4.ss4_route_c32);
         assert!(budget.run_dir.is_none());
         assert_eq!(budget.static_arm(),core::portfolio()[0]);
         budget.validate().unwrap();

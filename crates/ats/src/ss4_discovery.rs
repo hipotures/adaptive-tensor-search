@@ -29,6 +29,8 @@ pub struct HostFlow {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Discovery {
     pub host: [HostFlow; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing: Option<crate::ss4_route::Stats>,
     pub examined33: u64,
     pub classes33: u64,
     pub closed33: u64,

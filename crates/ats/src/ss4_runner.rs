@@ -79,6 +79,11 @@ fn archive_transitions(
             discovery.dropped[k] += omitted;
             discovery.dropped_by_stream[i][k] += omitted;
         }
+        if let Some(stats) = &discovery.routing {
+            if stats.by_stream[i] != f.parked33 || trace.filled[i * 5 + 2] != 0 {
+                bail!("incomplete E33 event capture for {}", names[i]);
+            }
+        }
         let active = slice.iter().filter(|m| m.elliptic_o36 > 0).count();
         let host = &discovery.host[i];
         let open = slice.iter().filter(|m| is_e34(m)).count() as u64;
@@ -297,10 +302,33 @@ pub fn run_ss4_escape_trial(
         seed,
     };
 
+    let mut router = if b.ss4.ss4_route_c32 {
+        if c.target > 32 || starts.iter().any(|s| s.rank() < 34) {
+            bail!("--ss4-route-c32 needs starts of length >=34 and target <=32");
+        }
+        let split = crate::ss4_route::Split::new(
+            exploit_walks as usize,
+            preserve_walks as usize,
+            b.walkers as usize,
+            starts.len(),
+        )?;
+        Some(crate::ss4_route::Router::new(split, seed, &dir)?)
+    } else {
+        None
+    };
     let mut gpu = GpuSs4Search::new_multi(&starts, params)
         .map_err(anyhow::Error::msg)
         .context("initialize GpuSs4Search")?;
     let mut policy = Ss4EscapePolicy::new(b.ss4.clone());
+    if router.is_some() {
+        policy
+            .discovery
+            .routing
+            .get_or_insert_with(Default::default)
+            .snapshot(0.0);
+    }
+    let mut step_base = 0u64;
+    let mut route_s = 0.0;
     let mut rng = StdRng::seed_from_u64(seed ^ 0x554_e5ca_9e01);
 
     let t0 = Instant::now();
@@ -427,7 +455,8 @@ pub fn run_ss4_escape_trial(
                     dir.display()
                 );
             }
-            let r = gpu.step(steps).map_err(anyhow::Error::msg)?;
+            let launch_steps = steps;
+            let r = gpu.step(launch_steps).map_err(anyhow::Error::msg)?;
             launches += 1;
             let ks = f64::from(r.kernel_ms) / 1000.0;
             kernel += ks;
@@ -488,6 +517,21 @@ pub fn run_ss4_escape_trial(
                     kernel
                 );
             }
+            // Read and persist the launch winner before redirecting any walker.
+            if let Some(router) = router.as_mut() {
+                let t = Instant::now();
+                router.dispatch(
+                    &mut gpu,
+                    &mut policy.discovery,
+                    &mut discovery_log,
+                    &starts,
+                    &r.parked,
+                    step_base,
+                    launch_steps,
+                )?;
+                route_s += t.elapsed().as_secs_f64();
+                step_base += launch_steps;
+            }
         }
 
         if epoch_launches == launches {
@@ -511,6 +555,9 @@ pub fn run_ss4_escape_trial(
             exploit_walks as usize,
             preserve_walks as usize,
         )?;
+        if let Some(router) = router.as_mut() {
+            router.replenish(&batch)?;
+        }
         let mut c32_sig_harvested = 0usize;
         let mut candidates: Vec<(u8, bool, usize)> = Vec::new();
         for (which_best, metrics_slice) in [(true, &best_metrics), (false, &cur_metrics)] {
@@ -596,6 +643,9 @@ pub fn run_ss4_escape_trial(
         verify_s += v0.elapsed().as_secs_f64();
 
         let now = t0.elapsed().as_secs_f64();
+        if let Some(stats) = policy.discovery.routing.as_mut() {
+            stats.snapshot(now);
+        }
         policy.record_gpu_snapshot(
             now,
             kernel,
@@ -613,6 +663,7 @@ pub fn run_ss4_escape_trial(
             &json!({
                 "epoch": epoch,
                 "discovery":policy.discovery,
+                "routing_s":route_s,
                 "wall_s": now,
                 "epoch_wall_s": epoch_start.elapsed().as_secs_f64(),
                 "epoch_kernel_s": epoch_kernel,
@@ -704,6 +755,11 @@ pub fn run_ss4_escape_trial(
     }
 
     let mut diag = policy.diagnostics();
+    diag["routing_s"] = json!(route_s);
+    if router.is_some() {
+        diag["e33_capture"] = json!("one mailbox per walker per launch, outside sampled queues");
+        diag["unresolved_log"] = json!(dir.join("unresolved33.jsonl"));
+    }
     diag["discovery_log"] = json!(dir.join("discovery.jsonl"));
     diag["capture_limit_per_stream_kind_epoch"] = json!(fmm::ss4_gpu::EVENT_CAPACITY);
     diag["kernel_info"] = json!(gpu.kernel_info());
@@ -923,14 +979,38 @@ fn apply_dual_stream_selection(
     }
 
     // ---- Stream 1: Escape (reward low-rank elliptic O3/O6, break pure Orbit-2 traps, tau-symmetrize) ----
-    let escape_walks = total.saturating_sub(exploit_walks);
-    if escape_walks >= 8 {
-        let mut esc_ids: Vec<usize> = (exploit_walks..total).collect();
+    let split = policy
+        .config
+        .ss4_route_c32
+        .then(|| {
+            crate::ss4_route::Split::new(
+                exploit_walks,
+                policy.config.preserve_walks(total as u32) as usize,
+                total,
+                starts.len(),
+            )
+        })
+        .transpose()?;
+    // Select donors and receivers within each arm. Give each arm a separate
+    // RNG stream even if they take different numbers of replacement draws.
+    let seeds = split.map(|_| [rng.r#gen::<u64>(), rng.r#gen::<u64>()]);
+    for arm in 0..if split.is_some() { 2 } else { 1 } {
+        let mut local = seeds.map(|s| StdRng::seed_from_u64(s[arm]));
+        let rng = local.as_mut().unwrap_or(&mut *rng);
+        let eligible = |&w: &usize| split.is_none_or(|s| s.arm(w) == arm);
+        let mut esc_ids: Vec<usize> = (exploit_walks..total).filter(eligible).collect();
+        let escape_walks = esc_ids.len();
+        if escape_walks < 8 {
+            continue;
+        }
         esc_ids.sort_by(|&a, &b| metrics[b].escape_score.cmp(&metrics[a].escape_score));
 
         // Prioritize the LOWEST-RANK elliptic-active non-C_32 donors to apply evolutionary pressure
         // on elliptic states descending through 36 -> 35 -> 34 -> 33 -> 32 -> 31.
         let mut ell_ranked: Vec<usize> = (exploit_walks..total)
+            .filter(eligible)
+            // Confirmed returns are never promoted to treatment donors.
+            .filter(|&w| arm == 0 || metrics[w].rank != 33)
             .filter(|&w| metrics[w].elliptic_o36 > 0 && metrics[w].is_c32_exact_sig == 0)
             .collect();
         ell_ranked.sort_by(|&a, &b| {
@@ -1224,6 +1304,87 @@ mod gpu_parity_tests {
         gpu_orbit_lut, SS4_FLAG_ELLIPTIC_BRIDGE, SS4_FLAG_PLUS_FILTER, SS4_FLAG_SKIP_C32_PLUS,
         SS4_FLAG_TAU_RESTART, SS4_FLAG_TRAP_BREAKER,
     };
+
+    #[test]
+    fn gpu_park_check_redirect_and_drain() -> Result<()> {
+        use crate::ss4_route::{Router, Split};
+        use fmm::ss4_gpu::{SS4_FLAG_ELLIPTIC_PRESERVE, SS4_FLAG_ROUTE_C32};
+        let starts = crate::ss4_discovery::guard_inputs();
+        let p = GpuSs4Params {
+            walks: 1024,
+            probes: 16,
+            slack: 6,
+            target: 31,
+            plus_denom: 0,
+            flags: 0,
+            exploit_walks: 0,
+            preserve_walks: 1024,
+            trap_stall_steps: 0,
+            elliptic_protect_steps: 0,
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32,
+            plateau: 0,
+            seed: 20261230,
+        };
+        let mut gpu = GpuSs4Search::new_multi(&starts, p).map_err(anyhow::Error::msg)?;
+        let tmp = std::env::temp_dir().join(format!("ss4-route-{}", telemetry::id()));
+        fs::create_dir(&tmp)?;
+        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp)?;
+        let mut d = crate::ss4_discovery::Discovery::default();
+        d.routing = Some(Default::default());
+        let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
+        let initial = gpu.eval_metrics(false).unwrap();
+        record_starts(&mut d, &initial, 0, 1024);
+        for launch in 0..2 {
+            let step = gpu.step(256).unwrap();
+            let parked = &step.parked;
+            if launch == 0 {
+                assert!(parked.len() > fmm::ss4_gpu::EVENT_CAPACITY);
+            }
+            let metrics = gpu.eval_metrics(false).unwrap();
+            for e in parked {
+                let w = e.walk as usize;
+                assert_eq!(metrics[w].rank, 33);
+                assert_eq!(metrics[w].bridge_active != 0, e.parked_bridge());
+                assert_eq!(metrics[w].best_rank as u32, e.parked_best());
+            }
+            router.dispatch(
+                &mut gpu,
+                &mut d,
+                &mut log,
+                &starts,
+                parked,
+                launch * 256,
+                256,
+            )?;
+            let current = gpu.eval_metrics(false).unwrap();
+            for e in parked {
+                let w = e.walk as usize;
+                if w < 512 {
+                    assert_eq!(metrics[w], current[w]);
+                } else {
+                    assert!(current[w].rank >= 34 && current[w].elliptic_o36 > 0);
+                    assert_eq!(current[w].best_rank, current[w].rank);
+                }
+            }
+            let (trace, events) = gpu.drain_trace().unwrap();
+            assert!(events.iter().all(|e| e.after != 33));
+            archive_transitions(&mut d, &mut log, &trace, &events, &current, 0, 1024)?;
+            router.replenish(&events)?;
+            assert_eq!(d.elliptic33, trace.flow[2].parked33);
+            assert_eq!(d.dropped[2], 0);
+        }
+        let stats = d.routing.unwrap();
+        assert!(stats.control.classes > 0 && stats.redirect.classes > 0);
+        assert_eq!(stats.redirect.returns, stats.redirected34 + stats.reseeded);
+        assert_eq!(stats.unresolved_classes, 0);
+        drop(router);
+        drop(log);
+        for file in ["events.jsonl", "unresolved33.jsonl"] {
+            fs::remove_file(tmp.join(file))?;
+        }
+        fs::remove_dir(tmp)?;
+        Ok(())
+    }
 
     #[test]
     fn gpu_ss4_post_merge_guard_and_event_log() -> Result<()> {

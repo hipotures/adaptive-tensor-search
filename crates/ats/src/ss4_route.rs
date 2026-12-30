@@ -1,0 +1,440 @@
+//! Optional SS4/F2 comparison. A verified inverse pivot is a local dead end
+//! under ordinary settled flips. Other E33 states are leads, not new bounds.
+use crate::ss4_discovery::classify;
+use crate::ss4_policy::{Ss4C32Classifier, extract_ss4_features};
+use anyhow::{Result, ensure};
+use fmm::scheme::Scheme;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+pub const KNOWN: usize = 1845;
+pub const ARM_NAMES: [&str; 3] = ["control", "redirect", "exploit"];
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Arm {
+    pub arrivals: u64,
+    pub returns: u64,
+    pub classes: usize,
+    pub unresolved: u64,
+    pub unresolved_classes: usize,
+    pub slots: usize,
+    pub budgeted_steps: u64,
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Stats {
+    pub control: Arm,
+    pub redirect: Arm,
+    pub exploit: Arm,
+    pub classes: usize,
+    pub unresolved_classes: usize,
+    pub redirected34: u64,
+    pub reseeded: u64,
+    pub promoted: u64,
+    pub protected_best: u64,
+    pub by_stream: [u64; 3],
+    #[serde(skip)]
+    pub history: Vec<Value>,
+}
+impl Stats {
+    pub fn snapshot(&mut self, elapsed: f64) {
+        self.history.push(json!({"elapsed_s":elapsed,"time":crate::telemetry::now(),
+            "classes":self.classes,"total":KNOWN,"control":self.control.classes,"redirect":self.redirect.classes,
+            "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
+            "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
+            "to34":self.redirected34,"fresh":self.reseeded,"promoted":self.promoted}));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Split {
+    pub exploit: usize,
+    pub hard: usize,
+    pub end: usize,
+}
+impl Split {
+    pub fn new(exploit: usize, preserve: usize, end: usize, starts: usize) -> Result<Self> {
+        ensure!(
+            exploit <= end && preserve <= end - exploit && starts > 0 && end > exploit,
+            "missing escape walkers"
+        );
+        let hard = end - preserve;
+        // First and second halves of each stream must have the same seed and tau schedule.
+        ensure!(
+            (hard - exploit) % (4 * starts) == 0 && preserve % (4 * starts) == 0,
+            "route comparison needs soft and preserve counts divisible by four times the start count"
+        );
+        Ok(Self { exploit, hard, end })
+    }
+    pub fn arm(self, w: usize) -> usize {
+        if w < self.exploit {
+            return 2;
+        }
+        let (lo, hi) = if w < self.hard {
+            (self.exploit, self.hard)
+        } else {
+            (self.hard, self.end)
+        };
+        usize::from(w >= lo + (hi - lo) / 2)
+    }
+}
+
+#[derive(Default)]
+struct Classes {
+    ids: HashMap<Vec<u64>, usize>,
+    seen: [HashSet<usize>; 3],
+}
+impl Classes {
+    fn insert(&mut self, key: Vec<u64>, arm: usize) -> (usize, bool) {
+        let next = self.ids.len() + 1;
+        let id = *self.ids.entry(key).or_insert(next);
+        (id, self.seen[arm].insert(id))
+    }
+}
+#[derive(Default)]
+struct Counter {
+    known: Classes,
+    other: Classes,
+    slots: [HashSet<usize>; 3],
+}
+struct Observation {
+    cert: Option<[usize; 4]>,
+    id: usize,
+    first: bool,
+}
+impl Counter {
+    fn record(
+        &mut self,
+        stats: &mut Stats,
+        s: &Scheme,
+        arm: usize,
+        w: usize,
+    ) -> Result<Observation> {
+        ensure!(
+            s.rank() == 33 && extract_ss4_features(s).elliptic_o36 > 0,
+            "not an elliptic 33"
+        );
+        let (_, cert) = classify(s)?;
+        let c = Ss4C32Classifier::global();
+        let a = match arm {
+            0 => &mut stats.control,
+            1 => &mut stats.redirect,
+            _ => &mut stats.exploit,
+        };
+        self.slots[arm].insert(w);
+        a.slots = self.slots[arm].len();
+        a.arrivals += 1;
+        let (id, first) = if let Some(p) = cert {
+            let item = self.known.insert(c.inverse_key(s, p)?, arm);
+            a.returns += 1;
+            a.classes = self.known.seen[arm].len();
+            stats.classes = self.known.ids.len();
+            ensure!(stats.classes <= KNOWN, "inverse-pivot family size exceeded");
+            item
+        } else {
+            let item = self.other.insert(c.canonical_key(s), arm);
+            a.unresolved += 1;
+            a.unresolved_classes = self.other.seen[arm].len();
+            stats.unresolved_classes = self.other.ids.len();
+            item
+        };
+        Ok(Observation { cert, id, first })
+    }
+}
+
+#[cfg(feature = "gpu")]
+mod online {
+    use super::*;
+    use crate::ss4_discovery::{Discovery, verify};
+    use crate::ss4_policy::{ELLIPTIC_VECS, apply_bridge_2to4};
+    use fmm::ss4_gpu::{Event, GpuSs4Search};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use std::{
+        collections::VecDeque,
+        fs::File,
+        io::{BufWriter, Write},
+        path::Path,
+    };
+
+    pub struct Router {
+        split: Split,
+        counter: Counter,
+        // Verified, previous-epoch treatment arrivals only. Never transfer control states.
+        bank: VecDeque<(u32, u64, Scheme)>,
+        priority: VecDeque<(u32, u64, Scheme)>,
+        rng: StdRng,
+        rare: File,
+    }
+    impl Router {
+        pub fn new(split: Split, seed: u64, dir: &Path) -> Result<Self> {
+            Ok(Self {
+                split,
+                counter: Counter::default(),
+                bank: VecDeque::new(),
+                priority: VecDeque::new(),
+                rng: StdRng::seed_from_u64(seed ^ 0x4c32_1833),
+                rare: File::create_new(dir.join("unresolved33.jsonl"))?,
+            })
+        }
+        pub fn replenish(&mut self, events: &[Event]) -> Result<()> {
+            for e in events.iter().filter(|e| {
+                e.after == 34 && e.ell_after > 0 && self.split.arm(e.walk as usize) == 1
+            }) {
+                let s = e.scheme().map_err(anyhow::Error::msg)?;
+                verify(&s)?;
+                ensure!(
+                    s.rank() == 34 && extract_ss4_features(&s).elliptic_o36 > 0,
+                    "invalid E34 reservoir entry"
+                );
+                if self.bank.len() == 1024 {
+                    self.bank.pop_front();
+                }
+                self.bank.push_back((e.walk, e.step, s));
+            }
+            Ok(())
+        }
+        fn replacement(
+            &mut self,
+            walk: u32,
+            starts: &[Scheme],
+            stats: &mut Stats,
+        ) -> Result<(u32, u64, Scheme)> {
+            if let Some(i) = self.priority.iter().position(|(w, _, _)| *w != walk) {
+                stats.promoted += 1;
+                return Ok(self.priority.remove(i).unwrap());
+            }
+            if !self.bank.is_empty() {
+                let n = self.bank.len();
+                let offset = self.rng.gen_range(0..n);
+                if let Some(i) = (0..n)
+                    .map(|k| (k + offset) % n)
+                    .find(|&i| self.bank[i].0 != walk)
+                {
+                    stats.redirected34 += 1;
+                    return Ok(self.bank.swap_remove_back(i).unwrap());
+                }
+            }
+            // Warm-up or empty bank. An elliptic restart keeps the hard guard active.
+            for _ in 0..64 {
+                let base = &starts[self.rng.gen_range(0..starts.len())];
+                let i = self.rng.gen_range(0..base.rank());
+                let j = (i + self.rng.gen_range(1..base.rank())) % base.rank();
+                let s = apply_bridge_2to4(
+                    base,
+                    i,
+                    j,
+                    self.rng.gen_range(0..2),
+                    ELLIPTIC_VECS[self.rng.gen_range(0..ELLIPTIC_VECS.len())],
+                )?;
+                if s.rank() >= 34 && extract_ss4_features(&s).elliptic_o36 > 0 {
+                    verify(&s)?;
+                    stats.reseeded += 1;
+                    return Ok((u32::MAX, 0, s));
+                }
+            }
+            anyhow::bail!("no verified elliptic restart found")
+        }
+        #[allow(clippy::too_many_arguments)]
+        pub fn dispatch(
+            &mut self,
+            gpu: &mut GpuSs4Search,
+            d: &mut Discovery,
+            log: &mut File,
+            starts: &[Scheme],
+            events: &[Event],
+            base: u64,
+            steps: u64,
+        ) -> Result<()> {
+            let mut stats = d.routing.take().unwrap();
+            let half = ((self.split.end - self.split.exploit) / 2) as u64;
+            stats.control.budgeted_steps += half * steps;
+            stats.redirect.budgeted_steps += half * steps;
+            stats.exploit.budgeted_steps += self.split.exploit as u64 * steps;
+            if events.is_empty() {
+                d.routing = Some(stats);
+                return Ok(());
+            }
+            let mut writer = BufWriter::new(log);
+            let mut replacements = Vec::new();
+            for e in events {
+                let w = e.walk as usize;
+                let arm = self.split.arm(w);
+                let stream = if w < self.split.exploit {
+                    0
+                } else if w < self.split.hard {
+                    1
+                } else {
+                    2
+                };
+                let s = e.scheme().map_err(anyhow::Error::msg)?;
+                ensure!(
+                    e.stream as usize == stream
+                        && e.step > base
+                        && e.step <= base + steps
+                        && extract_ss4_features(&s).elliptic_o36 as u32 == e.ell_after,
+                    "inconsistent parked event"
+                );
+                let obs = self.counter.record(&mut stats, &s, arm, w)?;
+                let a = match arm {
+                    0 => &mut stats.control,
+                    1 => &mut stats.redirect,
+                    _ => &mut stats.exploit,
+                };
+                a.budgeted_steps -= base + steps - e.step;
+                stats.by_stream[stream] += 1;
+                d.captured += 1;
+                d.elliptic33 += 1;
+                let mut next = None;
+                let mut probe = Value::Null;
+                if obs.cert.is_some() {
+                    d.pivot33 += 1;
+                    if arm == 1 {
+                        // Never overwrite a lower-length witness awaiting harvesting.
+                        if e.parked_best() <= 32 {
+                            stats.protected_best += 1;
+                        } else {
+                            let (src, t, s2) = self.replacement(e.walk, starts, &mut stats)?;
+                            let h = &mut d.host[stream];
+                            h.interrupted_bridge += e.parked_bridge() as u64;
+                            h.restarted34 += (s2.rank() == 34) as u64;
+                            d.host_restarts += 1;
+                            next = Some(
+                                json!({"source_walk":(src!=u32::MAX).then_some(src),"source_step":t,"length":s2.rank()}),
+                            );
+                            replacements.push((e.walk as i32, s2));
+                        }
+                    }
+                } else {
+                    d.unresolved33 += 1;
+                    if obs.first {
+                        probe = d.probe33(&s)?;
+                    }
+                    // Only a first verified class within the treatment arm earns four
+                    // continuations. The dedicated evidence file is never capped.
+                    if arm == 1 && obs.first {
+                        for _ in 0..4 {
+                            self.priority.push_back((e.walk, e.step, s.clone()));
+                        }
+                    }
+                }
+                let row = json!({"step":e.step,"walk":e.walk,"stream":(["exploit","soft","preserve"][stream]),
+                   "arm":ARM_NAMES[arm],"op":(["flip","group","plus","bridge"][e.op as usize]),
+                   "episode":e.episode,"generation":e.generation,
+                   "parent":(e.generation>0 && e.parent!=u32::MAX).then_some(e.parent),
+                   "parent_generation":(e.generation>0 && e.parent!=u32::MAX).then_some(e.parent_generation),
+                   "before":e.before,"after":33,"ell_before":e.ell_before,"ell_after":e.ell_after,
+                   "class":if obs.cert.is_some(){"pivot_to_c32"}else{"unresolved"},
+                   "class_id":obs.id,"first_in_arm":obs.first,"pivot_mode_i_j_k":obs.cert,
+                   "probe":probe,"redirect":next,"scheme":s.to_text("ss4-event","verified SS4/F2 transition")});
+                if obs.cert.is_none() {
+                    serde_json::to_writer(&mut self.rare, &row)?;
+                    writeln!(self.rare)?;
+                }
+                serde_json::to_writer(&mut writer, &row)?;
+                writeln!(writer)?;
+            }
+            d.routing = Some(stats);
+            writer.flush()?;
+            let refs: Vec<_> = replacements.iter().map(|(w, s)| (*w, s)).collect();
+            gpu.replace_walks(&refs, true).map_err(anyhow::Error::msg)?;
+            Ok(())
+        }
+    }
+}
+#[cfg(feature = "gpu")]
+pub use online::Router;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
+
+    #[test]
+    fn disjoint_matched_arms() {
+        let s = Split::new(1024, 1536, 4096, 64).unwrap();
+        assert_eq!(s.arm(1023), 2);
+        for start in [1024, 2560] {
+            for w in start..start + 768 {
+                assert_eq!((s.arm(w), s.arm(w + 768)), (0, 1));
+                assert_eq!(w % 128, (w + 768) % 128);
+            }
+        }
+        assert!(Split::new(1024, 1535, 4096, 64).is_err());
+    }
+
+    #[test]
+    fn triplet_is_counted_once_even_after_tau_and_permutation() -> Result<()> {
+        let mut s = canon_c32_scheme();
+        let [_, b, x] = s.terms[6];
+        let j = (7..32).find(|&j| s.terms[j][1] == b).unwrap();
+        let y = s.terms[j][2];
+        assert_eq!(b, s.terms[j][1]);
+        let v = u128::from(ELLIPTIC_VECS[0]);
+        s.terms[6][0] ^= v;
+        s.terms[j][0] ^= v;
+        s.terms.push([v, b, x ^ y]);
+        let mut stats = Stats::default();
+        let mut count = Counter::default();
+        let a = count.record(&mut stats, &s, 0, 1)?;
+        assert!(a.cert.is_some() && a.first);
+        let mut dual = apply_tau(&s);
+        dual.terms.reverse();
+        let b = count.record(&mut stats, &dual, 0, 1)?;
+        assert_eq!(a.id, b.id);
+        assert!(!b.first);
+        let other = count.record(&mut stats, &dual, 1, 2)?;
+        assert!(other.first);
+        assert_eq!(
+            (stats.classes, stats.control.classes, stats.redirect.classes),
+            (1, 1, 1)
+        );
+        assert_eq!(stats.control.slots, 1);
+        dual.terms[0][2] ^= 1;
+        assert!(count.record(&mut stats, &dual, 0, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn historical_class_partition() -> Result<()> {
+        use std::fs::File;
+        use std::io::{BufRead, BufReader};
+        let Some(dir) = std::env::var_os("SS4_REPLAY_V3").map(std::path::PathBuf::from) else {
+            return Ok(());
+        };
+        let mut count = Counter::default();
+        let mut stats = Stats::default();
+        let mut reference = HashMap::new();
+        let mut reverse = HashMap::new();
+        let mut rows = BufReader::new(File::open(dir.join("index33.tsv"))?)
+            .lines()
+            .skip(1);
+        for (i, line) in BufReader::new(File::open(dir.join("discovery.jsonl"))?)
+            .lines()
+            .enumerate()
+        {
+            let line = line?;
+            if !line.starts_with("{\"after\":33,") {
+                continue;
+            }
+            let r: Value = serde_json::from_str(&line)?;
+            let s = Scheme::parse(r["scheme"].as_str().unwrap()).map_err(anyhow::Error::msg)?;
+            let item = count.record(&mut stats, &s, 0, r["walk"].as_u64().unwrap() as usize)?;
+            let idx = rows.next().unwrap()?;
+            let fields: Vec<_> = idx.split_whitespace().collect();
+            assert_eq!(fields[0].parse::<usize>()?, i + 1);
+            let cid = fields[6].parse::<usize>()?;
+            assert_eq!(*reference.entry(cid).or_insert(item.id), item.id);
+            assert_eq!(*reverse.entry(item.id).or_insert(cid), cid);
+        }
+        assert!(rows.next().is_none());
+        assert_eq!(
+            (
+                stats.control.returns,
+                stats.classes,
+                stats.unresolved_classes
+            ),
+            (45287, KNOWN, 0)
+        );
+        println!("v3 replay: all 45287 arrivals match all 1845 independent classes");
+        Ok(())
+    }
+}
