@@ -34,7 +34,17 @@ impl Leaves {
         }
         p.primary(t, axis)
     }
-    pub fn get(&self, id: usize, t: &TensorF2, goal: usize) -> Row {
+    #[cfg(test)]
+    fn get(&self, id: usize, t: &TensorF2, goal: usize) -> Row {
+        self.get_with(id, t, goal, || Row::evaluate(id, t, goal, tree()))
+    }
+    pub fn get_with(
+        &self,
+        id: usize,
+        t: &TensorF2,
+        goal: usize,
+        evaluate: impl FnOnce() -> Row,
+    ) -> Row {
         let hash = t.bits.iter().fold(0u32, |h, &v| h.rotate_left(5) ^ v);
         let mut shard = self.shards[hash as usize % self.shards.len()]
             .lock()
@@ -49,7 +59,7 @@ impl Leaves {
         let mut r = slot
             .get_or_init(|| {
                 fresh = true;
-                Row::evaluate(id, t, goal, tree())
+                evaluate()
             })
             .clone();
         if !fresh {

@@ -202,9 +202,10 @@ pub fn attempt(
     let mut sources = BTreeMap::new();
     let mut projected = vec![];
     let mut checks = prior.unwrap_or_else(|| {
+        let family = reduce::family::Family::new(plan, goal);
         (0..size)
             .map(|j| {
-                let t = plan.child(j).unwrap();
+                let child = family.child(j).unwrap();
                 let result = if let Some((mask, row)) = cache.excluded.get(&plan.kernel(j).unwrap())
                 {
                     sources.insert(j, (*mask, row.id));
@@ -212,9 +213,11 @@ pub fn attempt(
                     cache::reuse(&mut hit, j);
                     hit
                 } else {
-                    cache.leaves.get(j, &t, goal)
+                    cache.leaves.get_with(j, child.tensor(), goal, || {
+                        Row::from_report(j, child.inspect(&tree()))
+                    })
                 };
-                projected.push(t);
+                projected.push(child.into_tensor());
                 result
             })
             .collect()

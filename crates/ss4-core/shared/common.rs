@@ -74,7 +74,9 @@ impl Row {
         self.h_ns + self.alg_ns + self.q_ns
     }
     fn evaluate(id: usize, t: &TensorF2, goal: usize, tree: ReductionTree) -> Self {
-        let result = tree.inspect(t, goal);
+        Self::from_report(id, tree.inspect(t, goal))
+    }
+    fn from_report(id: usize, result: nodus::tensor_f2::reduce::adaptive::Report) -> Self {
         let s = result.stats;
         let (h, h_exact) = match s.span {
             Span::Reached(n) => (Some(n), false),
