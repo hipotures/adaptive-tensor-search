@@ -1514,6 +1514,11 @@ mod gpu_parity_tests {
         check_pivot_restart(crate::ss4_mix::ShiftMode::Half(5))
     }
 
+    #[test]
+    fn gpu_mixed_trace_shift_matches_saved_terms() -> Result<()> {
+        check_pivot_restart(crate::ss4_mix::ShiftMode::Half(3))
+    }
+
     fn check_pivot_restart(mode: crate::ss4_mix::ShiftMode) -> Result<()> {
         let shift = mode != crate::ss4_mix::ShiftMode::Off;
         let half = matches!(mode, crate::ss4_mix::ShiftMode::Half(_));
@@ -1611,6 +1616,7 @@ mod gpu_parity_tests {
         if let Some(dir) = std::env::var_os("SS4_REGRESSION_DIR").filter(|_| shift) {
             let file = match mode {
                 crate::ss4_mix::ShiftMode::Half(0) => "half-events.jsonl",
+                crate::ss4_mix::ShiftMode::Half(3) => "mixed-events.jsonl",
                 crate::ss4_mix::ShiftMode::Half(_) => "trace-events.jsonl",
                 _ => "shift-events.jsonl",
             };
@@ -1627,9 +1633,14 @@ mod gpu_parity_tests {
                 if let crate::ss4_mix::ShiftMode::Half(n) = mode {
                     let before = Scheme::parse(row["scheme"].as_str().unwrap()).unwrap();
                     let after = crate::ss4_mix::isolated(&saved);
-                    let lost = crate::ss4_mix::isolated(&before).into_iter()
-                        .filter(|t| crate::ss4_mix::trace_one(t) && !after.contains(t)).count();
-                    assert_eq!(lost, n as usize);
+                    let original = crate::ss4_mix::isolated(&before);
+                    for (left, right) in [(&original, &after), (&after, &original)] {
+                        let mut counts = [0u8; 2];
+                        for t in left.iter().filter(|t| !right.contains(t)) {
+                            counts[crate::ss4_mix::trace_one(t) as usize] += 1;
+                        }
+                        assert_eq!(counts, [5 - n, n]);
+                    }
                 }
                 assert_eq!(saved.rank(), if shift || row["redirect"]["link"].is_object() { 35 } else { 34 });
                 assert_eq!(saved.terms, gpu.current_scheme(w).unwrap().terms);
