@@ -192,15 +192,17 @@ fn main() {
         assert_eq!(s["masks"], json!(plan.directions()));
         assert_eq!(s["axis"], plan.axes()[0]);
         assert_eq!(s["span"], plan.span());
+        // The archived screen stopped on five undecided children. A stronger
+        // reducer may now exclude a child or reconstruct a verified cover.
         assert_eq!(s["checked"], 5);
+        assert_eq!(s["algebraic_cuts"], 0);
+        assert_eq!(s["outcome"], "limit");
+        assert_eq!(s["sat"], json!([]));
         for j in 0..if fixture { 5 } else { plan.branches() } {
             let tick = Instant::now();
             let x = plan.child(j);
             let (why, w) = inspect(&x, goal);
             let [r1, r2] = small_ranks(&x);
-            if j < 5 {
-                assert!(!matches!(why, "bound" | "excluded" | "cover"));
-            }
             let r = &mut rows[pos % 2];
             bump(r, why);
             bump(r, "visited");
