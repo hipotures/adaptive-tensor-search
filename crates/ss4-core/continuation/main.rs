@@ -339,7 +339,7 @@ impl Parent {
             "Continuing"
         };
         json!({"name":self.name,"phase":phase,"before":self.before,"cuts":cuts,"pending":self.queue.len(),"stats":self.stats,
-               "capacity_ids":self.capacity_ids,"capacity_parent":nested})
+               "capacity_ids":self.capacity_ids,"capacity_parent":nested,"nested_capacity":true})
     }
 }
 fn emit(

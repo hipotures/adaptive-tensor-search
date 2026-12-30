@@ -96,7 +96,7 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
         }
     }
     let mut details = BTreeMap::new();
-    let result = outer.refine(CHECKS, |p, i, g| {
+    let result = outer.refine_nested(CHECKS, |p, i, g| {
         let child = p.child(i).unwrap();
         if reducer().inspect(&child, g).decision == Decision::Excluded {
             details.insert(i, json!({"cap":g,"direct":true}));
@@ -191,7 +191,11 @@ pub fn replay(parents: &[Parent]) {
         }
         let nested = parent(&p.plan, &map);
         if let Some(old) = data.get("capacity_parent") {
-            assert_eq!(old, &json!(nested));
+            // Older runs can gain a new proof on replay. A previously
+            // established proof must still match.
+            if !old.is_null() || data["nested_capacity"] == true {
+                assert_eq!(old, &json!(nested));
+            }
         }
         rows.push(json!({"name":p.name,"prefixes":derived,"open":open,"capacity_parent":nested}));
     }
@@ -204,6 +208,34 @@ pub fn replay(parents: &[Parent]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn five_sparse_rows_under_a_rank_one_outer_contraction() {
+        let orbit = "0123467";
+        let root = reduction::discover_root(&tree::Problem::new(orbit), 4096).unwrap();
+        let (t, r) = prior::replay(orbit, &root, 3417);
+        let prep = centroid::prepare(&t, r, 256);
+        assert!(prep.removed.is_empty());
+        let plan = reduce::mixed::discover(&prep.remaining.unwrap().tensor, r, 2, 4).unwrap();
+        assert_eq!(plan.stages(), &[(1, 1023, 9), (0, 1, 5)]);
+        // Supply the historical negative cells as premises only.
+        let mut map = vec![6; TOTAL];
+        let rows = [6, 7, 146, 150, 194];
+        for i in rows {
+            map[32 * i] = 9;
+        }
+        let certificate = parent(&plan, &map).unwrap();
+        assert_eq!(certificate["outer"]["rank"], 1);
+        for i in rows {
+            let row = &certificate["rows"][i.to_string()];
+            assert_eq!(row["cap"], 19);
+            assert_eq!(row["inner"]["rank"], 4);
+            assert_eq!(row["inner"]["premises"][0][3], 15);
+            assert_eq!(map[32 * i], 9);
+        }
+        map[192..224].fill(7);
+        assert!(parent(&plan, &map).is_none());
+    }
 
     #[test]
     fn local_model_and_one_exclusion_force_a_tighter_cap() {
