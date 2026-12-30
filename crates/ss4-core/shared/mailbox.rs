@@ -18,6 +18,9 @@ pub struct View {
 }
 impl View {
     pub fn new() -> Self {
+        Self::with_budget(None)
+    }
+    pub fn with_budget(budget_s: Option<u64>) -> Self {
         let id = env::var("A2_RUN_ID").unwrap_or_else(|_| format!("ss4-{}", uid()));
         let dir = PathBuf::from(env::var("VISUALIS_SPOOL").unwrap()).join(&id);
         fs::create_dir(&dir).unwrap();
@@ -25,6 +28,9 @@ impl View {
             fs::create_dir(dir.join(d)).unwrap()
         }
         let mut def: Value = serde_json::from_str(DEFINITION).unwrap();
+        if let Some(seconds) = budget_s {
+            def["run"]["budget_s"] = json!(seconds);
+        }
         def["experiment_id"] = json!(id);
         def["session"]["id"] = json!(env::var("A2_SESSION").unwrap_or_else(|_| id.clone()));
         put(&dir.join("definitions"), "00000001.json", &def);

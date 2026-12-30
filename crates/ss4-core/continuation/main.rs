@@ -391,7 +391,6 @@ fn emit(
 }
 fn main() {
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(587);
     let fixture = env::args().any(|x| x == "--fixture");
     let replay = env::args().any(|x| x == "--replay-capacity");
     assert!(
@@ -409,9 +408,10 @@ fn main() {
     }
     #[cfg(feature = "gpu")]
     if Path::new("level7.json").exists() {
-        level7::run(start, deadline, fixture, replay);
+        level7::run(start, fixture, replay);
         return;
     }
+    let deadline = start + Duration::from_secs(587);
     let source = read("seed/summary.json");
     assert_eq!(source["fixture"], fixture);
     let input = read("frontier.json");

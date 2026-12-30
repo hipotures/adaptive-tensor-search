@@ -59,7 +59,8 @@ case "$stage" in
             (cd "$prev"; node audit.mjs | cmp - results/audit.json)
             node "$pkg/level7/queue.mjs" "$SS4_V103" "$SS4_V105" "$prev"
         fi
-        cp level7.json isolated/
+        printf '%s\n' "${SS4_LEVEL7_SECONDS:-600}" >budget_s
+        cp level7.json budget_s isolated/
         ;;
     hybrid)
         features=(--features gpu)
@@ -125,6 +126,7 @@ done
         ln -s ../checker checker
         bash ./worker.sh --fixture
         mv stdout.log preflight.log
+        jq -e --argjson budget "$(cat budget_s)" '.run.budget_s == $budget and .run.cadence_s == 10' spool/*/definitions/*.json >/dev/null
     else
         VISUALIS_SPOOL="$PWD/spool" ../checker --fixture >preflight.log
     fi

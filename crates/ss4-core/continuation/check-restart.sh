@@ -12,6 +12,7 @@ trap 'rm -rf -- "$sandbox"' EXIT
 cd "$sandbox"
 if [[ $stage == level7 ]]; then
     cp "$job/level7.json" .
+    if [[ -f "$job/budget_s" ]]; then cp "$job/budget_s" .; fi
 else
     cp -r "$job"/isolated/{seed,frontier.json} .
 fi

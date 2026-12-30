@@ -165,11 +165,26 @@ fn show(
             )
         }
     }
-    let s = json!({"parents":rows,"active":active.len(),"phase":phase,"elapsed_ms":start.elapsed().as_millis(),"runtime":rt,"urgent":done.is_empty()&&rows.len()==active.len()&&phase=="Starting"});
+    let s = json!({"parents":rows,"active":active.len(),"phase":phase,"elapsed_ms":start.elapsed().as_millis(),"runtime":rt,"urgent":phase=="Starting" && rt.workers==0});
     view.emit(&s, &bins, &[], status)
 }
 
-pub fn run(start: Instant, deadline: Instant, fixture: bool, replay: bool) {
+fn search_duration(budget_s: u64) -> Duration {
+    // Reserve the same drain margin in each independently timed segment.
+    assert!(
+        (14..=315_360_000).contains(&budget_s),
+        "invalid level 7 budget"
+    );
+    Duration::from_secs(budget_s - 13)
+}
+
+pub fn run(start: Instant, fixture: bool, replay: bool) {
+    let budget_s = if Path::new("budget_s").exists() {
+        read("budget_s").as_u64().expect("expected whole seconds")
+    } else {
+        600 // Legacy prepared directories.
+    };
+    let deadline = start + search_duration(budget_s);
     let input = read("level7.json");
     let waves: Vec<Vec<String>> = serde_json::from_value(input["waves"].clone()).unwrap();
     let names = waves
@@ -221,7 +236,7 @@ pub fn run(start: Instant, deadline: Instant, fixture: bool, replay: bool) {
     let seed = digest(&fs::read("level7.json").unwrap());
     let mut done = Vec::<Value>::new();
     let mut rt = scheduler::Runtime::default();
-    let mut view = view::View::new();
+    let mut view = view::View::with_budget(Some(budget_s));
     let mut gpu = None;
     let mut skipped = 0;
     let mut last = Instant::now();
@@ -323,7 +338,7 @@ pub fn run(start: Instant, deadline: Instant, fixture: bool, replay: bool) {
         "Time budget reached"
     };
     let status = if paused { "interrupted" } else { "completed" };
-    let summary = json!({"fixture":fixture,"seed":seed,"phase":phase,"status":status,"elapsed_ms":start.elapsed().as_millis(),"runtime":rt,"prior_records":skipped,"parents":done,"queued":names.len(),"inherited":input["excluded"]});
+    let summary = json!({"budget_s":budget_s,"fixture":fixture,"seed":seed,"phase":phase,"status":status,"elapsed_ms":start.elapsed().as_millis(),"runtime":rt,"prior_records":skipped,"parents":done,"queued":names.len(),"inherited":input["excluded"]});
     save("results/summary.json", &summary);
     show(&mut view, &rt, start, &done, &[], phase, status);
     if paused {
@@ -334,6 +349,11 @@ pub fn run(start: Instant, deadline: Instant, fixture: bool, replay: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn segment_budget_is_independent_of_previous_runs() {
+        assert_eq!(search_duration(600).as_secs(), 587);
+        assert_eq!(search_duration(3600).as_secs(), 3587);
+    }
     #[test]
     fn both_grid_sizes_use_a_fast_indices() {
         let mut roots = Roots::new();
