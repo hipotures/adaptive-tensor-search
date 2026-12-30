@@ -13,10 +13,10 @@ const unpack=path=>{
  assert.equal(sha(raw.slice(8,-suffix.length)),x.sha,path)
  return x.data
 }
-function model(t,terms){
+function model(t,terms,cap=17){
  const [a,b,c]=t.dims
  const x=Array(a*b).fill(0)
- assert(terms.length<=17)
+ assert(terms.length<=cap)
  for(const [u,v,w] of terms){
    assert(u>0&&u<2**a&&v>0&&v<2**b&&w>0&&w<2**c)
    for(let i=0;i<a;i++)for(let j=0;j<b;j++)if((u>>i)&(v>>j)&1)x[i*b+j]^=w
@@ -130,7 +130,12 @@ for(const p of s.parents){
    }
    if(closed&&warm)c.repaired++
    if(!closed){assert.equal(attempts.length,3);c.deferred++;blocked.push(id)}
-   expected[id]=closed?6:models?9:8
+   if(rec.prefix_model){
+     assert(!closed&&!satUsed)
+     assert.equal(sha(canonical(rec.prefix_model.input)),rec.hash)
+     model(rec.prefix_model.input,rec.prefix_model.terms,18)
+   }
+   expected[id]=closed?6:(models||rec.prefix_model)?9:8
  }
  for(const [key,n] of Object.entries(c))assert.equal(p.stats[key],n,p.name+' '+key)
  assert.deepEqual(expected,read(base+'map.json'))

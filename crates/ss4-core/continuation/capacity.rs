@@ -43,13 +43,7 @@ pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> 
             }
         }
     }
-    let Some(cut) = bounds.inspect(&reducer(), CHECKS) else {
-        return if attempts.len() == 1 + EXTRA {
-            stronger(t)
-        } else {
-            None
-        };
-    };
+    let cut = bounds.inspect(&reducer(), CHECKS)?;
     // Verify the exact child references, including the tighter rechecks.
     assert!(cut.check(&plan, 18, |p, e| {
         if e.cap == 17
@@ -68,19 +62,80 @@ pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> 
     Some(proof(cut))
 }
 
-// Only hard prefixes reach this pass. Its proofs refer to the full input,
-// independently of the models and limits seen on projected children.
-fn stronger(t: &TensorF2) -> Option<Value> {
-    let axis = (0..3).min_by_key(|&a| t.dims[a])?;
+// A local prefix witness blocks a cut. It is never a parent witness.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+pub struct Witness {
+    input: Value,
+    terms: Vec<Triple>,
+    source: Value,
+}
+impl Witness {
+    pub fn check(&self, t: &TensorF2) {
+        assert_eq!(self.input, tensor(t));
+        assert!(self.terms.len() <= 18 && t.verified(&self.terms));
+    }
+}
+
+// Only hard prefixes reach this pass. Every exclusion refers to the full
+// prefix, independently of any failed fixed-model lifts.
+pub fn stronger(t: &TensorF2, attempts: &[Attempt]) -> (Option<Value>, Option<Witness>) {
+    let found = |terms, source| {
+        let w = Witness {
+            input: tensor(t),
+            terms,
+            source,
+        };
+        w.check(t);
+        (None, Some(w))
+    };
+    let axis = (0..3).min_by_key(|&a| t.dims[a]).unwrap();
     let (decision, stats, lp) = reduce::profile::resolve(t, axis, 18, 512, 4096);
     if let Some(c) = lp.certificate {
         assert!(c.verify(t, 18));
-        return Some(json!({"axis":axis,"weights":c.weights}));
+        return (Some(json!({"axis":axis,"weights":c.weights})), None);
     }
-    if decision == Decision::Excluded {
-        return Some(json!({"axis":axis,"profile_nodes":stats.visited,"profiles":stats.profiles}));
+    match decision {
+        Decision::Excluded => {
+            return (
+                Some(json!({"axis":axis,"profile_nodes":stats.visited,"profiles":stats.profiles})),
+                None,
+            )
+        }
+        Decision::VerifiedModel(w) => return found(w, json!({"profile_axis":axis})),
+        Decision::Unresolved => (),
     }
-    None
+    for a in attempts {
+        let (mode, h, _) = a.stage;
+        let p = Mixed::fixed(t, &[(mode, h)]).unwrap();
+        for r in a.checks.iter().filter(|r| r.model.is_some()).take(CHECKS) {
+            if let reduce::lift::Lift::Verified(w) =
+                reduce::lift::model(t, &p, r.id, r.model.as_ref().unwrap(), 18, 1 << 17)
+            {
+                return found(w, json!({"stage":a.stage,"index":r.id}));
+            }
+        }
+    }
+    if let Some(p) = Mixed::fixed(t, &[(axis, 1)]) {
+        match reduce::lift::cover(t, &p, 18, &reducer(), 4096, 4096) {
+            Decision::VerifiedModel(w) => return found(w, json!({"cover_axis":axis})),
+            Decision::Excluded => return (Some(json!({"axis":axis,"lift_cover":1})), None),
+            Decision::Unresolved => (),
+        }
+    }
+    (None, None)
+}
+
+pub fn replay_prefix(
+    t: &TensorF2,
+    axis: usize,
+    attempts: &[Attempt],
+) -> (Option<Value>, Option<Witness>) {
+    let cut = prefix(t, axis, attempts, true);
+    if cut.is_none() && attempts.len() == 1 + EXTRA {
+        stronger(t, attempts)
+    } else {
+        (cut, None)
+    }
 }
 
 fn cut(state: u8) -> bool {
@@ -180,6 +235,7 @@ pub fn replay(parents: &[Parent]) {
             .unwrap();
         assert_eq!(data["cuts"], map.iter().filter(|&&s| cut(s)).count());
         let mut derived = BTreeMap::new();
+        let mut models = BTreeMap::new();
         let mut open = vec![];
         let saved: std::collections::BTreeSet<usize> =
             serde_json::from_value(data.get("capacity_ids").cloned().unwrap_or(json!([]))).unwrap();
@@ -199,13 +255,21 @@ pub fn replay(parents: &[Parent]) {
                 (&p.name, id, axis, &fingerprint(&t))
             );
             assert_eq!(status(&r), state);
-            let result = prefix(&t, axis, &r.attempts, true);
+            let (result, model) = replay_prefix(&t, axis, &r.attempts);
+            if let Some(w) = r.prefix_model {
+                w.check(&t);
+                assert!(result.is_none());
+                models.insert(id, w);
+                continue;
+            }
             if saved.contains(&id) {
                 assert!(r.capacity.is_some());
                 assert_eq!(result, r.capacity);
             }
             if let Some(proof) = result {
                 derived.insert(id, proof);
+            } else if let Some(w) = model {
+                models.insert(id, w);
             } else {
                 open.push(id);
             }
@@ -218,7 +282,7 @@ pub fn replay(parents: &[Parent]) {
                 assert_eq!(old, &json!(nested));
             }
         }
-        rows.push(json!({"name":p.name,"prefixes":derived,"open":open,"capacity_parent":nested}));
+        rows.push(json!({"name":p.name,"prefixes":derived,"prefix_models":models,"open":open,"capacity_parent":nested}));
     }
     println!(
         "{}",

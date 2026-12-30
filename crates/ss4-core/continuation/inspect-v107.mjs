@@ -20,7 +20,7 @@ for(const parent of p){
  const reasons={},a={},masks={},skipped={},source={},later={}
  let satMS=0
  for(const file of fs.readdirSync(dir).filter(v=>v.startsWith('prefix-'))){
-   const {id,attempts,capacity}=get(dir+file).data
+   const {id,attempts,capacity,prefix_model}=get(dir+file).data
    const as=attempts.map((t,i)=>{
      tries[i]++
      const models=t.models.length
@@ -39,7 +39,7 @@ for(const parent of p){
      if(solved>0)inc(masks,as[solved].mask)
    }
    if(!capacity&&solved<0){
-     const reason=as.some(x=>x.sat)?'SAT unknown':as.every(x=>x.models)?'Models in all directions':'No decision'
+     const reason=prefix_model?'Verified prefix model':as.some(x=>x.sat)?'SAT unknown':as.every(x=>x.models)?'Models in all directions':'No decision'
      inc(reasons,reason);inc(a,id%32)
      inc(skipped,as.map(x=>x.mask).join(','))
      stops.push({name,id,A:id%32,B:id>>5,reason,attempts:as,file:dir+file})

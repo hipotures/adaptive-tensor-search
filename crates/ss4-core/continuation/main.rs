@@ -76,15 +76,18 @@ struct Record {
     attempts: Vec<Attempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capacity: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix_model: Option<capacity::Witness>,
     ms: u64,
 }
 fn status(rec: &Record) -> u8 {
     if rec.capacity.is_some() || rec.attempts.iter().any(Attempt::closed) {
         6
-    } else if rec
-        .attempts
-        .iter()
-        .any(|a| !a.models.is_empty() || a.sat.iter().any(|s| s.model.is_some()))
+    } else if rec.prefix_model.is_some()
+        || rec
+            .attempts
+            .iter()
+            .any(|a| !a.models.is_empty() || a.sat.iter().any(|s| s.model.is_some()))
     {
         9
     } else {
@@ -230,7 +233,11 @@ impl Parent {
                 (&self.name, id, axis, &hash)
             );
             if r.capacity.is_some() {
-                assert_eq!(r.capacity, capacity::prefix(&t, axis, &r.attempts, true));
+                assert_eq!(r.capacity, capacity::replay_prefix(&t, axis, &r.attempts).0);
+            }
+            if let Some(w) = &r.prefix_model {
+                w.check(&t);
+                assert_eq!(status(&r), 9);
             }
             r
         } else {
@@ -264,21 +271,26 @@ impl Parent {
                     }
                 }
             }
+            let mut prefix_model = None;
             if capacity.is_none() && !attempts.iter().any(Attempt::closed) {
+                (capacity, prefix_model) = capacity::stronger(&t, &attempts);
+            }
+            if capacity.is_none() && prefix_model.is_none() && !attempts.iter().any(Attempt::closed)
+            {
                 if let Some(j) = best(&attempts) {
                     solve_remaining(&plans[j], &mut attempts[j], 17, deadline)
                 }
             }
-            let r = Record {
+            Record {
                 name: self.name.clone(),
                 id,
                 axis,
                 hash,
                 attempts,
                 capacity,
+                prefix_model,
                 ms: clock.elapsed().as_millis() as u64,
-            };
-            r
+            }
         };
         (rec, !existing)
     }
