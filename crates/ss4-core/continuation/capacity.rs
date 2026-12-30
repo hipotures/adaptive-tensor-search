@@ -43,7 +43,13 @@ pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> 
             }
         }
     }
-    let cut = bounds.inspect(&reducer(), CHECKS)?;
+    let Some(cut) = bounds.inspect(&reducer(), CHECKS) else {
+        return if attempts.len() == 1 + EXTRA {
+            stronger(t)
+        } else {
+            None
+        };
+    };
     // Verify the exact child references, including the tighter rechecks.
     assert!(cut.check(&plan, 18, |p, e| {
         if e.cap == 17
@@ -60,6 +66,18 @@ pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> 
                 == Decision::Excluded
     }));
     Some(proof(cut))
+}
+
+// Only hard prefixes reach this pass. Its proofs refer to the full input,
+// independently of the models and limits seen on projected children.
+fn stronger(t: &TensorF2) -> Option<Value> {
+    let axis = (0..3).min_by_key(|&a| t.dims[a])?;
+    let lp = reduce::subspace::separate(t, axis, 18, 512);
+    if let Some(c) = lp.certificate {
+        assert!(c.verify(t, 18));
+        return Some(json!({"axis":axis,"weights":c.weights}));
+    }
+    None
 }
 
 fn cut(state: u8) -> bool {
