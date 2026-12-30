@@ -56,17 +56,27 @@ pub(super) fn publish(hashes: Hashes) {
     }
     atomic("results.sha256", text.as_bytes());
 }
+// A manifest produced by find . uses ./resume, while a rebased
+// results manifest uses resume. Accept only the two exact spellings.
+fn binds_index(manifest: &str, raw: &[u8]) -> bool {
+    let sha = digest(raw);
+    let bare = format!("{sha}  resume/audit-index.json");
+    let relative = format!("{sha}  ./resume/audit-index.json");
+    manifest
+        .lines()
+        .any(|line| line == bare || line == relative)
+}
+
 fn prior(scope: &Value) -> Value {
     let path = "resume/audit-index.json";
     if !Path::new(path).exists() {
         return Value::Null;
     }
     let raw = fs::read(path).unwrap();
-    let entry = format!("{}  ./{path}", digest(&raw));
     let Ok(manifest) = fs::read_to_string("inputs.sha256") else {
         return Value::Null;
     };
-    if !manifest.lines().any(|s| s == entry) {
+    if !binds_index(&manifest, &raw) {
         return Value::Null;
     }
     let index: Value = serde_json::from_slice(&raw).unwrap();
@@ -138,6 +148,23 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn index_receipt_binds_exact_bytes_and_path() {
+        let sha = digest(b"index");
+        for prefix in ["", "./"] {
+            let receipt = format!("{sha}  {prefix}resume/audit-index.json\n");
+            assert!(binds_index(&receipt, b"index"));
+            assert!(!binds_index(&receipt, b"other"));
+            assert!(!binds_index(
+                &receipt.replace("resume/", "other/"),
+                b"index"
+            ));
+            assert!(!binds_index(
+                &receipt.replace(".json", ".json.bak"),
+                b"index"
+            ));
+        }
+    }
     #[test]
     fn reuse_depends_on_every_parent_file_and_the_full_row() {
         let mut index = Index {
