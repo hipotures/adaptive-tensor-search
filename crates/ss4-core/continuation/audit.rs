@@ -135,14 +135,18 @@ impl Warm {
 
 // Decode directly to typed records. The sealed envelope hashes the exact
 // bytes of the data field, including lexical ordering of numeric string keys.
-pub(super) fn record(raw: &[u8]) -> Record {
+pub(super) fn verified_data(raw: &[u8]) -> &[u8] {
     let body = raw.strip_prefix(b"{\"data\":").unwrap();
     let (data, tail) = body.split_at(body.len().checked_sub(74).unwrap());
     assert!(
         tail == format!(",\"sha\":\"{}\"}}", digest(data)).as_bytes(),
         "invalid prefix seal"
     );
-    serde_json::from_slice(data).unwrap()
+    data
+}
+#[cfg(test)]
+fn record(raw: &[u8]) -> Record {
+    serde_json::from_slice(verified_data(raw)).unwrap()
 }
 
 fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {

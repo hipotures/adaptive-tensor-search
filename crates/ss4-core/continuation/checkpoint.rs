@@ -104,11 +104,11 @@ impl Parent {
     }
     pub fn prefix(&self, id: usize) -> Record {
         let bytes = if self.index.offsets.contains_key(&id) {
-            self.index.bytes(id)
+            compact::expand(&self.index.bytes(id))
         } else {
             fs::read(format!("results/{}/prefix-{id:05}.json", self.name)).unwrap()
         };
-        let r = audit::record(&bytes);
+        let r = compact::decode(self, id, &bytes);
         assert_eq!((&r.name, r.id), (&self.name, id));
         r
     }
@@ -224,7 +224,7 @@ impl Clock {
         let dir = PathBuf::from("results").join(&r.name);
         let legacy = dir.join(format!("prefix-{:05}.json", r.id));
         if legacy.try_exists().unwrap() {
-            self.batch().files.insert(legacy, bytes);
+            self.batch().files.insert(legacy, compact::expand(&bytes));
         } else {
             self.batch()
                 .prefixes

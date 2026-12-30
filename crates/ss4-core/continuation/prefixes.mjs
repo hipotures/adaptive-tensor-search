@@ -1,5 +1,6 @@
 // Independent reader for sealed legacy files and indexed prefix packs.
 import fs from 'node:fs'
+import {inflateSync} from 'node:zlib'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 
@@ -11,6 +12,18 @@ export function* prefixes(base) {
    const suffix=',"sha":"'+sha+'"}'
    assert(raw.startsWith('{"data":')&&raw.endsWith(suffix))
    assert.equal(crypto.createHash('sha256').update(raw.slice(8,-suffix.length)).digest('hex'),sha)
+   if(data.all_cut_v1){
+     const {name,id:index,hash,stage,reasons,nodes,inputs_sha256,ms}=data.all_cut_v1
+     assert.equal(index,id)
+     assert.equal(Object.keys(data).length,1)
+     const [axis,,width]=stage,size=2**width
+     assert(width<=8 && reasons.length===size && nodes.length===size)
+     assert(/^[0-4]+$/.test(reasons) && /^[0-9a-f]{64}$/.test(inputs_sha256))
+     const checks=[...reasons].map((c,i)=>({reason:['h','quotient','flattening','koszul','centroid'][Number(c)],id:i,nodes:nodes[i],model:null}))
+     assert(!seen.has(id))
+     seen.add(id)
+     return {name,id,hash,axis,ms,engine:1,attempts:[{stage,size,inherited:0,checks,inputs_sha256,witnesses:{},sat:[],models:[],outstanding:[]}]}
+   }
    assert.equal(data.id,id)
    assert(!seen.has(id))
    seen.add(id)
@@ -30,7 +43,8 @@ export function* prefixes(base) {
      for(let id=0;id<16384;id++){
        const size=header.readUInt32LE(8+4*id)
        if(!size)continue
-       const rec=decode(get(size).toString('utf8'),id)
+       const bytes=get(size)
+       const rec=decode((bytes[0]===123?bytes:inflateSync(bytes,{maxOutputLength:16<<20})).toString('utf8'),id)
        yield [file+'#'+id,rec]
        offset+=size
      }

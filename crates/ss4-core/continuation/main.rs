@@ -4,6 +4,7 @@ mod audit;
 mod cache;
 mod capacity;
 mod checkpoint;
+mod compact;
 mod deferred;
 #[cfg(feature = "gpu")]
 mod device;

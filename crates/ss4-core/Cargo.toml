@@ -13,6 +13,7 @@ gpu = ["dep:fmm"]
 
 [dependencies]
 fmm = { path = "../fmm", optional = true, features = ["gpu"] }
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 nodus = { path = "../../../nodus" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

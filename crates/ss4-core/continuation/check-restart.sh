@@ -39,6 +39,7 @@ jq -e --argjson n "$n" '.runtime | .saved==0 and .replayed==$n' results/summary.
 # Leave one hole and migrate a second entry to the old layout.
 node --input-type=module - "${packs[@]}" <<'JS'
 import fs from 'node:fs'
+import {inflateSync} from 'node:zlib'
 import assert from 'node:assert/strict'
 let removed=0
 for(const path of process.argv.slice(2)){
@@ -53,7 +54,7 @@ for(const path of process.argv.slice(2)){
     pos+=len
     if(removed<2){
       head.writeUInt32LE(0,8+4*id)
-      if(removed++)fs.writeFileSync(path.replace('prefixes.bin','prefix-'+String(id).padStart(5,'0')+'.json'),raw)
+      if(removed++)fs.writeFileSync(path.replace('prefixes.bin','prefix-'+String(id).padStart(5,'0')+'.json'),raw[0]===123?raw:inflateSync(raw))
     }else keep.push(raw)
   }
   fs.writeFileSync(path,Buffer.concat(keep))

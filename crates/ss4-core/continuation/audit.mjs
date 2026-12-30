@@ -138,7 +138,8 @@ for(const p of s.parents){
       assert.equal(mode,axis);assert.equal(a.size,2**width);assert(a.size<=256&&mask>0&&mask<2*a.size)
       assert(!masks.has(mask));masks.add(mask)
       assert.equal(a.size,a.inherited+a.checks.length)
-      assert.equal(a.checks.length,a.inputs.length)
+      if(a.inputs_sha256)assert(!warm && attempts.length===1 && a.checks.every(cut))
+      else assert.equal(a.checks.length,a.inputs.length)
       if(warm&&j===0){
         const ids=refs.map((v,k)=>[v,k]).filter(([v])=>v.parent===p.name&&v.ab===id).sort(([a],[b])=>a.leaf-b.leaf)
         assert(ids.length>0)

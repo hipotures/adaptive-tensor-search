@@ -120,7 +120,7 @@ impl Parent {
         let closed = a.closed();
         let dt = start.elapsed();
         r.ms += dt.as_millis() as u64;
-        clock.prefix(&r, checkpoint::encode(&serde_json::to_value(&r).unwrap()));
+        clock.prefix(&r, compact::encode(&r, false));
         self.stats.ns += dt.as_nanos() as u64;
         self.apply_sat(&r, j, old);
         closed

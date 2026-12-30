@@ -147,8 +147,7 @@ pub fn dispatch_selected(
                     let tick = Instant::now();
                     let (r, fresh) = source[j].compute(id, front, deadline, &leaves[j]);
                     let ns = tick.elapsed().as_nanos() as u64;
-                    let bytes =
-                        fresh.then(|| checkpoint::encode(&serde_json::to_value(&r).unwrap()));
+                    let bytes = fresh.then(|| compact::encode(&r, source[j].map[id] == 8));
                     tx.send((worker, j, r, bytes, ns)).unwrap();
                 }
             });
