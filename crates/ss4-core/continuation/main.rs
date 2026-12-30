@@ -322,8 +322,10 @@ impl Parent {
                 ms: clock.elapsed().as_millis() as u64,
             }
         };
-        let upgraded =
-            self.sat_policy == deferred::Policy::Deferred && capacity::before_sat(&t, &mut rec);
+        let upgraded = self.sat_policy == deferred::Policy::Deferred
+            && Instant::now() < deadline
+            && !scheduler::stopping()
+            && capacity::before_sat(&t, &mut rec);
         (rec, !existing || upgraded)
     }
     fn accept(&mut self, rec: &Record, ns: u64) {

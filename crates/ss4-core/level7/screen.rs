@@ -91,7 +91,9 @@ pub(super) fn round(
     offset: usize,
     count: usize,
     clock: &checkpoint::Clock,
-) {
+    restore_only: bool,
+) -> bool {
+    let mut complete = true;
     let mut missing = Vec::new();
     let mut blocks = Vec::new();
     for (j, p) in active.iter().enumerate() {
@@ -105,6 +107,9 @@ pub(super) fn round(
             let data = unseal(&file);
             assert_eq!(spec, data["spec"]);
             Some(data)
+        } else if restore_only {
+            complete = false;
+            continue;
         } else {
             missing.push(j);
             None
@@ -140,6 +145,7 @@ pub(super) fn round(
         }
     }
     assert!(fresh.next().is_none());
+    complete
 }
 
 #[cfg(test)]

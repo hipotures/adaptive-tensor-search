@@ -140,10 +140,16 @@ pub fn dispatch_selected(
             let source = &inputs;
             let leaves = &caches;
             scope.spawn(move || {
-                while !stopping() && Instant::now() < deadline {
+                loop {
                     let Some((j, id)) = queue.lock().unwrap().pop_front() else {
                         break;
                     };
+                    // Imported records precede fresh jobs. If the budget
+                    // expires while resuming, still account for every
+                    // durable prefix in this wave's map and audit totals.
+                    if (stopping() || Instant::now() >= deadline) && !source[j].has_prefix(id) {
+                        break;
+                    }
                     let tick = Instant::now();
                     let (r, fresh) = source[j].compute(id, front, deadline, &leaves[j]);
                     let ns = tick.elapsed().as_nanos() as u64;

@@ -454,16 +454,16 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         let width = if fixture { 64 } else { TOTAL };
         let mut full = true;
         for offset in (0..width).step_by(BLOCK) {
-            if scheduler::stopping() || Instant::now() >= deadline {
-                full = false;
-                break;
-            }
-            screen::round(
+            // The archive may already contain later blocks and prefixes.
+            // Import them even if the budget expires during this wave.
+            let restore_only = scheduler::stopping() || Instant::now() >= deadline;
+            full &= screen::round(
                 &screen_pool,
                 &mut active,
                 offset,
                 BLOCK.min(width - offset),
                 &rt.clock,
+                restore_only,
             );
             if last.elapsed() >= Duration::from_millis(500) {
                 rt.gpu = worker.refresh(&active);
