@@ -72,6 +72,8 @@ struct Parent {
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    engine: u8,
     name: String,
     id: usize,
     axis: usize,
@@ -236,7 +238,7 @@ impl Parent {
                 (&self.name, id, axis, &hash)
             );
             if r.capacity.is_some() {
-                assert_eq!(r.capacity, capacity::replay_prefix(&t, axis, &r.attempts).0);
+                assert_eq!(r.capacity, capacity::replay_prefix(&t, axis, &r).0);
             }
             if let Some(w) = &r.prefix_model {
                 w.check(&t);
@@ -285,6 +287,7 @@ impl Parent {
                 }
             }
             Record {
+                engine: 1,
                 name: self.name.clone(),
                 id,
                 axis,

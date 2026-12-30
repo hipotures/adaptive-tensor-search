@@ -125,7 +125,16 @@ pub fn stronger(t: &TensorF2, attempts: &[Attempt]) -> (Option<Value>, Option<Wi
     (None, None)
 }
 
-pub fn replay_prefix(
+pub fn replay_prefix(t: &TensorF2, axis: usize, r: &Record) -> (Option<Value>, Option<Witness>) {
+    let run = || recompute_prefix(t, axis, &r.attempts);
+    match r.engine {
+        0 => reduce::with_legacy_search(run),
+        1 => run(),
+        _ => panic!("unsupported prefix engine"),
+    }
+}
+
+fn recompute_prefix(
     t: &TensorF2,
     axis: usize,
     attempts: &[Attempt],
@@ -153,13 +162,17 @@ fn cell(plan: &Mixed, i: usize, j: usize) -> usize {
 
 /// The proof refers to the current map. Never backfill any missing cells.
 pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
-    nested(plan, map, false, None)
+    version(nested(plan, map, false, None))
 }
 
 /// A separate replay mode keeps archived parent decisions reproducible.
 /// The outer pass can visit every row, each with a bounded inner search.
 pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
-    nested(plan, map, true, deadline)
+    version(nested(plan, map, true, deadline))
+}
+fn version(mut data: Option<Value>) -> Option<Value> {
+    data.as_mut()?["engine"] = json!(1);
+    data
 }
 
 fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -> Option<Value> {
@@ -290,7 +303,7 @@ pub fn replay(parents: &[Parent]) {
                 (&p.name, id, axis, &fingerprint(&t))
             );
             assert_eq!(status(&r), state);
-            let (result, model) = replay_prefix(&t, axis, &r.attempts);
+            let (result, model) = replay_prefix(&t, axis, &r);
             if let Some(w) = r.prefix_model {
                 w.check(&t);
                 assert!(result.is_none());
@@ -309,7 +322,16 @@ pub fn replay(parents: &[Parent]) {
                 open.push(id);
             }
         }
-        let nested = if data["adaptive_capacity"] == true {
+        let adaptive = data["adaptive_capacity"] == true;
+        let nested = if data["capacity_parent"]["engine"] == 1 {
+            if adaptive {
+                adaptive_parent(&p.plan, &map, None)
+            } else {
+                parent(&p.plan, &map)
+            }
+        } else if data["nested_capacity"] == true || !data["capacity_parent"].is_null() {
+            reduce::with_legacy_search(|| nested(&p.plan, &map, adaptive, None))
+        } else if adaptive {
             adaptive_parent(&p.plan, &map, None)
         } else {
             parent(&p.plan, &map)
