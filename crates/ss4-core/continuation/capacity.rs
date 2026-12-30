@@ -1,5 +1,6 @@
 //! Unrestricted, node-local implications. Counts from different attempts
 //! never substitute for a proof about a specific kernel.
+mod residual;
 use super::*;
 use reduce::capacity::{Capacity, Cut};
 
@@ -168,7 +169,7 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
 /// A separate replay mode keeps archived parent decisions reproducible.
 /// The outer pass can visit every row, each with a bounded inner search.
 pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
-    version(nested(plan, map, true, deadline))
+    version(nested(plan, map, true, deadline).or_else(|| residual::parent(plan, map, deadline)))
 }
 fn version(mut data: Option<Value>) -> Option<Value> {
     data.as_mut()?["engine"] = json!(1);
