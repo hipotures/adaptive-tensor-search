@@ -1024,6 +1024,10 @@ pub struct Ss4EscapeConfig {
     #[arg(long)]
     #[serde(default)]
     pub ss4_trace_origins: bool,
+    /// Mix a certified E33 pivot with two isolated terms before redirecting to E34.
+    #[arg(long)]
+    #[serde(default)]
+    pub ss4_pivot_mix: bool,
     /// Fraction of walkers assigned to the escape stream (remainder assigned to exploit).
     #[arg(long, default_value_t = 0.75)]
     #[serde(default = "default_escape_frac")]
@@ -1077,6 +1081,7 @@ impl Default for Ss4EscapeConfig {
             ss4_route_c32: false,
             ss4_detach_best: false,
             ss4_trace_origins: false,
+            ss4_pivot_mix: false,
             escape_frac: default_escape_frac(),
             elliptic_preserve_frac: default_elliptic_preserve_frac(),
             ss4_plateau: default_ss4_plateau(),
@@ -1094,6 +1099,9 @@ impl Default for Ss4EscapeConfig {
 
 impl Ss4EscapeConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.ss4_pivot_mix && !(self.ss4_detach_best && self.ss4_trace_origins) {
+            bail!("--ss4-pivot-mix requires --ss4-detach-best and --ss4-trace-origins");
+        }
         if self.ss4_trace_origins && !self.ss4_route_c32 {
             bail!("--ss4-trace-origins requires --ss4-route-c32");
         }

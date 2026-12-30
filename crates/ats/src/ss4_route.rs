@@ -39,6 +39,13 @@ pub struct Stats {
     pub origins34: [u64; 3],
     pub origin_ops: [u64; 6],
     pub origin_lags: [u64; 4],
+    pub mixed: u64,
+    pub mix_no_candidate: u64,
+    pub mix_capped: u64,
+    pub mix_same: u64,
+    pub mix_different: u64,
+    pub mix_unresolved: u64,
+    pub mix_interrupted: u64,
     #[serde(skip)]
     pub history: Vec<Value>,
 }
@@ -49,6 +56,9 @@ impl Stats {
             "unresolved":self.unresolved_classes,"u_control":self.control.unresolved_classes,"u_redirect":self.redirect.unresolved_classes,
             "arr_control":self.control.arrivals,"arr_redirect":self.redirect.arrivals,
             "linked34":self.origins34.iter().sum::<u64>(),
+            "mixed":self.mixed,"mix_none":self.mix_no_candidate,"mix_cap":self.mix_capped,
+            "mix_same":self.mix_same,"mix_different":self.mix_different,
+            "mix_unresolved":self.mix_unresolved,"mix_interrupted":self.mix_interrupted,
             "origin_flip":self.origin_ops[0],"origin_group":self.origin_ops[1],
             "origin_plus":self.origin_ops[2],"origin_bridge":self.origin_ops[3],
             "origin_reload":self.origin_ops[4],"origin_host":self.origin_ops[5],
@@ -197,7 +207,17 @@ mod online {
         }
     }
 
+    // Each redirect replaces the slot and increments its GPU generation once.
+    // A later reload, clone or restart breaks attribution to this proposal.
+    struct PendingMix {
+        generation: u32,
+        class: usize,
+        depth: u8,
+    }
+    const MIX_LIMIT: u8 = 8;
     pub struct Router {
+        mix_rng: Option<StdRng>,
+        pending_mix: HashMap<u32, PendingMix>,
         split: Split,
         counter: Counter,
         // Verified, previous-epoch treatment arrivals only. Never transfer control states.
@@ -208,8 +228,11 @@ mod online {
         retained: Option<Retained>,
     }
     impl Router {
-        pub fn new(split: Split, seed: u64, dir: &Path, detach: bool) -> Result<Self> {
+        pub fn new(split: Split, seed: u64, dir: &Path, detach: bool, mix: bool) -> Result<Self> {
+            ensure!(!mix || detach, "mixing requires retained witnesses");
             Ok(Self {
+                mix_rng: mix.then(|| StdRng::seed_from_u64(seed ^ 0xf21a_7734)),
+                pending_mix: HashMap::new(),
                 split,
                 counter: Counter::default(),
                 bank: VecDeque::new(),
@@ -397,6 +420,22 @@ mod online {
                         "scheme":input.to_text("ss4-origin","verified E34 episode start")});
                 }
                 let obs = self.counter.record(&mut stats, &s, arm, w)?;
+                let mut depth = 0;
+                if let Some(old) = self.pending_mix.remove(&e.walk) {
+                    ensure!(arm == 1, "mixed slot changed arm");
+                    if old.generation != e.generation {
+                        stats.mix_interrupted += 1;
+                    } else {
+                        depth = old.depth;
+                        if obs.cert.is_none() {
+                            stats.mix_unresolved += 1;
+                        } else if old.class == obs.id {
+                            stats.mix_same += 1;
+                        } else {
+                            stats.mix_different += 1;
+                        }
+                    }
+                }
                 let a = match arm {
                     0 => &mut stats.control,
                     1 => &mut stats.redirect,
@@ -410,7 +449,7 @@ mod online {
                 let mut retained_id = None;
                 let mut skip = None;
                 let mut probe = Value::Null;
-                if obs.cert.is_some() {
+                if let Some(cert) = obs.cert {
                     d.pivot33 += 1;
                     if arm == 1 {
                         if e.parked_best() <= 32 && self.retained.is_none() {
@@ -423,7 +462,38 @@ mod online {
                                 stats.detached_best = id;
                                 retained_id = Some(id);
                             }
-                            let (src, t, s2) = self.replacement(e.walk, starts, &mut stats)?;
+                            let mut proposal = None;
+                            if let Some(rng) = &mut self.mix_rng {
+                                if !self.priority.iter().any(|(w, _, _)| *w != e.walk) {
+                                    if depth >= MIX_LIMIT {
+                                        stats.mix_capped += 1;
+                                    } else {
+                                        proposal = crate::ss4_mix::propose(&s, cert, rng)?;
+                                        stats.mix_no_candidate += proposal.is_none() as u64;
+                                    }
+                                }
+                            }
+                            let (s2, action) = if let Some((cand, path)) = proposal {
+                                stats.mixed += 1;
+                                stats.redirected34 += 1;
+                                self.pending_mix.insert(
+                                    e.walk,
+                                    PendingMix {
+                                        generation: e.generation.wrapping_add(1),
+                                        class: obs.id,
+                                        depth: depth + 1,
+                                    },
+                                );
+                                let action = json!({"source_walk":e.walk,"source_step":e.step,"length":34,
+                                    "mix":path,"depth":depth+1,"launch_end":base+steps,
+                                    "scheme":cand.to_text("ss4-mix","verified E34 after pivot expansion")});
+                                (cand, action)
+                            } else {
+                                let (src, t, cand) =
+                                    self.replacement(e.walk, starts, &mut stats)?;
+                                let action = json!({"source_walk":(src!=u32::MAX).then_some(src),"source_step":t,"length":cand.rank()});
+                                (cand, action)
+                            };
                             if stream == 1 {
                                 stats.redirected_soft += 1;
                             } else {
@@ -433,9 +503,7 @@ mod online {
                             h.interrupted_bridge += e.parked_bridge() as u64;
                             h.restarted34 += (s2.rank() == 34) as u64;
                             d.host_restarts += 1;
-                            next = Some(
-                                json!({"source_walk":(src!=u32::MAX).then_some(src),"source_step":t,"length":s2.rank()}),
-                            );
+                            next = Some(action);
                             replacements.push((e.walk as i32, s2));
                         }
                     }
@@ -476,6 +544,15 @@ mod online {
                     && stats.redirected_soft + stats.redirected_preserve
                         == stats.redirected34 + stats.reseeded + stats.promoted,
                 "unbalanced redirect actions"
+            );
+            ensure!(
+                stats.mixed
+                    == self.pending_mix.len() as u64
+                        + stats.mix_same
+                        + stats.mix_different
+                        + stats.mix_unresolved
+                        + stats.mix_interrupted,
+                "unbalanced pivot outcomes"
             );
             // Fail closed on I/O errors, before any device anchor is changed.
             if stats.detached_best != before {

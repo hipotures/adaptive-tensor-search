@@ -16,6 +16,8 @@ mod slp;
 mod slp_q;
 mod ss4_policy;
 mod ss4_discovery;
+#[cfg(any(test, feature = "gpu"))]
+mod ss4_mix;
 mod ss4_route;
 mod telemetry;
 mod trap_report;
@@ -769,6 +771,7 @@ mod publication_cli_tests{
         assert!(!budget.ss4.ss4_route_c32);
         assert!(!budget.ss4.ss4_detach_best);
         assert!(!budget.ss4.ss4_trace_origins);
+        assert!(!budget.ss4.ss4_pivot_mix);
         let mut config = budget.ss4.clone();
         config.ss4_escape = true;
         config.ss4_trace_origins = true;
@@ -777,6 +780,10 @@ mod publication_cli_tests{
         config.ss4_detach_best = true;
         assert!(config.validate().is_err());
         config.ss4_route_c32 = true;
+        config.validate().unwrap();
+        config.ss4_pivot_mix = true;
+        assert!(config.validate().is_err());
+        config.ss4_trace_origins = true;
         config.validate().unwrap();
         assert!(budget.run_dir.is_none());
         assert_eq!(budget.static_arm(),core::portfolio()[0]);

@@ -386,7 +386,7 @@ pub fn extend(d: &mut Value) {
 
 /// Only enabled for the comparison. A snapshot holds every epoch, even
 /// when Visualis receives a coarser series of immutable measurements.
-pub fn extend_routing(d: &mut Value, trace_origins: bool) {
+pub fn extend_routing(d: &mut Value, trace_origins: bool, mix: bool) {
     let mut dims = vec![
         json!({"id":"time","label":"Time","type":"time"}),
         json!({"id":"elapsed_s","label":"Elapsed","type":"number","unit":"s","min":0}),
@@ -409,6 +409,13 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool) {
         ("soft_redirects", "Soft redirects"),
         ("preserve_redirects", "Preserve redirects"),
         ("linked34", "Verified E34 origins"),
+        ("mixed", "Pivot expansions"),
+        ("mix_none", "No eligible expansion"),
+        ("mix_cap", "Chain limit"),
+        ("mix_same", "Same class"),
+        ("mix_different", "Different known class"),
+        ("mix_unresolved", "Unresolved"),
+        ("mix_interrupted", "Changed generation"),
         ("origin_flip", "Flip"),
         ("origin_group", "Group"),
         ("origin_plus", "Plus"),
@@ -472,7 +479,10 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool) {
             "Local best at confirmed returns",
             "Events",
             "Each saved witness was verified before replacing the local restart anchor. Repeated witnesses are counted per redirect.",
-            vec![("blocked", "Blocked by best"), ("detached", "Saved before redirect")],
+            vec![
+                ("blocked", "Blocked by best"),
+                ("detached", "Saved before redirect"),
+            ],
         ),
         (
             "e33-streams",
@@ -482,6 +492,29 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool) {
             vec![
                 ("soft_redirects", "Soft"),
                 ("preserve_redirects", "Preserve"),
+            ],
+        ),
+        (
+            "mix-actions",
+            "Pivot expansion and fallback",
+            "Actions",
+            "A pivot term is mixed with two isolated terms. Revert to the usual donor after eight consecutive expansions or when no candidate passes the local screen.",
+            vec![
+                ("mixed", "Mixed E34"),
+                ("mix_none", "No candidate"),
+                ("mix_cap", "Chain limit"),
+            ],
+        ),
+        (
+            "mix-outcomes",
+            "Next E33 arrival after expansion",
+            "Arrivals",
+            "Only the next E33 on the same slot is counted. A generation change prevents attribution. Slots without a subsequent arrival are pending.",
+            vec![
+                ("mix_same", "Same class"),
+                ("mix_different", "Different known class"),
+                ("mix_unresolved", "Unresolved"),
+                ("mix_interrupted", "Generation changed"),
             ],
         ),
         (
@@ -516,12 +549,15 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool) {
             "Actions",
             "Treatment only. Known returns fund new continuations of unresolved classes when available.",
             vec![
-                ("to34", "Other E34 parent"),
+                ("to34", "E34 restart"),
                 ("fresh", "Fresh bridge"),
                 ("promoted", "Unresolved continuation"),
             ],
         ),
     ] {
+        if !mix && id.starts_with("mix-") {
+            continue;
+        }
         if !trace_origins && matches!(id, "e33-origins" | "e33-lags") {
             continue;
         }
@@ -551,6 +587,11 @@ pub fn extend_routing(d: &mut Value, trace_origins: bool) {
            {"title":"Walker routing","columns":2,"widgets":["e33-entries","e33-actions"]}
         ]
     }));
+    if mix {
+        d["layout"][0]["panels"].as_array_mut().unwrap().insert(
+            2,json!({"title":"Redirect · pivot expansion","columns":2,"widgets":["mix-actions","mix-outcomes"]})
+        );
+    }
     if trace_origins {
         d["layout"][0]["panels"].as_array_mut().unwrap().insert(
             2,
@@ -763,7 +804,7 @@ mod tests {
             "pending":3,"censored":4,"stream":"preserve","walkers":1536,"active":30,
             "enter34":4,"down33":1,"down32":0,"down_target":0,"lost34":0,"up34":1,"reset34":1,
             "rejected":9,"injected":10,"continuous100":2,"lost_bridge":1,"reloaded":1,"hard_violations":0}));
-        extend_routing(&mut def, true);
+        extend_routing(&mut def, true, true);
         mv_protocol::validate_definition(&def).unwrap();
         let stats = pol.discovery.routing.get_or_insert_with(Default::default);
         stats.snapshot(0.0);
@@ -771,6 +812,8 @@ mod tests {
         stats.redirect.classes = 3;
         stats.classes = 5;
         stats.detached_best = 3;
+        stats.mixed=2;
+        stats.mix_different=1;
         stats.origins34[2] = 2;
         stats.origin_ops[3] = 2;
         stats.origin_lags[2] = 2;
@@ -785,6 +828,8 @@ mod tests {
         assert_eq!(ds["ss4-classes-v1"][1]["linked34"], 2);
         assert_eq!(ds["ss4-classes-v1"][1]["origin_bridge"], 2);
         assert_eq!(ds["ss4-classes-v1"][1]["lag256"], 2);
+        assert_eq!(ds["ss4-classes-v1"][1]["mixed"],2);
+        assert_eq!(ds["ss4-classes-v1"][1]["mix_different"],1);
         let m = json!({
             "protocol_version": 1,
             "experiment_id": "ss4-trap-test",

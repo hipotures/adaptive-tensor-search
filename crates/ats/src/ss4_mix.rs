@@ -1,0 +1,224 @@
+//! Treatment-only escape from a certified inverse pivot. A candidate is a
+//! verified factorization, never evidence of a rank improvement on its own.
+use crate::ss4_discovery::{reduce_slice, verify};
+use crate::ss4_policy::ORBIT_LUT;
+use anyhow::{Result, ensure};
+use fmm::scheme::{Scheme, Term};
+use rand::{Rng, seq::SliceRandom};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Move {
+    pub expand: [usize; 4],
+    pub mix: [usize; 4],
+    pub turn: [usize; 4],
+}
+fn elliptic(ts: &[Term]) -> bool {
+    ts.iter().any(|t| {
+        t[..2]
+            .iter()
+            .any(|&v| matches!(ORBIT_LUT[v as usize], 3 | 6))
+    })
+}
+// x_P becomes x_P+y_P, y_R becomes y_R+x_R. The cross terms cancel
+// against the new term y_P (x_Q+y_Q) x_R over F2.
+fn expand(ts: &mut Vec<Term>, [i, j, p, q]: [usize; 4]) {
+    let r = 3 - p - q;
+    let mut mid = ts[i];
+    mid[p] = ts[j][p];
+    mid[q] ^= ts[j][q];
+    ts[i][p] ^= ts[j][p];
+    ts[j][r] ^= ts[i][r];
+    ts.push(mid);
+}
+fn flip(ts: &mut [Term], [i, j, d, p]: [usize; 4]) {
+    let q = 3 - d - p;
+    debug_assert_eq!(ts[i][d], ts[j][d]);
+    ts[i][p] ^= ts[j][p];
+    ts[j][q] ^= ts[i][q];
+}
+fn paired(a: Term, b: Term) -> bool {
+    (a[0] == b[0]) as u8 + (a[1] == b[1]) as u8 + (a[2] == b[2]) as u8 >= 2
+}
+fn settled(ts: &[Term]) -> bool {
+    ts.iter()
+        .enumerate()
+        .all(|(i, &t)| !t.contains(&0) && !ts[..i].iter().any(|&u| paired(t, u)))
+}
+// Enumerate both distinct F2 flips for each shared axis of each pair.
+fn any_flip(ts: &[Term], mut visit: impl FnMut([usize; 4]) -> bool) -> bool {
+    for i in 0..ts.len() {
+        for j in 0..i {
+            for d in 0..3 {
+                if ts[i][d] == ts[j][d]
+                    && (visit([i, j, d, (d + 1) % 3]) || visit([i, j, d, (d + 2) % 3]))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+fn immediate(ts: &[Term]) -> bool {
+    // ts is already settled, so at most the two changed terms can start a merge.
+    any_flip(ts, |[i, j, d, p]| {
+        let q = 3 - d - p;
+        let (mut a, mut b) = (ts[i], ts[j]);
+        a[p] ^= b[p];
+        b[q] ^= a[q];
+        a[p] == 0
+            || b[q] == 0
+            || paired(a, b)
+            || ts
+                .iter()
+                .enumerate()
+                .any(|(k, &t)| k != i && k != j && (paired(t, a) || paired(t, b)))
+    })
+}
+fn short_exit(ts: &[Term]) -> bool {
+    if immediate(ts) || reduce_slice(ts).is_some() {
+        return true;
+    }
+    let mut next = ts.to_vec();
+    any_flip(ts, |m| {
+        flip(&mut next, m);
+        let reduced = immediate(&next);
+        flip(&mut next, m);
+        reduced
+    })
+}
+pub fn propose(
+    s: &Scheme,
+    [_, a, b, c]: [usize; 4],
+    rng: &mut impl Rng,
+) -> Result<Option<(Scheme, Move)>> {
+    let ts = &s.terms;
+    let tri = [a, b, c];
+    ensure!(
+        ts.len() == 33 && tri.iter().all(|&i| i < 33),
+        "invalid pivot expansion"
+    );
+    let frozen: Vec<_> = (0..33)
+        .filter(|&i| {
+            !tri.contains(&i)
+                && !ts
+                    .iter()
+                    .enumerate()
+                    .any(|(j, y)| j != i && (0..3).any(|d| ts[i][d] == y[d]))
+        })
+        .collect();
+    // Require a new XOR to touch a second previously isolated term. Skip
+    // reductions entirely: this proposal only constructs new E34 starts.
+    let mut moves = Vec::new();
+    for x in tri {
+        for &y in &frozen {
+            for (i, j) in [(x, y), (y, x)] {
+                for p in 0..3 {
+                    for q in [(p + 1) % 3, (p + 2) % 3] {
+                        let r = 3 - p - q;
+                        for &k in &frozen {
+                            if k == y {
+                                continue;
+                            }
+                            for (u, d) in [(i, p), (j, r), (33, q)] {
+                                if ts[k][d] == (ts[i][d] ^ ts[j][d]) {
+                                    for f in [(d + 1) % 3, (d + 2) % 3] {
+                                        moves.push(([i, j, p, q], [u, k, d, f]));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    moves.shuffle(rng);
+    for (plus, mix) in moves.into_iter().take(128) {
+        let mut candidate = s.clone();
+        let z = &mut candidate.terms;
+        expand(z, plus);
+        if !settled(z) || !elliptic(z) {
+            continue;
+        }
+        flip(z, mix);
+        if !settled(z) || !elliptic(z) || immediate(z) {
+            continue;
+        }
+        let mut turns = Vec::new();
+        any_flip(z, |m| {
+            if [plus[0], plus[1], 33, mix[1]]
+                .iter()
+                .any(|k| m[0] == *k || m[1] == *k)
+            {
+                turns.push(m);
+            }
+            false
+        });
+        turns.shuffle(rng);
+        for turn in turns {
+            flip(z, turn);
+            if elliptic(z) && settled(z) && !short_exit(z) {
+                verify(&candidate)?;
+                return Ok(Some((
+                    candidate,
+                    Move {
+                        expand: plus,
+                        mix,
+                        turn,
+                    },
+                )));
+            }
+            flip(z, turn);
+        }
+    }
+    Ok(None)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ss4_discovery::classify;
+    use crate::ss4_policy::{ELLIPTIC_VECS, apply_tau, canon_c32_scheme};
+    use rand::{SeedableRng, rngs::StdRng};
+    #[test]
+    fn replay_mixed_pivot_and_exhaust_two_flip_neighborhood() -> Result<()> {
+        let mut s = canon_c32_scheme();
+        let [_, b, x] = s.terms[6];
+        let j = (7..32).find(|&j| s.terms[j][1] == b).unwrap();
+        let y = s.terms[j][2];
+        let v = u128::from(ELLIPTIC_VECS[0]);
+        s.terms[6][0] ^= v;
+        s.terms[j][0] ^= v;
+        s.terms.push([v, b, x ^ y]);
+        let mut rng = StdRng::seed_from_u64(20261230);
+        for start in [&s, &apply_tau(&s)] {
+            let cert = classify(start)?.1.unwrap();
+            let (out, m) = propose(start, cert, &mut rng)?.unwrap();
+            let mut work = start.clone();
+            expand(&mut work.terms, m.expand);
+            verify(&work)?;
+            assert!(immediate(&work.terms));
+            for step in [m.mix, m.turn] {
+                flip(&mut work.terms, step);
+                verify(&work)?;
+            }
+            assert_eq!(out.terms, work.terms);
+            assert_eq!(out.rank(), 34);
+            assert!(elliptic(&out.terms));
+            any_flip(&out.terms, |a| {
+                let mut t = out.terms.clone();
+                flip(&mut t, a);
+                assert!(settled(&t));
+                any_flip(&t, |b| {
+                    let mut u = t.clone();
+                    flip(&mut u, b);
+                    assert!(settled(&u));
+                    false
+                });
+                false
+            });
+        }
+        Ok(())
+    }
+}

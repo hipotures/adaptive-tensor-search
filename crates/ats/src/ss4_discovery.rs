@@ -143,7 +143,7 @@ fn basis(terms: &[Term], d: usize) -> Vec<u128> {
 /// Exact local reduction for a slice with one common factor. Each dependent
 /// column Y_j is expressed in previous pivot columns. Distribute Z_j over
 /// those columns by XOR, then remove the dependent summand.
-fn reduce_slice(terms: &[Term]) -> Option<Vec<Term>> {
+pub(crate) fn reduce_slice(terms: &[Term]) -> Option<Vec<Term>> {
     for d in 0..3 {
         for i in 0..terms.len() {
             if terms[..i].iter().any(|t| t[d] == terms[i][d]) {

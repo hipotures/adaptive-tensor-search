@@ -320,6 +320,7 @@ pub fn run_ss4_escape_trial(
             seed,
             &dir,
             b.ss4.ss4_detach_best,
+            b.ss4.ss4_pivot_mix,
         )?)
     } else {
         None
@@ -1354,7 +1355,7 @@ mod gpu_parity_tests {
         let mut gpu = GpuSs4Search::new_multi(&starts, p).map_err(anyhow::Error::msg)?;
         let tmp = std::env::temp_dir().join(format!("ss4-route-{}", telemetry::id()));
         fs::create_dir(&tmp)?;
-        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp, false)?;
+        let mut router = Router::new(Split::new(0, 1024, 1024, 2)?, p.seed, &tmp, false, false)?;
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
@@ -1502,7 +1503,8 @@ mod gpu_parity_tests {
             preserve_walks: 512,
             trap_stall_steps: 0,
             elliptic_protect_steps: 0,
-            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE | SS4_FLAG_ROUTE_C32
+            ss4_flags: SS4_FLAG_ELLIPTIC_PRESERVE
+                | SS4_FLAG_ROUTE_C32
                 | fmm::ss4_gpu::SS4_FLAG_TRACE_ORIGINS,
             plateau: 0,
             seed: 20261230,
@@ -1518,7 +1520,7 @@ mod gpu_parity_tests {
         gpu.replace_walks(&live, false).unwrap();
         let mut d = crate::ss4_discovery::Discovery::default();
         d.routing = Some(Default::default());
-        let mut router = Router::new(split, p.seed, &tmp, true)?;
+        let mut router = Router::new(split, p.seed, &tmp, true, true)?;
         let mut log = fs::File::create_new(tmp.join("events.jsonl"))?;
         let initial = gpu.eval_metrics(false).unwrap();
         record_starts(&mut d, &initial, 0, 512);
@@ -1573,6 +1575,18 @@ mod gpu_parity_tests {
         assert_eq!(stats.redirected_soft, routed[1]);
         assert_eq!(stats.redirected_preserve, routed[2]);
         assert_eq!(stats.detached_best, stats.redirect.returns);
+        assert!(stats.mixed > 0);
+        assert_eq!(stats.mixed + stats.mix_no_candidate, stats.redirect.returns);
+        for line in fs::read_to_string(tmp.join("events.jsonl"))?.lines() {
+            let row: Value = serde_json::from_str(line)?;
+            if row["redirect"]["mix"].is_object() {
+                assert_eq!(row["arm"], "redirect");
+                let w = row["walk"].as_i64().unwrap() as i32;
+                let saved = Scheme::parse(row["redirect"]["scheme"].as_str().unwrap()).unwrap();
+                assert_eq!(saved.rank(), 34);
+                assert_eq!(saved.terms, gpu.current_scheme(w).unwrap().terms);
+            }
+        }
         assert_eq!(stats.protected_best, 0);
         let mut harvest = Vec::new();
         router.drain_retained(&mut harvest);
