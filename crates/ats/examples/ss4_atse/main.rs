@@ -14,6 +14,7 @@ mod evolution;
 mod gpu;
 mod monitor;
 mod policy;
+mod repeated;
 #[path = "../common/ss4.rs"]
 mod ss4;
 use evolution::{Archive, Outcome, CONTROL};
@@ -31,7 +32,7 @@ enum Backend {
     Gpu,
 }
 
-#[derive(Parser)]
+#[derive(Parser, Clone)]
 struct Args {
     /// Fresh directory for the data, archive, witnesses and frozen champion.
     out: PathBuf,
@@ -43,6 +44,9 @@ struct Args {
     /// Save a private Visualis fixture under OUT (CPU only).
     #[arg(long)]
     fixture: bool,
+    /// Repeat the whole paired experiment on fresh starts for this many seconds.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=86400))]
+    seconds: Option<u32>,
 }
 
 fn params(g: Genome) -> WalkParams {
@@ -60,6 +64,34 @@ struct Group {
     continuation: u64,
 }
 
+fn source_batch(origin: &Scheme, base: u64, lengths: [usize; 2]) -> Vec<[Option<Scheme>; 2]> {
+    let mut hits = vec![[None, None]; 48];
+    std::thread::scope(|scope| {
+        for (i, chunk) in hits.chunks_mut(4).enumerate() {
+            scope.spawn(move || {
+                for (j, out) in chunk.iter_mut().enumerate() {
+                    let mut w = Walker::new(origin, base + (4 * i + j) as u64);
+                    let mut best = origin.terms.clone();
+                    w.run(
+                        100_000,
+                        &params(CONTROL),
+                        &mut best,
+                        lengths[0].min(lengths[1]),
+                        |terms| {
+                            if let Some(k) = lengths.iter().position(|&n| n == terms.len()) {
+                                let mut x = origin.clone();
+                                x.terms = terms.to_vec();
+                                out[k] = Some(x);
+                            }
+                        },
+                    );
+                }
+            });
+        }
+    });
+    hits
+}
+
 // Disjoint source walks for every start. No prior winners or model scores.
 fn panel(
     base: u64,
@@ -70,22 +102,23 @@ fn panel(
     let origin = ss4::edge_start(Format::parse("ss4").map_err(anyhow::Error::msg)?);
     let mut serial = 0u64;
     let mut result = Vec::new();
+    let mut buffer = Vec::new().into_iter();
     for i in 0..count {
         let mut starts = Vec::new();
         let mut seeds = Vec::new();
         while starts.len() < 4 {
             ensure!(serial < 1000, "too few distinct starts");
+            if buffer.len() == 0 {
+                // Source walks are independent. Record both first hits, then
+                // consume in seed order exactly as in the serial sampler.
+                buffer = source_batch(&origin, base + serial, lengths).into_iter();
+            }
             let seed = base + serial;
             serial += 1;
-            let mut w = Walker::new(&origin, seed);
-            let mut best = w.terms.clone();
-            let target = lengths[i % 2];
-            w.run(100_000, &params(CONTROL), &mut best, target, |_| {});
-            if best.len() != target {
+            let mut hits = buffer.next().unwrap();
+            let Some(x) = hits[i % 2].take() else {
                 continue;
-            }
-            let mut x = origin.clone();
-            x.terms = best;
+            };
             x.verify().map_err(anyhow::Error::msg)?;
             if seen.insert(x.fingerprint()) {
                 seeds.push(seed);
@@ -136,10 +169,8 @@ impl Outcome {
                 x.fingerprint()
             ));
             if !path.try_exists()? {
-                fs::File::create_new(path)?.write_all(
-                    x.to_text("ss4", &format!("ATS-E {backend} smoke, F2"))
-                        .as_bytes(),
-                )?;
+                fs::File::create_new(path)?
+                    .write_all(x.to_text("ss4", &format!("ATS-E {backend}, F2")).as_bytes())?;
             }
         }
         self.groups += 1;
@@ -219,6 +250,10 @@ fn main() -> Result<()> {
         !gpu || std::env::var("A2_RUN_ID").is_ok(),
         "GPU requires a Visualis-enabled Agent Angel run"
     );
+    ensure!(
+        gpu || args.fixture || args.seconds.is_none(),
+        "timed runs require GPU or an offline fixture"
+    );
     fs::create_dir(&args.out).context("use a new output directory")?;
     let mut monitor = monitor::Monitor::new(&args)?;
     let result = monitor.start(gpu).and_then(|_| run(&args, &mut monitor));
@@ -242,24 +277,19 @@ fn main() -> Result<()> {
 }
 
 fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
-    let is_gpu = args.backend == Backend::Gpu;
-    let check_stop = || -> Result<()> {
-        ensure!(!is_gpu || !stopped(), "interrupted by Agent Angel");
-        Ok(())
-    };
-    check_stop()?;
-    let base = u64::from(args.seed) << 32;
-    let mut rng = StdRng::seed_from_u64(base);
     let mut seen = BTreeSet::new();
-    let mut archive = Archive::default();
-    let mut history = fs::File::create_new(args.out.join("train.jsonl"))?;
-    let mut tried = Vec::new();
-    let train = panel(base, [38, 37], 8, &mut seen)?;
     #[cfg(feature = "atse-gpu")]
-    let mut device = if is_gpu {
-        check_stop()?;
+    let mut device = if args.backend == Backend::Gpu {
+        ensure!(!stopped(), "interrupted by Agent Angel");
         let mut dev = gpu::Device::open()?;
-        let preflight = dev.parity(&train)?;
+        // Use the known parity fixture once, outside the timed comparison.
+        let seed = if args.seconds.is_some() {
+            51001
+        } else {
+            args.seed
+        };
+        let sources = panel(u64::from(seed) << 32, [38, 37], 8, &mut BTreeSet::new())?;
+        let preflight = dev.parity(&sources)?;
         fs::write(
             args.out.join("parity.json"),
             serde_json::to_vec_pretty(&preflight)?,
@@ -268,6 +298,74 @@ fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
     } else {
         None
     };
+    let start = Instant::now();
+    let mut run_round = |config: &Args, monitor: &mut monitor::Monitor| {
+        round(
+            config,
+            monitor,
+            start,
+            &mut seen,
+            #[cfg(feature = "atse-gpu")]
+            device.as_mut(),
+        )
+    };
+    let Some(seconds) = args.seconds else {
+        return run_round(args, monitor).map(|_| ());
+    };
+    let mut rounds = 0u32;
+    let mut journal = fs::File::create_new(args.out.join("rounds.jsonl"))?;
+    while start.elapsed().as_secs() < u64::from(seconds) {
+        let config = Args {
+            out: args.out.join(format!("round-{rounds:05}")),
+            seed: args
+                .seed
+                .checked_add(rounds)
+                .context("exhausted round seeds")?,
+            ..args.clone()
+        };
+        fs::create_dir(&config.out)?;
+        let complete = run_round(&config, monitor)?;
+        let elapsed = start.elapsed().as_secs_f64();
+        writeln!(
+            journal,
+            "{}",
+            json!({"round":rounds,"seed":config.seed,"elapsed_s":elapsed,"complete":complete})
+        )?;
+        if !complete {
+            break;
+        }
+        rounds += 1;
+        monitor.paired(elapsed)?;
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let summary = monitor.totals(elapsed, rounds)?;
+    fs::write(
+        args.out.join("summary.json"),
+        serde_json::to_vec_pretty(&summary)?,
+    )?;
+    ensure!(rounds > 0, "time budget too short for a complete round");
+    Ok(())
+}
+
+fn round(
+    args: &Args,
+    monitor: &mut monitor::Monitor,
+    start: Instant,
+    seen: &mut BTreeSet<u64>,
+    #[cfg(feature = "atse-gpu")] mut device: Option<&mut gpu::Device>,
+) -> Result<bool> {
+    let is_gpu = args.backend == Backend::Gpu;
+    let check_stop = || -> Result<()> {
+        ensure!(!is_gpu || !stopped(), "interrupted by Agent Angel");
+        Ok(())
+    };
+    check_stop()?;
+    let base = u64::from(args.seed) << 32;
+    let mut rng = StdRng::seed_from_u64(base);
+    let mut archive = Archive::default();
+    let mut history = fs::File::create_new(args.out.join("train.jsonl"))?;
+    let mut tried = Vec::new();
+    let train = panel(base, [38, 37], 8, seen)?;
     #[cfg_attr(not(feature = "atse-gpu"), allow(unused_mut))]
     let mut evaluate = |g: Genome, groups: &[Group], ticks: u32| -> Result<Trial> {
         check_stop()?;
@@ -340,6 +438,13 @@ fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
         }
         ensure!(batch.len() == POPULATION, "mutation space exhausted");
         for (g, parents) in batch.drain(..) {
+            // Stop between candidates. Once testing starts, finish the matched pair.
+            if args
+                .seconds
+                .is_some_and(|s| start.elapsed().as_secs() >= u64::from(s))
+            {
+                return Ok(false);
+            }
             let trial = evaluate(g, &train, TRAIN_TICKS)?;
             tried.push(g);
             let mut row = trial.record(g);
@@ -362,7 +467,19 @@ fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
     fs::write(&frozen, serde_json::to_vec_pretty(&champion)?)?;
     let reloaded: Genome = serde_json::from_slice(&fs::read(frozen)?)?;
     ensure!(reloaded == champion, "champion round trip");
-    let test = panel(base + (1 << 20), [36, 35], 16, &mut seen)?;
+    if args
+        .seconds
+        .is_some_and(|s| start.elapsed().as_secs() >= u64::from(s))
+    {
+        return Ok(false);
+    }
+    let test = panel(base + (1 << 20), [36, 35], 16, seen)?;
+    if args
+        .seconds
+        .is_some_and(|s| start.elapsed().as_secs() >= u64::from(s))
+    {
+        return Ok(false);
+    }
     let mut held = Vec::new();
     for (name, g) in [("control", CONTROL), ("evolved", reloaded)] {
         let trial = evaluate(g, &test, TEST_TICKS)?;
@@ -399,7 +516,7 @@ fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
             .collect::<Vec<_>>()
     };
     let summary = json!({
-        "mode": if is_gpu {"gpu-smoke"} else {"cpu-smoke"}, "seed": args.seed, "chunk": CHUNK,
+        "mode": match (is_gpu,args.seconds.is_some()){ (true,true)=>"gpu-round",(false,true)=>"fixture-round",(true,false)=>"gpu-smoke",_=>"cpu-smoke"}, "seed": args.seed, "chunk": CHUNK,
         "generations": GENERATIONS, "population": POPULATION,
         "train_ticks": TRAIN_TICKS, "test_ticks": TEST_TICKS,
         "train": sources(&train), "test": sources(&test),
@@ -409,7 +526,7 @@ fn run(args: &Args, monitor: &mut monitor::Monitor) -> Result<()> {
         args.out.join("summary.json"),
         serde_json::to_vec_pretty(&summary)?,
     )?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

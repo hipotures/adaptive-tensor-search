@@ -5,12 +5,12 @@ use serde_json::Value;
 #[path = "../common/visualis.rs"]
 mod visualis;
 
-fn integer(id: &str, title: &str, nullable: bool) -> Value {
+pub(super) fn integer(id: &str, title: &str, nullable: bool) -> Value {
     json!({"id":id,"label":title,"type":"integer","domain":"discrete","min":0,
         "quantization":1,"nullable":nullable})
 }
 
-fn line(id: &str, title: &str, unit: &str, keys: &[(&str, &str)]) -> Value {
+pub(super) fn line(id: &str, title: &str, unit: &str, keys: &[(&str, &str)]) -> Value {
     let series = keys
         .iter()
         .map(|(key, label)| {
@@ -117,6 +117,7 @@ fn definition(id: &str, session: &str, gpu: bool) -> Result<Value> {
 pub struct Monitor {
     live: Option<visualis::Live>,
     progress: Value,
+    stats: Option<repeated::Stats>,
     arms: [Option<Vec<usize>>; 2],
 }
 
@@ -142,17 +143,26 @@ impl Monitor {
         } else {
             return Ok(Self::default());
         };
+        let d = if let Some(seconds) = args.seconds {
+            repeated::definition(d, seconds, gpu)?
+        } else {
+            d
+        };
         let live = visualis::Live::new(&spool, d)?;
         let progress = json!({"phase":"Ready","index":0,"groups":0,"best":null,"minimum":null,
             "prior":32,"target":31,"cells":0,"copies":null,"device":null,"wall":null});
         Ok(Self {
             live: Some(live),
+            stats: args.seconds.map(|_| repeated::Stats::default()),
             progress,
             ..Self::default()
         })
     }
 
     fn datasets(&self) -> Value {
+        if let Some(stats) = &self.stats {
+            return stats.datasets(self.progress.clone());
+        }
         let mut d = json!({"progress":[self.progress]});
         for (i, start) in [36, 35].into_iter().enumerate() {
             let rows = (31..start)
@@ -201,7 +211,40 @@ impl Monitor {
         self.progress = json!({"phase":phase,"index":self.progress["index"].as_u64().unwrap()+1,
             "cells":cells,"groups":o.groups,"minimum":minimum,"best":best,"copies":o.copies,
             "device":t.device.and_then(speed),"wall":speed(t.wall),"target":31,"prior":32});
+        if let Some(stats) = &mut self.stats {
+            stats.account(phase, t);
+            return Ok(());
+        }
         live.emit(self.datasets(), "running")
+    }
+
+    pub fn paired(&mut self, elapsed: f64) -> Result<()> {
+        let s = self.stats.as_mut().context("missing paired counters")?;
+        let [a, b] = std::mem::take(&mut self.arms);
+        s.pair(
+            &a.context("missing control")?,
+            &b.context("missing evolved")?,
+            elapsed,
+        )?;
+        if s.rounds == 1 || elapsed - s.last_sample >= 5. {
+            s.last_sample = elapsed;
+            self.progress["phase"] = json!("Evolution + paired tests");
+            self.live
+                .as_ref()
+                .unwrap()
+                .emit(self.datasets(), "running")?;
+        }
+        Ok(())
+    }
+
+    pub fn totals(&mut self, elapsed: f64, rounds: u32) -> Result<Value> {
+        let s = self.stats.as_mut().context("missing paired counters")?;
+        ensure!(s.rounds == rounds, "inconsistent round counts");
+        s.elapsed = elapsed;
+        Ok(
+            json!({"stats":s,"arms":["control","evolved"],"starts":[36,35],
+            "thresholds":[31,32,33,34,35],"all_panels":self.progress["index"],"best":self.progress["best"]}),
+        )
     }
 
     pub fn finish(&mut self, status: &str) -> Result<()> {
