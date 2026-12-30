@@ -83,6 +83,7 @@ extern "C" const char* atse_run(Module* m, Handle* h, const void* genomes,
     totals[0] += c.flips;
     totals[1] += c.misses;
     totals[2] += c.plus;
+    totals[3] += c.groups;
   }
   return nullptr;
 }

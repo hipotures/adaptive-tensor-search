@@ -9,6 +9,29 @@ const GROUPS: usize = 256;
 const CAPACITY: u32 = TEST_TICKS;
 const _: () = assert!(TRAIN_TICKS <= CAPACITY);
 const FLAGS: u32 = 199791;
+// With kGroupReduce and without kAllSlotGroup a successful group_reduce
+// exits the probe loop before either flips or misses is incremented.
+// kAllSlotGroup would allow an extra group probe during a plus burst.
+const _: () = assert!(FLAGS & 2 != 0 && FLAGS & (1 << 23) == 0);
+
+fn checked_outcome(totals: [u64; 4], expected: u64) -> Result<Outcome> {
+    let [flips, misses, plus, groups] = totals;
+    let steps = flips
+        .checked_add(misses)
+        .and_then(|v| v.checked_add(groups))
+        .context("CUDA counter overflow")?;
+    ensure!(
+        steps == expected,
+        "CUDA step mismatch: {steps} expected {expected}, flips={flips}, misses={misses}, group_reductions={groups}, plus={plus}"
+    );
+    Ok(Outcome {
+        steps,
+        flips,
+        plus,
+        group_reductions: Some(groups),
+        ..Default::default()
+    })
+}
 const IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atse_plan.cubin"));
 #[repr(align(16))]
 struct Image([u8; IMAGE.len()]);
@@ -104,7 +127,7 @@ impl Device {
         ensure!(groups > 0 && groups <= GROUPS && ticks > 0 && ticks <= CAPACITY);
         let genomes = vec![g; groups];
         let mut log = vec![0u32; groups * ticks as usize];
-        let mut totals = [0u64; 3];
+        let mut totals = [0u64; 4];
         let mut ms = 0f32;
         let mask = if g.copies == 0 {
             u32::MAX
@@ -127,29 +150,14 @@ impl Device {
                 &mut ms,
             )
         })?;
-        let [flips, misses, plus] = totals;
-        let steps = flips + misses;
-        ensure!(
-            steps == gpu.walks as u64 * CHUNK * u64::from(ticks),
-            "incomplete CUDA panel"
-        );
+        let mut outcome = checked_outcome(totals, gpu.walks as u64 * CHUNK * u64::from(ticks))?;
         let used = (1..ticks).filter(|t| t & mask == 0).count() * groups;
         log.truncate(used);
-        let copies = log
+        outcome.copies = log
             .iter()
             .map(|&v| u64::from(v != 0) + u64::from(v > 255))
             .sum();
-        Ok((
-            Outcome {
-                steps,
-                flips,
-                plus,
-                copies,
-                ..Default::default()
-            },
-            f64::from(ms) * 0.001,
-            log,
-        ))
+        Ok((outcome, f64::from(ms) * 0.001, log))
     }
 
     // One deterministic conformance check against the established FMM host API.
@@ -173,9 +181,12 @@ impl Device {
             reference_s += f64::from(step.kernel_ms) * 0.001;
             if tick == ticks {
                 let c = step.counters;
+                let groups = o.group_reductions.context("missing GPU group counter")?;
+                let actual = [o.flips, o.steps - o.flips - groups, o.plus, groups];
+                let expected = [c.flips, c.misses, c.plus, c.groups];
                 ensure!(
-                    (c.flips, c.misses, c.plus) == (o.flips, o.steps - o.flips, o.plus),
-                    "CUDA counters diverged"
+                    actual == expected,
+                    "CUDA counters diverged: {actual:?} expected {expected:?}"
                 );
                 break;
             }
@@ -204,7 +215,7 @@ impl Device {
         }
         Ok(
             json!({"seed":seed,"ticks":ticks,"copies":o.copies,"walks":native.walks,
-            "device_s":device_s,"reference_walk_s":reference_s,"wall_s":start.elapsed().as_secs_f64(),
+            "counters":o,"device_s":device_s,"reference_walk_s":reference_s,"wall_s":start.elapsed().as_secs_f64(),
             "groups_per_candidate":GROUPS,"flags":FLAGS,"build_flags":GpuSearch::build_flags(),
             "kernel_info":native.kernel_info()}),
         )
@@ -242,6 +253,17 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn group_reductions_fill_steps_and_plus_moves_do_not() {
+        let o = checked_outcome([509, 2, 7, 1], 512).unwrap();
+        assert_eq!(o.steps, 512);
+        assert_eq!(o.group_reductions, Some(1));
+        assert_eq!(o.plus, 7);
+        assert!(checked_outcome([509, 2, 7, 0], 512).is_err());
+        assert!(checked_outcome([509, 2, 7, 2], 512).is_err());
+        assert!(checked_outcome([u64::MAX, 0, 0, 1], 512).is_err());
+        assert!(checked_outcome([512, 0, 0, 0], 512).is_ok());
+    }
     #[test]
     fn image_has_both_entries_and_checkpoints_use_the_expected_abi() {
         assert!(CUBIN.0.starts_with(b"\x7fELF"));

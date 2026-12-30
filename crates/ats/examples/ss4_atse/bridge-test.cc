@@ -37,7 +37,13 @@ static cudaError_t launch(const void* kernel, dim3 grid, dim3 block, void** args
 bool fmm_gpu::dispatch_f2(const Handle* h, unsigned long long chunk) {
   assert(!syncs && chunk == 512 && h == expected && copies == plans);
   ++ticks;
-  for (uint32_t i=0;i<h->p.walks;i++) h->counters[i].flips+=chunk;
+  for (uint32_t i=0;i<h->p.walks;i++) {
+    auto& c = h->counters[i];
+    c.flips += chunk - 3;
+    c.misses += 2;
+    ++c.groups;
+    c.plus += 7; // Plus moves do not consume separate loop iterations.
+  }
   return true;
 }
 #define cudaLibraryLoadData(...) cudaSuccess
@@ -70,13 +76,17 @@ int main() {
     h.counters=counters.data();
     std::vector<uint64_t> genomes(n);
     std::vector<uint32_t> log(n*t);
-    uint64_t totals[3]={}; float ms=0;
+    uint64_t totals[4]={}; float ms=0;
     auto run=[&]{return atse_run(m,&h,genomes.data(),n,512,t,mask,log.data(),totals,&ms);};
     h.p.wide=1;
     assert(run() && !ticks);
     h.p.wide=0;
     assert(!run());
-    assert(ticks==int(t) && syncs==1 && totals[0]==n*8*t*512 && ms==1.0f);
+    const uint64_t chunks = n*8*t;
+    assert(ticks==int(t) && syncs==1 && ms==1.0f);
+    assert(totals[0]==chunks*509 && totals[1]==chunks*2);
+    assert(totals[2]==chunks*7 && totals[3]==chunks);
+    assert(totals[0]+totals[1]+totals[3]==chunks*512);
     int j=0;
     for(uint32_t i=1;i<t;++i) if(!(i & mask)) {
       for(uint32_t k=0;k<n;++k) assert(log[j*n+k]==i);

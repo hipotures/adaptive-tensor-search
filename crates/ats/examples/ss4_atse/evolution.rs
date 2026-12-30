@@ -54,6 +54,9 @@ pub struct Outcome {
     pub best_by_group: Vec<usize>,
     pub steps: u64,
     pub flips: u64,
+    // FMM's groups counter counts group reductions, separate from panel groups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_reductions: Option<u64>,
     pub plus: u64,
     pub copies: u64,
 }

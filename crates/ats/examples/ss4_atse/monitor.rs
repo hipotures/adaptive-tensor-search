@@ -25,7 +25,7 @@ fn line(id: &str, title: &str, unit: &str, keys: &[(&str, &str)]) -> Value {
 
 fn definition(id: &str, session: &str, gpu: bool) -> Result<Value> {
     let title = if gpu {
-        "SS4 · ATS-E · Rust CUDA"
+        "SS4 · ATS-E · Rust CUDA · v2.1"
     } else {
         "SS4 · ATS-E · offline CPU fixture"
     };
