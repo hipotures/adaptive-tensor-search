@@ -93,6 +93,44 @@ fn tight_row(plan: &Mixed, map: &[u8], i: usize) -> Option<Value> {
     result["cap17"] = json!(live);
     Some(result)
 }
+// A persistent column can leave a survivor in every outer branch. In each
+// row choose a fresh dual form in its actual compact coordinates. The new
+// cover discharges the row, never the individual cells of the old grid.
+fn alternate_rows(
+    plan: &Mixed,
+    map: &[u8],
+    open: &[usize],
+    proofs: &mut BTreeMap<usize, Value>,
+    expired: impl Fn() -> bool,
+) -> Option<Value> {
+    let cap = plan.target(20)?;
+    let tree = tree();
+    for &i in open {
+        if proofs.contains_key(&i) {
+            continue;
+        }
+        if expired() {
+            return None;
+        }
+        let next = plan.second(i)?;
+        let primary = next.stages()[0].1;
+        let mask = next.alternate_cover(|p, j| {
+            if p.stages()[0].1 == primary {
+                return cut(map[cell(plan, i, j)]);
+            }
+            !expired()
+                && p.child(j)
+                    .is_some_and(|t| tree.inspect(&t, cap).decision == Decision::Excluded)
+        })?;
+        // A timeout must not select a different mask from a full replay.
+        if expired() {
+            return None;
+        }
+        proofs.insert(i, json!({"rule":"alternate","mask":mask,"child_cap":cap}));
+    }
+    Some(json!({"rule":"all_rows"}))
+}
+
 pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
     let first = plan.first()?;
     let mut outer = Capacity::new(&first, 20)?;
@@ -135,10 +173,9 @@ pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Opt
         // for full parent compatibility before paying for tight rows.
         if let Some(v) = span(&outer, true).or_else(|| tight_parent(plan, map, &mut outer, &open)) {
             v
+        } else if open.len() > 16 {
+            alternate_rows(plan, map, &open, &mut proofs, expired)?
         } else {
-            if open.len() > 16 {
-                return None;
-            }
             for &i in &open {
                 if expired() {
                     return None;
@@ -151,7 +188,8 @@ pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Opt
             if open.iter().all(|i| proofs.contains_key(i)) {
                 json!({"rule":"all_rows"})
             } else {
-                span(&outer, true)?
+                span(&outer, true)
+                    .or_else(|| alternate_rows(plan, map, &open, &mut proofs, expired))?
             }
         }
     };
@@ -161,6 +199,38 @@ pub(super) fn parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alternate_rows_cannot_discard_planted_models_or_timeouts() {
+        let mut t = TensorF2::zero([6, 10, 10]);
+        for i in 0..10 {
+            t.toggle([1 << (i % 6), 1 << i, 1 << i]);
+        }
+        let plan = Mixed::fixed(&t, &[(1, 1), (0, 1)]).unwrap();
+        let mut map = vec![6; plan.branches()];
+        map[0] = 9;
+        let mut proofs = BTreeMap::new();
+        assert!(alternate_rows(&plan, &map, &[0], &mut proofs, || false).is_none());
+        assert!(alternate_rows(&plan, &map, &[0], &mut proofs, || true).is_none());
+        assert!(proofs.is_empty());
+    }
+
+    #[test]
+    fn alternate_rows_use_fresh_quotients_and_preserve_grid() {
+        // Even after removing a B and an A direction, the output
+        // flattening of the full product space has rank 5 * 4.
+        let mut t = TensorF2::zero([6, 5, 30]);
+        for i in 0..30 {
+            t.toggle([1 << (i / 5), 1 << (i % 5), 1 << i]);
+        }
+        let plan = Mixed::fixed(&t, &[(1, 1), (0, 1)]).unwrap();
+        let mut map = vec![6; plan.branches()];
+        map[0] = 7;
+        let mut proofs = BTreeMap::new();
+        let result = alternate_rows(&plan, &map, &[0], &mut proofs, || false).unwrap();
+        assert_eq!(result["rule"], "all_rows");
+        assert_eq!(proofs[&0]["mask"], 2);
+        assert_eq!(map[0], 7);
+    }
     // Conditional fixture for 0123457-468. Only the listed cells remain open.
     fn fixture() -> (Mixed, Vec<u8>) {
         let t = TensorF2 {
