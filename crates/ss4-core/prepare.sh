@@ -119,7 +119,15 @@ done
 (
     cd isolated
     unset A2_RUN_ID A2_SESSION
-    VISUALIS_SPOOL="$PWD/spool" ../checker --fixture >preflight.log
+    if [[ $stage == level7 ]]; then
+        # Exercise the production affinity setup before reserving an A2 slot.
+        cp ../worker.sh ../stage .
+        ln -s ../checker checker
+        bash ./worker.sh --fixture
+        mv stdout.log preflight.log
+    else
+        VISUALIS_SPOOL="$PWD/spool" ../checker --fixture >preflight.log
+    fi
     node ../audit.mjs --fixture >audit.json
     visualis validate --check-layout spool/*/definitions/*.json spool/*/pending/*.json
     if [[ -x "$ats/target/release/mv-protocol" ]]; then

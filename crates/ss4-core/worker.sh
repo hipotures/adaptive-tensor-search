@@ -3,10 +3,18 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-[[ -n ${A2_RUN_ID:?} && ${A2_SESSION:?} == "$(cat session-id)" && -w ${VISUALIS_SPOOL:?} && ! -e results ]]
-sha256sum --quiet -c inputs.sha256
 stage=$(cat stage)
 args=()
+[[ ! -e results ]]
+if [[ ${1:-} == --fixture ]]; then
+    [[ $# == 1 && $stage == level7 && -z ${A2_RUN_ID:-} && -z ${A2_SESSION:-} ]]
+    [[ -d spool && ! -e resume && ! -e session-id ]]
+    export VISUALIS_SPOOL="$PWD/spool"
+    args=(--fixture)
+else
+    [[ $# == 0 && -n ${A2_RUN_ID:?} && ${A2_SESSION:?} == "$(cat session-id)" && -w ${VISUALIS_SPOOL:?} ]]
+    sha256sum --quiet -c inputs.sha256
+fi
 case $stage in
     hybrid)
         mkdir results
@@ -15,7 +23,8 @@ case $stage in
         args=(--run)
         ;;
     level7)
-        taskset -cp 0-15 "$" >affinity.log
+        taskset -cp 0-15 "$BASHPID" >affinity.log
+        grep -Eq '^Cpus_allowed_list:[[:space:]]+0-15$' "/proc/$BASHPID/status"
         if [[ -d resume ]]; then cp -a --reflink=auto resume results; fi
         ;;
     adaptive|sample|continuation)
@@ -27,6 +36,7 @@ case $stage in
 esac
 rc=0
 ./checker "${args[@]}" >stdout.log || rc=$?
+if [[ ${1:-} == --fixture ]]; then exit "$rc"; fi
 if [[ -d results ]]; then
     if [[ $stage == hybrid && ( $rc == 0 || $rc == 75 ) ]]; then
         ./checker --inspect results/state.bin >results/checked.json || rc=$?
