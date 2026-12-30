@@ -34,6 +34,15 @@ sha256sum "${fixed[@]}" "${packs[@]}" >all.sha256
 fixture replay
 sha256sum --quiet -c all.sha256
 cmp original.audit replay.audit
+
+# Mix sealed and missing screen blocks in a single round. Recomputing a
+# missing block must produce exactly the original bytes and queue order.
+if [[ $stage == level7 ]]; then
+    mv "${fixed[1]}" missing-screen.json
+    fixture mixed
+    sha256sum --quiet -c all.sha256
+    cmp original.audit mixed.audit
+fi
 jq -e --argjson n "$n" '.runtime | .saved==0 and .replayed==$n' results/summary.json
 
 # Leave one hole and migrate a second entry to the old layout.

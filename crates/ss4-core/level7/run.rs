@@ -1,6 +1,7 @@
 //! Sweep the archived open pivots in balanced waves. Neither a missing
 //! projection nor a local witness supplies a negative premise.
 use super::*;
+mod screen;
 mod view;
 const BLOCK: usize = 1024;
 type Roots = BTreeMap<String, reduction::Root>;
@@ -68,85 +69,6 @@ pub(super) fn parent(name: &str, roots: &mut Roots, fixture: bool) -> Parent {
         before: 0,
         fixture,
         capacity_ids: vec![],
-    }
-}
-
-// Screen only genuine AB/BA images. Persist the stage ordering because
-// a BA plan has a different native index than the A-fast displayed grid.
-fn screen(p: &mut Parent, offset: usize, limit: usize, clock: &checkpoint::Clock) {
-    let file = format!("results/{}/screen-{offset:05}.json", p.name);
-    let spec =
-        json!({"name":p.name,"stages":p.plan.stages(),"offset":offset,"count":limit,"nodes":16384});
-    let data = if Path::new(&file).exists() {
-        unseal(&file)
-    } else {
-        let rows = std::thread::scope(|scope| {
-            let workers = threads();
-            let handles = (0..workers)
-                .map(|w| {
-                    let p = &*p;
-                    scope.spawn(move || {
-                        let mut rows = Vec::new();
-                        for id in (offset + w..offset + limit).step_by(workers) {
-                            let (t, axis) = p.image(id);
-                            let r = Row::evaluate(
-                                id,
-                                &t,
-                                18,
-                                ReductionTree {
-                                    config: ReductionConfig {
-                                        nodes: 16384,
-                                        fail_fast: true,
-                                    },
-                                },
-                            );
-                            let state = if r.cut() {
-                                1
-                            } else if let Some(ref terms) = r.model {
-                                assert!(terms.len() <= 18 && t.verified(terms));
-                                5
-                            } else if (3..=9).contains(&t.dims[axis]) {
-                                7
-                            } else {
-                                10
-                            };
-                            rows.push(json!([
-                                id,
-                                state,
-                                r.reason,
-                                r.nodes,
-                                fingerprint(&t),
-                                r.model.as_ref().map(|m| json!([tensor(&t), m]))
-                            ]));
-                        }
-                        rows
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        let data = json!({"spec":spec,"rows":rows});
-        clock.file(&file, checkpoint::encode(&data));
-        data
-    };
-    assert_eq!(spec, data["spec"]);
-    let rows = data["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), limit);
-    for row in rows {
-        let id = row[0].as_u64().unwrap() as usize;
-        assert!((offset..offset + limit).contains(&id));
-        assert_eq!(p.map[id], 0);
-        let state = u8::try_from(row[1].as_u64().unwrap()).unwrap();
-        p.map[id] = state;
-        match state {
-            1 => p.before += 1,
-            7 => p.queue.push_back(id),
-            5 | 10 => (),
-            _ => panic!("invalid screen state"),
-        }
     }
 }
 
@@ -408,6 +330,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let mut rt = scheduler::Runtime::default();
     let mut view = view::View::with_budget(Some(budget_s));
     let mut gpu = None;
+    let screen_pool = screen::pool();
     let mut skipped = 0;
     let mut last = Instant::now();
     for (i, wave) in waves.iter().enumerate() {
@@ -441,29 +364,30 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         show(&mut view, &rt, start, &done, &active, "Starting", "running");
         let width = if fixture { 64 } else { TOTAL };
         let mut full = true;
-        'blocks: for offset in (0..width).step_by(BLOCK) {
-            for j in 0..active.len() {
-                if scheduler::stopping() || Instant::now() >= deadline {
-                    full = false;
-                    break 'blocks;
-                }
-                if offset >= active[j].map.len() {
-                    continue;
-                }
-                screen(&mut active[j], offset, BLOCK.min(width - offset), &rt.clock);
-                if last.elapsed() >= Duration::from_millis(500) {
-                    rt.gpu = worker.refresh(&active);
-                    show(
-                        &mut view,
-                        &rt,
-                        start,
-                        &done,
-                        &active,
-                        "AB screening",
-                        "running",
-                    );
-                    last = Instant::now();
-                }
+        for offset in (0..width).step_by(BLOCK) {
+            if scheduler::stopping() || Instant::now() >= deadline {
+                full = false;
+                break;
+            }
+            screen::round(
+                &screen_pool,
+                &mut active,
+                offset,
+                BLOCK.min(width - offset),
+                &rt.clock,
+            );
+            if last.elapsed() >= Duration::from_millis(500) {
+                rt.gpu = worker.refresh(&active);
+                show(
+                    &mut view,
+                    &rt,
+                    start,
+                    &done,
+                    &active,
+                    "AB screening",
+                    "running",
+                );
+                last = Instant::now();
             }
         }
         for p in &active {

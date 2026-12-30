@@ -9,9 +9,10 @@ publish = false
 [workspace]
 
 [features]
-gpu = ["dep:fmm"]
+gpu = ["dep:fmm", "dep:rayon-core"]
 
 [dependencies]
+rayon-core = { version = "1.13", optional = true }
 fmm = { path = "../fmm", optional = true, features = ["gpu"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 nodus = { path = "../../../nodus" }
