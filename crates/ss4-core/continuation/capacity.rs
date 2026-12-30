@@ -72,10 +72,13 @@ pub fn prefix(t: &TensorF2, axis: usize, attempts: &[Attempt], replay: bool) -> 
 // independently of the models and limits seen on projected children.
 fn stronger(t: &TensorF2) -> Option<Value> {
     let axis = (0..3).min_by_key(|&a| t.dims[a])?;
-    let lp = reduce::subspace::separate(t, axis, 18, 512);
+    let (decision, stats, lp) = reduce::profile::resolve(t, axis, 18, 512, 4096);
     if let Some(c) = lp.certificate {
         assert!(c.verify(t, 18));
         return Some(json!({"axis":axis,"weights":c.weights}));
+    }
+    if decision == Decision::Excluded {
+        return Some(json!({"axis":axis,"profile_nodes":stats.visited,"profiles":stats.profiles}));
     }
     None
 }
