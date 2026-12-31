@@ -102,7 +102,7 @@ fn run_slice(
         }
         if Instant::now() >= deadline
             || quit.load(Ordering::Relaxed)
-            || Path::new(".a2/stop").exists()
+            || stopping()
         {
             let best = unpack(gpu.best_scheme(result.best_walk).unwrap());
             assert_eq!(best.len(), result.best_rank);

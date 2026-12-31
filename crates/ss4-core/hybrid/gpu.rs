@@ -58,10 +58,7 @@ impl Window {
         let handle = thread::spawn(move || {
             let end = stop;
             let mut slot = 0;
-            while Instant::now() < end
-                && !flag.load(Ordering::Relaxed)
-                && !Path::new(".a2/stop").exists()
-            {
+            while Instant::now() < end && !flag.load(Ordering::Relaxed) && !stopping() {
                 let (plan, n) = {
                     let list = live.lock().unwrap();
                     (list[slot as usize % list.len()].clone(), list.len())

@@ -380,6 +380,10 @@ fn report(st: &Study) {
         )
     }
 }
+fn stopping() -> bool {
+    Path::new(".a2/stop").exists() || Path::new("STOP").exists()
+}
+
 fn main() {
     let arg = env::args().nth(1).unwrap();
     if arg == "--inspect" {
@@ -464,7 +468,7 @@ fn main() {
         view.emit(&st, "Fixture", "running");
     } else {
         while Instant::now() + Duration::from_millis(150) < stop && st.witness.is_none() {
-            if Path::new(".a2/stop").exists() {
+            if stopping() {
                 interrupted = true;
                 break;
             }

@@ -1,6 +1,7 @@
 //! CUDA always walks an unprojected residual. The CPU selects the orbit
 //! and supplies open pivot indices as start hints, never as constraints.
 use super::*;
+use scheduler::stopping;
 use std::sync::{Arc, Mutex};
 use tree::{Cell, Problem};
 mod guide {
@@ -48,6 +49,7 @@ struct State {
 }
 
 pub struct Worker {
+    deadline: Instant,
     state: Arc<Mutex<State>>,
     quit: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -64,6 +66,9 @@ impl Worker {
         let flag = quit.clone();
         let fixture = all[0].fixture;
         let handle = std::thread::spawn(move || {
+            if Instant::now() >= deadline || stopping() {
+                return;
+            }
             let mut seen = std::collections::BTreeSet::new();
             let history = "results/starts.jsonl";
             let mut slot = 0u64;
@@ -85,7 +90,7 @@ impl Worker {
                 .append(true)
                 .open("results/cuda.jsonl")
                 .unwrap();
-            while Instant::now() < deadline && !STOP.load(Ordering::Relaxed) {
+            while Instant::now() < deadline && !stopping() {
                 if batches > 0 && flag.load(Ordering::Relaxed) {
                     break;
                 }
@@ -128,15 +133,18 @@ impl Worker {
             }
         });
         Self {
+            deadline,
             state,
             quit,
             handle: Some(handle),
         }
     }
     pub fn refresh(&self, all: &[Parent]) -> Option<Value> {
-        if self.handle.as_ref().unwrap().is_finished() {
+        if self.handle.as_ref().is_none_or(|h| h.is_finished()) {
             assert!(
-                self.state.lock().unwrap().latest.is_some() || STOP.load(Ordering::Relaxed),
+                self.state.lock().unwrap().latest.is_some()
+                    || Instant::now() >= self.deadline
+                    || stopping(),
                 "CUDA worker stopped before publishing a batch"
             );
         }
@@ -147,13 +155,14 @@ impl Worker {
         }
         state.latest.clone()
     }
+    fn join(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.join().expect("CUDA worker failed");
+        }
+    }
     pub fn finish(mut self) -> Value {
         self.quit.store(true, Ordering::Relaxed);
-        self.handle
-            .take()
-            .unwrap()
-            .join()
-            .expect("CUDA worker failed");
+        self.join();
         self.state
             .lock()
             .unwrap()
@@ -169,4 +178,16 @@ impl Drop for Worker {
             let _ = h.join();
         }
     }
+}
+
+#[test]
+fn no_batch_is_required_after_the_deadline() {
+    let now = Instant::now();
+    let p = level7::parent("0123467-221", &mut BTreeMap::new(), true);
+    let all = [p];
+    let mut worker = Worker::start(&all, now, now);
+    // Exercise refresh after the worker has exited without touching CUDA.
+    worker.join();
+    assert!(worker.refresh(&all).is_none());
+    assert_eq!(worker.finish(), Value::Null);
 }
