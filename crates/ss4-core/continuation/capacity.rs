@@ -186,11 +186,7 @@ pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> O
     cross_parent(plan, map, deadline).or_else(|| adaptive_v2(plan, map, deadline))
 }
 
-pub(super) fn cross_parent(
-    plan: &Mixed,
-    map: &[u8],
-    deadline: Option<Instant>,
-) -> Option<Value> {
+pub(super) fn cross_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
     assert_eq!(map.len(), plan.branches());
     if !map.iter().any(|&s| !cut(s)) || !map.iter().any(|&s| cut(s)) {
         return None;
@@ -199,7 +195,16 @@ pub(super) fn cross_parent(
         20,
         |i, j| cut(map[cell(plan, i, j)]),
         || deadline.is_some_and(|end| Instant::now() >= end || scheduler::stopping()),
-    )?;
+    );
+    let Some(c) = c else {
+        return plan
+            .profile_cut(
+                20,
+                |i, j| cut(map[cell(plan, i, j)]),
+                || deadline.is_some_and(|d| Instant::now() >= d || scheduler::stopping()),
+            )
+            .map(|rule| json!({"engine":4,"rule":rule}));
+    };
     // The audit reconstructs all cell premises and reruns the fixed point.
     // These deductions never modify the grid or certify individual cells.
     Some(json!({"engine":3,"rule":c.rule,"axis":c.axis,
@@ -311,7 +316,7 @@ fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -
 
 pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value> {
     let adaptive = data["adaptive_capacity"] == true;
-    let nested = if data["capacity_parent"]["engine"] == 3 {
+    let nested = if matches!(data["capacity_parent"]["engine"].as_u64(), Some(3 | 4)) {
         assert!(adaptive);
         cross_parent(&p.plan, map, None)
     } else if data["capacity_parent"]["engine"] == 2 {
