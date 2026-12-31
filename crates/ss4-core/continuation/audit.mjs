@@ -206,6 +206,7 @@ for(const p of s.parents){
       }
       if(!witnesses.length&&!local&&confirmed===left.length){
         assert(!closed)
+        assert(j+1===attempts.length || a.sat.length || Object.keys(algebra).length)
         closed=true
         if(j>0)c.by_switch++
         if(confirmed)c.by_sat++

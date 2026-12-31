@@ -41,8 +41,61 @@ impl Record {
 /// All requests in this run use unrestricted native XOR and independent
 /// chain confirmation with the same portfolio. Equality includes every bit.
 #[derive(Default)]
-pub(super) struct Memo(HashMap<Key, SatCheck>);
+pub(super) struct Memo(HashMap<Key, SatCheck>, HashMap<Key, Option<leaves::Leaf>>);
 impl Memo {
+    fn algebra(&mut self, t: &TensorF2, until: Instant) -> Option<leaves::Leaf> {
+        let key = Key::new(t, 17, 500_000);
+        if let Some(result) = self.1.get(&key) {
+            return result.clone();
+        }
+        let stopped = || scheduler::stopping() || Instant::now() >= until;
+        let result = leaves::resolve(t, stopped);
+        if result.is_some() || !stopped() {
+            self.1.insert(key, result.clone());
+        }
+        result
+    }
+
+    // Only attach a different mask if its entire cover is certified.
+    // No exclusions or SAT confirmations are transferred across masks.
+    fn alternative(
+        &mut self,
+        t: &TensorF2,
+        r: &mut Record,
+        selected: usize,
+        until: Instant,
+    ) -> bool {
+        'cover: for (j, a) in r.attempts.iter_mut().enumerate() {
+            if j == selected
+                || !a.models.is_empty()
+                || !a.sat.is_empty()
+                || a.outstanding.is_empty()
+            {
+                continue;
+            }
+            let plan = Mixed::fixed(t, &[(r.axis, a.stage.1)]).unwrap();
+            assert_eq!(plan.stages(), &[a.stage]);
+            let mut proof = BTreeMap::new();
+            for &i in &a.outstanding {
+                if scheduler::stopping() || Instant::now() >= until {
+                    return false;
+                }
+                let x = plan.child(i).unwrap();
+                assert_eq!(tensor(&x), a.witnesses[&i]);
+                match self.algebra(&x, until) {
+                    None | Some(leaves::Leaf::Model(_)) => continue 'cover,
+                    Some(z) => {
+                        proof.insert(i, z);
+                    }
+                }
+            }
+            a.algebra = proof;
+            assert!(a.closed());
+            return true;
+        }
+        false
+    }
+
     fn check(&mut self, t: &TensorF2, index: usize, run: impl FnOnce() -> SatCheck) -> SatCheck {
         let key = Key::new(t, 17, SAT_MS as usize);
         if let Some(old) = self.0.get(&key) {
@@ -70,10 +123,10 @@ impl Parent {
             self.stats.models += usize::from(z.model.is_some());
             self.stats.unknown += usize::from(!z.excluded() && z.model.is_none());
         }
-        if a.closed() {
+        if let Some((winner, proof)) = r.attempts.iter().enumerate().find(|(_, x)| x.closed()) {
             self.stats.deferred -= 1;
-            self.stats.by_sat += usize::from(!a.sat.is_empty());
-            self.stats.by_switch += usize::from(j > 0);
+            self.stats.by_sat += usize::from(!proof.sat.is_empty());
+            self.stats.by_switch += usize::from(winner > 0);
         }
         self.map[r.id] = status(r);
         if r.remaining_sat().is_none() {
@@ -85,6 +138,7 @@ impl Parent {
         &mut self,
         id: usize,
         memo: &mut Memo,
+        until: Instant,
         deadline: Instant,
         clock: &checkpoint::Clock,
     ) -> bool {
@@ -105,15 +159,14 @@ impl Parent {
         let initial = a.algebra.len();
         let models = a.leaf_models();
         let todo = a.uncovered().skip(old).collect::<Vec<_>>();
+        let mut fallback = None;
         for i in todo {
-            if scheduler::stopping() || Instant::now() >= deadline {
+            if scheduler::stopping() || Instant::now() >= until {
                 break;
             }
             let child = plan.child(i).unwrap();
             assert_eq!(tensor(&child), a.witnesses[&i]);
-            if let Some(proof) = leaves::resolve(&child, || {
-                scheduler::stopping() || Instant::now() >= deadline
-            }) {
+            if let Some(proof) = memo.algebra(&child, until) {
                 let model = matches!(proof, leaves::Leaf::Model(_));
                 assert!(a.algebra.insert(i, proof).is_none());
                 if model {
@@ -121,21 +174,29 @@ impl Parent {
                 }
                 continue;
             }
-            if scheduler::stopping() || Instant::now() >= deadline {
-                break;
-            }
-            let z = memo.check(&child, i, || confirm(&child, 17, i, SAT_MS, threads()));
-            let excluded = z.excluded();
-            a.sat.push(z);
-            if !excluded {
-                break;
+            fallback = Some((i, child));
+            break;
+        }
+        let local = a.leaf_models() != 0;
+        if fallback.is_some() || local {
+            // Search alternate covers before spending a portfolio time slice.
+            // If algebra used the slice, still advance one leaf within the run budget.
+            if !memo.alternative(&t, &mut r, j, until)
+                && !scheduler::stopping()
+                && Instant::now() < deadline
+            {
+                if let Some((i, child)) = fallback {
+                    let z = memo.check(&child, i, || confirm(&child, 17, i, SAT_MS, threads()));
+                    r.attempts[j].sat.push(z);
+                }
             }
         }
-        if a.sat.len() == old && initial == a.algebra.len() {
+        let a = &r.attempts[j];
+        let closed = status(&r) == 6;
+        if !closed && a.sat.len() == old && initial == a.algebra.len() {
             return false;
         }
         self.stats.models += a.leaf_models() - models;
-        let closed = a.closed();
         let dt = start.elapsed();
         r.ms += dt.as_millis() as u64;
         clock.prefix(&r, compact::encode(&r, false));
@@ -200,6 +261,15 @@ mod tests {
         r.attempts[0].sat.push(answer(1, "unknown"));
         assert!(r.remaining_sat().is_none());
         assert_eq!(status(&r), 8);
+        let a = &mut r.attempts[0];
+        a.sat.clear();
+        a.algebra.insert(1, leaves::Leaf::CosetV1);
+        assert_eq!(r.remaining_sat(), Some(0));
+        r.attempts[0].sat.push(answer(0, "unsat"));
+        assert!(r.remaining_sat().is_none());
+        r.attempts[0].algebra.insert(1, leaves::Leaf::Model(vec![]));
+        assert_eq!(status(&r), 9);
+        assert!(r.remaining_sat().is_none());
     }
 }
 

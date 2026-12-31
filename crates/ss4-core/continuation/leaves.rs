@@ -44,7 +44,9 @@ pub fn verify(p: &Parent, r: &Record) {
         .enumerate()
         .filter(|(_, a)| !a.algebra.is_empty())
     {
-        assert_eq!(best(&r.attempts), Some(j));
+        assert!(
+            best(&r.attempts) == Some(j) || (a.closed() && a.sat.is_empty() && a.inherited == 0)
+        );
         assert!(r.capacity.is_none() && r.prefix_model.is_none());
         let (t, axis) = p.image(r.id);
         assert_eq!(fingerprint(&t), r.hash);

@@ -275,7 +275,7 @@ fn sat_turn(
                 break;
             };
             assert!(p.queue.is_empty());
-            if p.refine_sat(id, memo, until, clock) {
+            if p.refine_sat(id, memo, until, deadline, clock) {
                 pass.check(p, deadline);
             }
         }

@@ -245,6 +245,7 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
         }
         if models.is_empty() && a.leaf_models() == 0 && confirmed == open.len() {
             assert!(!closed);
+            assert!(j + 1 == r.attempts.len() || !a.sat.is_empty() || !a.algebra.is_empty());
             closed = true;
             c.by_switch += usize::from(j > 0);
             c.by_sat += usize::from(confirmed > 0);
