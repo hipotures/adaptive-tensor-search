@@ -35,7 +35,7 @@ impl Record {
     }
 }
 
-/// All requests in this wave use unrestricted native XOR and independent
+/// All requests in this run use unrestricted native XOR and independent
 /// chain confirmation with the same portfolio. Equality includes every bit.
 #[derive(Default)]
 pub(super) struct Memo(HashMap<Key, SatCheck>);

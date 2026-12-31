@@ -184,7 +184,6 @@ struct SatWave {
     start: usize,
     parents: Vec<Parent>,
     passes: Vec<Refinement>,
-    memo: deferred::Memo,
 }
 
 impl SatWave {
@@ -258,6 +257,7 @@ fn seal_wave(
 }
 
 fn sat_turn(
+    memo: &mut deferred::Memo,
     waiting: &mut VecDeque<SatWave>,
     done: &mut [Value],
     waves: &[Vec<String>],
@@ -275,7 +275,7 @@ fn sat_turn(
                 break;
             };
             assert!(p.queue.is_empty());
-            if p.refine_sat(id, &mut wave.memo, until, clock) {
+            if p.refine_sat(id, memo, until, clock) {
                 pass.check(p, deadline);
             }
         }
@@ -552,7 +552,6 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
                 start: done.len(),
                 parents: active,
                 passes: passes.unwrap(),
-                memo: deferred::Memo::default(),
             });
         } else {
             done.extend(rows);
@@ -566,6 +565,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     assert!(done.len() >= prior.len());
     // Admit one inherited wave per turn so a short segment can still
     // service SAT without first unpacking the entire backlog.
+    let mut memo = deferred::Memo::default();
     while sat_ready(&done, names.len(), waiting.len() + archived.len())
         && Instant::now() < deadline
         && !scheduler::stopping()
@@ -579,7 +579,15 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             wave.recheck_cross(deadline);
             waiting.push_front(wave);
         }
-        sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
+        sat_turn(
+            &mut memo,
+            &mut waiting,
+            &mut done,
+            &waves,
+            &seed,
+            deadline,
+            &rt.clock,
+        );
         if let Some(worker) = gpu.as_mut() {
             if let Some(wave) = waiting.front() {
                 rt.gpu = worker.refresh(&wave.parents);
@@ -654,10 +662,10 @@ mod tests {
             start: 0,
             parents: vec![p],
             passes,
-            memo: deferred::Memo::default(),
         }]);
         let clock = checkpoint::Clock::default();
         sat_turn(
+            &mut deferred::Memo::default(),
             &mut waiting,
             &mut done,
             &names,
@@ -672,6 +680,7 @@ mod tests {
         // An inconclusive answer ends the SAT attempt, leaving the parent open.
         waiting[0].parents[0].sat_queue.clear();
         sat_turn(
+            &mut deferred::Memo::default(),
             &mut waiting,
             &mut done,
             &names,

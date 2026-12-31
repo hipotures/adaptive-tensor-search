@@ -85,7 +85,6 @@ pub(super) fn parked(
         start,
         parents,
         passes,
-        memo: deferred::Memo::default(),
     })
 }
 
@@ -168,7 +167,15 @@ fn restored_wave_closes_before_sat_with_unchanged_siblings() {
     assert!(wave.passes.iter().all(|pass| pass.proof.is_some()));
     let mut waiting = VecDeque::from([wave]);
     let mut clock = checkpoint::Clock::default();
-    sat_turn(&mut waiting, &mut rows, &waves, seed, deadline, &clock);
+    sat_turn(
+        &mut deferred::Memo::default(),
+        &mut waiting,
+        &mut rows,
+        &waves,
+        seed,
+        deadline,
+        &clock,
+    );
     clock.finish();
     assert!(waiting.is_empty());
     assert_eq!(unseal("results/wave-00000.json")["rows"], json!(rows));
