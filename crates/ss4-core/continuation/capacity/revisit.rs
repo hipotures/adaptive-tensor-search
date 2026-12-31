@@ -6,6 +6,11 @@ use super::*;
 pub(crate) enum Method {
     Support,
     Four,
+    Equivalent {
+        bits: Vec<u32>,
+        maps: centroid::Maps,
+        four: bool,
+    },
 }
 impl Method {
     pub(crate) fn check(&self, t: &TensorF2, stop: impl FnMut() -> bool) -> Decision {
@@ -13,6 +18,21 @@ impl Method {
         match self {
             Self::Support => tree.restricted(t, 17, true, stop),
             Self::Four => tree.quotient_four(t, 17, stop),
+            Self::Equivalent { bits, maps, four } => {
+                let src = TensorF2 {
+                    dims: t.dims,
+                    bits: bits.clone(),
+                };
+                assert_eq!(src.bits.len(), t.bits.len());
+                assert!(src.bits.iter().all(|&x| (x as u64) < (1u64 << src.dims[2])));
+                assert!(reduce::equivalence::verify(&src, t, maps));
+                let method = if *four { Self::Four } else { Self::Support };
+                if method.check(&src, stop) == Decision::Excluded {
+                    Decision::Excluded
+                } else {
+                    Decision::Unresolved
+                }
+            }
         }
     }
 }

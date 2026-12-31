@@ -12,6 +12,10 @@ struct Metrics {
     closures: usize,
     historical: usize,
     leaves: usize,
+    indexed: usize,
+    collisions: usize,
+    identical: usize,
+    equivalent: usize,
     support: usize,
     four: usize,
     models: usize,
@@ -28,7 +32,81 @@ struct Outcome {
     metrics: Metrics,
 }
 
-fn solve(t: &TensorF2, deadline: Instant, m: &mut Metrics) -> Option<Method> {
+// Keep only original proofs, never chains of GL references. A cache
+// miss costs a fresh search. Release the lock before any linear algebra.
+type Cache = std::sync::Mutex<HashMap<Vec<usize>, Vec<(TensorF2, Decision, Method)>>>;
+fn solve(t: &TensorF2, end: Instant, m: &mut Metrics, cache: &Cache) -> Option<Method> {
+    use reduce::equivalence;
+    if t.dims[2] != 13 {
+        return search(t, end, m, &mut None);
+    }
+    let key = equivalence::signature(t)?;
+    m.indexed += 1;
+    let entries = cache.lock().unwrap().get(&key).cloned().unwrap_or_default();
+    for (src, d, method) in entries {
+        if t == &src {
+            m.identical += 1
+        } else {
+            m.collisions += 1
+        }
+        let Some(maps) = equivalence::find(&src, t) else {
+            continue;
+        };
+        assert!(equivalence::verify(&src, t, &maps));
+        m.leaves += 1;
+        if t != &src {
+            m.equivalent += 1
+        }
+        if let Decision::VerifiedModel(w) = d {
+            let lifted = w
+                .into_iter()
+                .map(|term| {
+                    std::array::from_fn(|i| {
+                        maps[i].iter().enumerate().fold(0u32, |v, (j, r)| {
+                            v | (((r & term[i]).count_ones() & 1) << j)
+                        })
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert!(lifted.len() <= 17 && t.verified(&lifted));
+            m.models += 1;
+            return None;
+        }
+        assert_eq!(d, Decision::Excluded);
+        return Some(if t == &src {
+            method
+        } else {
+            Method::Equivalent {
+                bits: src.bits,
+                maps,
+                four: method == Method::Four,
+            }
+        });
+    }
+    let mut model = None;
+    let result = search(t, end, m, &mut model);
+    if result.is_some() || model.is_some() {
+        let mut table = cache.lock().unwrap();
+        if table.len() < 16384 {
+            let slot = table.entry(key).or_default();
+            if slot.len() < 3 && !slot.iter().any(|e| &e.0 == t) {
+                slot.push((
+                    t.clone(),
+                    model.map_or(Decision::Excluded, Decision::VerifiedModel),
+                    result.clone().unwrap_or(Method::Support),
+                ));
+            }
+        }
+    }
+    result
+}
+
+fn search(
+    t: &TensorF2,
+    deadline: Instant,
+    m: &mut Metrics,
+    model: &mut Option<Vec<Triple>>,
+) -> Option<Method> {
     let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
     let stopped = || Instant::now() >= deadline || STOP.load(Ordering::Relaxed);
     m.leaves += 1;
@@ -37,7 +115,8 @@ fn solve(t: &TensorF2, deadline: Instant, m: &mut Metrics) -> Option<Method> {
         m.unknown += 1;
         return None;
     }
-    if tree().flip_model(t, 17, 4096, stopped).is_some() {
+    if let Some(w) = tree().flip_model(t, 17, 4096, stopped) {
+        *model = Some(w);
         m.flips += 1;
         m.models += 1;
         return None;
@@ -55,6 +134,7 @@ fn solve(t: &TensorF2, deadline: Instant, m: &mut Metrics) -> Option<Method> {
         match method.check(t, || stopped() || Instant::now() >= until) {
             Decision::VerifiedModel(w) => {
                 assert!(w.len() <= 17 && t.verified(&w));
+                *model = Some(w);
                 m.models += 1;
                 return None;
             }
@@ -73,7 +153,14 @@ fn solve(t: &TensorF2, deadline: Instant, m: &mut Metrics) -> Option<Method> {
     None
 }
 
-fn evaluate(p: &Parent, parent: usize, id: usize, deep: bool, deadline: Instant) -> Outcome {
+fn evaluate(
+    cache: &Cache,
+    p: &Parent,
+    parent: usize,
+    id: usize,
+    deep: bool,
+    deadline: Instant,
+) -> Outcome {
     let mut r = p.prefix(id);
     assert_eq!(p.map[id], status(&r));
     let pending = r.remaining_sat().is_some();
@@ -106,7 +193,7 @@ fn evaluate(p: &Parent, parent: usize, id: usize, deep: bool, deadline: Instant)
             &t,
             &mut r,
             deep,
-            |q| solve(q, end, &mut metrics),
+            |q| solve(q, end, &mut metrics, cache),
             || Instant::now() >= end || STOP.load(Ordering::Relaxed),
         ) {
             assert_eq!(status(&r), 6);
@@ -172,6 +259,7 @@ pub(super) fn run(
     rt.tasks = vec![0; rt.workers];
     let mut changed = std::collections::BTreeSet::new();
     let mut stats = Metrics::default();
+    let cache = &Cache::default();
     for deep in [false, true] {
         let phase = if deep { "RQ" } else { "Capacity" };
         let end = if deep {
@@ -193,7 +281,7 @@ pub(super) fn run(
                         else {
                             break;
                         };
-                        let result = evaluate(&source[j].1, j, id, deep, end);
+                        let result = evaluate(cache, &source[j].1, j, id, deep, end);
                         if tx.send((worker, result)).is_err() {
                             break;
                         }
@@ -209,6 +297,10 @@ pub(super) fn run(
                 stats.pending += usize::from(o.pending);
                 stats.historical += usize::from(o.historical);
                 stats.leaves += o.metrics.leaves;
+                stats.indexed += o.metrics.indexed;
+                stats.collisions += o.metrics.collisions;
+                stats.identical += o.metrics.identical;
+                stats.equivalent += o.metrics.equivalent;
                 stats.models += o.metrics.models;
                 stats.flips += o.metrics.flips;
                 stats.support += o.metrics.support;
