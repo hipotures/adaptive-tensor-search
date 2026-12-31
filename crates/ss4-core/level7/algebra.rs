@@ -19,6 +19,13 @@ struct Metrics {
     support: usize,
     four: usize,
     models: usize,
+    // Direct searches only. Time is summed over workers, excluding cache hits.
+    support_calls: usize,
+    support_models: usize,
+    support_us: u64,
+    four_calls: usize,
+    four_models: usize,
+    four_us: u64,
     flips: usize,
     unknown: usize,
 }
@@ -131,7 +138,20 @@ fn search(
         if stopped() {
             break;
         }
-        match method.check(t, || stopped() || Instant::now() >= until) {
+        let started = Instant::now();
+        let decision = method.check(t, || stopped() || Instant::now() >= until);
+        let us = started.elapsed().as_micros() as u64;
+        let found = usize::from(matches!(decision, Decision::VerifiedModel(_)));
+        if method == Method::Four {
+            m.four_calls += 1;
+            m.four_models += found;
+            m.four_us += us;
+        } else {
+            m.support_calls += 1;
+            m.support_models += found;
+            m.support_us += us;
+        }
+        match decision {
             Decision::VerifiedModel(w) => {
                 assert!(w.len() <= 17 && t.verified(&w));
                 *model = Some(w);
@@ -305,6 +325,12 @@ pub(super) fn run(
                 stats.flips += o.metrics.flips;
                 stats.support += o.metrics.support;
                 stats.four += o.metrics.four;
+                stats.support_calls += o.metrics.support_calls;
+                stats.support_models += o.metrics.support_models;
+                stats.support_us += o.metrics.support_us;
+                stats.four_calls += o.metrics.four_calls;
+                stats.four_models += o.metrics.four_models;
+                stats.four_us += o.metrics.four_us;
                 stats.unknown += o.metrics.unknown;
                 if let Some(bytes) = o.proof {
                     assert!(matches!(maps[j][o.id], 8 | 9));
