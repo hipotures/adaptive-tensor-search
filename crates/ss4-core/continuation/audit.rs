@@ -260,7 +260,7 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
         c.deferred += 1;
     }
     if r.prefix_model.is_some() {
-        assert!(!closed && (!sat || r.engine == 3));
+        assert!(!closed && !sat);
     }
     if warm.is_some() {
         c.reopened += 1;
@@ -978,3 +978,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "gpu"))]
+mod revisit;

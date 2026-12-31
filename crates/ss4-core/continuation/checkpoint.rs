@@ -267,8 +267,11 @@ impl Clock {
         self.batch().files.insert(path.into(), bytes);
     }
     pub fn prefix(&self, r: &Record, bytes: Vec<u8>) {
-        let dir = PathBuf::from("results").join(&r.name);
-        let legacy = dir.join(format!("prefix-{:05}.json", r.id));
+        self.encoded_prefix(&r.name, r.id, bytes)
+    }
+    pub fn encoded_prefix(&self, name: &str, id: usize, bytes: Vec<u8>) {
+        let dir = PathBuf::from("results").join(name);
+        let legacy = dir.join(format!("prefix-{:05}.json", id));
         if legacy.try_exists().unwrap() {
             self.batch().files.insert(legacy, compact::expand(&bytes));
         } else {
@@ -276,7 +279,7 @@ impl Clock {
                 .prefixes
                 .entry(dir)
                 .or_default()
-                .insert(r.id, bytes);
+                .insert(id, bytes);
         }
     }
     // A parked SAT wave owns only IDs. Synchronize with the handoff from

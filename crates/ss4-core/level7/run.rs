@@ -1,6 +1,7 @@
 //! Sweep the archived open pivots in balanced waves. Neither a missing
 //! projection nor a local witness supplies a negative premise.
 use super::*;
+mod algebra;
 mod resume;
 mod screen;
 mod view;
@@ -443,6 +444,14 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let mut gpu = None;
     let screen_pool = screen::pool();
     let prior = resume::load(&seed, &waves);
+    let algebra_only = env::args().any(|a| a == "--revisit-unknowns");
+    if algebra_only {
+        assert!(
+            !fixture
+                && prior.len() == names.len()
+                && deferred::Policy::level7() == deferred::Policy::Deferred
+        );
+    }
     let mut archived = VecDeque::new();
     let mut skipped = 0;
     let mut waiting = VecDeque::new();
@@ -488,6 +497,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
                 continue;
             }
         }
+        assert!(
+            !algebra_only,
+            "algebra replay requires a completed screening frontier"
+        );
         let mut active = wave
             .iter()
             .map(|name| {
@@ -566,10 +579,17 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     if !fixture && done.len() == names.len() && Instant::now() < deadline {
         resume::revisit(&mut done, &waves, &mut archived, &seed, &rt.clock, deadline);
     }
+    if algebra_only {
+        algebra::run(
+            &mut done, &waves, &seed, &mut rt, &mut view, start, deadline,
+        );
+        skipped = skipped.checked_sub(rt.saved).unwrap();
+    }
     // Admit one inherited wave per turn so a short segment can still
     // service SAT without first unpacking the entire backlog.
     let mut memo = deferred::Memo::default();
-    while sat_ready(&done, names.len(), waiting.len() + archived.len())
+    while !algebra_only
+        && sat_ready(&done, names.len(), waiting.len() + archived.len())
         && Instant::now() < deadline
         && !scheduler::stopping()
     {
@@ -613,6 +633,8 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         "Paused"
     } else if fixture {
         "Fixture"
+    } else if algebra_only && Instant::now() < deadline {
+        "Algebra complete"
     } else if done.len() == names.len() && done.iter().all(|r| r["pending"] == 0) {
         "Queue exhausted"
     } else {

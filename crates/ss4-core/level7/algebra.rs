@@ -1,0 +1,308 @@
+//! Optional algebra-only pass over complete archived grids. Retain the
+//! original SAT attempts, including UNKNOWN. Workers read immutable pack
+//! descriptors. Only the coordinator writes new proofs and wave receipts.
+use super::*;
+use capacity::revisit::{self, Method};
+use std::sync::{atomic::AtomicUsize, mpsc};
+
+#[derive(Default, Serialize)]
+struct Metrics {
+    records: usize,
+    pending: usize,
+    closures: usize,
+    historical: usize,
+    leaves: usize,
+    support: usize,
+    four: usize,
+    models: usize,
+    flips: usize,
+    unknown: usize,
+}
+struct Outcome {
+    parent: usize,
+    id: usize,
+    pending: bool,
+    historical: bool,
+    width: usize,
+    proof: Option<Vec<u8>>,
+    metrics: Metrics,
+}
+
+fn solve(t: &TensorF2, deadline: Instant, m: &mut Metrics) -> Option<Method> {
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+    let stopped = || Instant::now() >= deadline || STOP.load(Ordering::Relaxed);
+    m.leaves += 1;
+    let [a, b, c] = t.dims;
+    if c != 13 || a * b > 64 || a.max(b) > 10 {
+        m.unknown += 1;
+        return None;
+    }
+    if tree().flip_model(t, 17, 4096, stopped).is_some() {
+        m.flips += 1;
+        m.models += 1;
+        return None;
+    }
+    let first = Instant::now() + Duration::from_millis(1200);
+    for method in [Method::Support, Method::Four] {
+        let until = if method == Method::Support {
+            first.min(deadline)
+        } else {
+            deadline
+        };
+        if stopped() {
+            break;
+        }
+        match method.check(t, || stopped() || Instant::now() >= until) {
+            Decision::VerifiedModel(w) => {
+                assert!(w.len() <= 17 && t.verified(&w));
+                m.models += 1;
+                return None;
+            }
+            Decision::Excluded => {
+                if method == Method::Support {
+                    m.support += 1
+                } else {
+                    m.four += 1
+                }
+                return Some(method);
+            }
+            Decision::Unresolved => {}
+        }
+    }
+    m.unknown += 1;
+    None
+}
+
+fn evaluate(p: &Parent, parent: usize, id: usize, deep: bool, deadline: Instant) -> Outcome {
+    let mut r = p.prefix(id);
+    assert_eq!(p.map[id], status(&r));
+    let pending = r.remaining_sat().is_some();
+    let historical = r
+        .attempts
+        .iter()
+        .any(|a| a.sat.iter().any(|s| !s.excluded() && s.model.is_none()));
+    let width = r
+        .attempts
+        .iter()
+        .map(|a| a.outstanding.len() + a.models.len())
+        .min()
+        .unwrap();
+    let mut metrics = Metrics::default();
+    let started = Instant::now();
+    let end = if deep {
+        deadline.min(started + Duration::from_secs(6))
+    } else {
+        deadline
+    };
+    let mut proof = None;
+    if deep
+        || r.attempts
+            .iter()
+            .any(|a| a.outstanding.len() <= 16 && a.models.len() <= 8)
+    {
+        let (t, axis) = p.image(id);
+        assert_eq!(r.axis, axis);
+        if revisit::resolve(
+            &t,
+            &mut r,
+            deep,
+            |q| solve(q, end, &mut metrics),
+            || Instant::now() >= end || STOP.load(Ordering::Relaxed),
+        ) {
+            assert_eq!(status(&r), 6);
+            r.ms += started.elapsed().as_millis() as u64;
+            proof = Some(compact::encode(&r, false));
+        }
+    }
+    Outcome {
+        parent,
+        id,
+        pending,
+        historical,
+        width,
+        proof,
+        metrics,
+    }
+}
+
+pub(super) fn run(
+    rows: &mut [Value],
+    waves: &[Vec<String>],
+    seed: &str,
+    rt: &mut scheduler::Runtime,
+    view: &mut view::View,
+    start: Instant,
+    deadline: Instant,
+) {
+    let mut roots = Roots::new();
+    let mut source = vec![];
+    let mut jobs = vec![];
+    let mut maps = vec![];
+    let mut last = Instant::now();
+    show(view, rt, start, rows, &[], "Algebra", "running");
+    for (offset, row) in rows.iter().enumerate() {
+        if row["phase"] == "Closed" {
+            continue;
+        }
+        assert!(row["phase"] == "Open" || row["phase"] == "SAT");
+        let name = row["name"].as_str().unwrap();
+        let mut p = parent(name, &mut roots, false).with_index();
+        p.map = serde_json::from_value(read(&format!("results/{name}/map.json"))).unwrap();
+        assert_eq!(row["stages"], json!(p.plan.stages()));
+        assert_eq!(p.map.len(), p.plan.branches());
+        assert_eq!(
+            row["cuts"],
+            p.map.iter().filter(|&&s| matches!(s, 1..=4 | 6)).count()
+        );
+        assert_eq!(row["pending"], row["sat_pending"]);
+        let mut n = 0;
+        for (id, &s) in p.map.iter().enumerate() {
+            if matches!(s, 8 | 9) {
+                assert!(p.has_prefix(id));
+                jobs.push((n, source.len(), id));
+                n += 1;
+            }
+        }
+        assert_eq!(row["stats"]["deferred"], n);
+        maps.push(p.map.clone());
+        source.push((offset, p));
+    }
+    jobs.sort_unstable();
+    rt.workers = threads();
+    rt.tasks = vec![0; rt.workers];
+    let mut changed = std::collections::BTreeSet::new();
+    let mut stats = Metrics::default();
+    for deep in [false, true] {
+        let phase = if deep { "RQ" } else { "Capacity" };
+        let end = if deep {
+            deadline - Duration::from_secs(3)
+        } else {
+            start + (deadline - start) / 2
+        };
+        let next = AtomicUsize::new(0);
+        let mut later = vec![];
+        let (tx, rx) = mpsc::sync_channel(threads() * 2);
+        let mut dirty = std::collections::BTreeSet::new();
+        std::thread::scope(|scope| {
+            for worker in 0..threads() {
+                let tx = tx.clone();
+                let (next, jobs, source) = (&next, &jobs, &source);
+                scope.spawn(move || {
+                    while Instant::now() < end && !scheduler::stopping() {
+                        let Some(&(_, j, id)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                        else {
+                            break;
+                        };
+                        let result = evaluate(&source[j].1, j, id, deep, end);
+                        if tx.send((worker, result)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for (worker, o) in rx {
+                let j = o.parent;
+                let (offset, p) = &source[j];
+                let row = &mut rows[*offset];
+                stats.records += 1;
+                stats.pending += usize::from(o.pending);
+                stats.historical += usize::from(o.historical);
+                stats.leaves += o.metrics.leaves;
+                stats.models += o.metrics.models;
+                stats.flips += o.metrics.flips;
+                stats.support += o.metrics.support;
+                stats.four += o.metrics.four;
+                stats.unknown += o.metrics.unknown;
+                if let Some(bytes) = o.proof {
+                    assert!(matches!(maps[j][o.id], 8 | 9));
+                    maps[j][o.id] = 6;
+                    rt.clock.encoded_prefix(&p.name, o.id, bytes);
+                    rt.tasks[worker] += 1;
+                    rt.saved += 1;
+                    stats.closures += 1;
+                    dirty.insert(j);
+                    changed.insert(*offset);
+                    row["capacity_ids"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(o.id));
+                    row["cuts"] = json!(row["cuts"].as_u64().unwrap() + 1);
+                    row["stats"]["deferred"] = json!(row["stats"]["deferred"]
+                        .as_u64()
+                        .unwrap()
+                        .checked_sub(1)
+                        .unwrap());
+                    if o.pending {
+                        rt.sat_avoided += 1;
+                        let n = row["sat_pending"].as_u64().unwrap().checked_sub(1).unwrap();
+                        row["sat_pending"] = json!(n);
+                        row["pending"] = json!(n);
+                        if n == 0 {
+                            row["phase"] = json!("Open")
+                        }
+                    }
+                } else if !deep {
+                    later.push((o.width, j, o.id))
+                }
+                if last.elapsed() >= Duration::from_secs(10) {
+                    show(view, rt, start, rows, &[], phase, "running");
+                    println!(
+                        "{}",
+                        json!({"phase":phase,"elapsed":start.elapsed().as_secs(),"metrics":stats})
+                    );
+                    last = Instant::now();
+                }
+            }
+        });
+        // Do not discard unvisited records at the soft first-pass limit.
+        if !deep {
+            later.extend_from_slice(&jobs[next.load(Ordering::Relaxed).min(jobs.len())..]);
+        }
+        for j in dirty {
+            let (offset, p) = &source[j];
+            let row = &mut rows[*offset];
+            let map = &maps[j];
+            rt.clock.file(
+                &format!("results/{}/map.json", p.name),
+                serde_json::to_vec(map).unwrap(),
+            );
+            let time = Instant::now();
+            let proof = capacity::cross_parent(&p.plan, map, Some(deadline));
+            row["parent_checks"] = json!(row["parent_checks"].as_u64().unwrap() + 1);
+            row["parent_check_ms"] =
+                json!(row["parent_check_ms"].as_u64().unwrap() + time.elapsed().as_millis() as u64);
+            if proof.is_some() || row["cuts"] == map.len() {
+                rt.sat_avoided += row["pending"].as_u64().unwrap() as usize;
+                row["phase"] = json!("Closed");
+                row["pending"] = json!(0);
+                row["sat_pending"] = json!(0);
+                if let Some(proof) = proof {
+                    row["capacity_parent"] = proof;
+                    row["nested_capacity"] = json!(true);
+                    row["adaptive_capacity"] = json!(true);
+                }
+            }
+        }
+        println!(
+            "{}",
+            json!({"phase":phase,"elapsed":start.elapsed().as_secs_f64(),"totals":stats,"scheduled":jobs.len()})
+        );
+        if deep || scheduler::stopping() {
+            break;
+        }
+        later.retain(|&(_, j, _)| rows[source[j].0]["phase"] != "Closed");
+        later.sort_unstable();
+        jobs = later;
+    }
+    let mut offset = 0;
+    for (i, wave) in waves.iter().enumerate() {
+        let group = &rows[offset..offset + wave.len()];
+        if changed.range(offset..offset + wave.len()).next().is_some()
+            && group.iter().all(|r| r["pending"] == 0)
+        {
+            seal_wave(i, seed, wave, group, &rt.clock)
+        }
+        offset += wave.len();
+    }
+}

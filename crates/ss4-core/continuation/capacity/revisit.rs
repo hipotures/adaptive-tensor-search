@@ -154,7 +154,7 @@ pub(crate) fn resolve(
         if stop() {
             break;
         }
-        if a.outstanding.len() > 16 || a.models.len() > 8 {
+        if !deep && (a.outstanding.len() > 16 || a.models.len() > 8) {
             continue;
         }
         if let Some(proof) = prove(
