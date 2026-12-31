@@ -168,10 +168,10 @@ fn cut(state: u8) -> bool {
 
 /// Maps are always A-fast even when the first substitution is on B.
 fn cell(plan: &Mixed, i: usize, j: usize) -> usize {
-    if plan.stages()[0].0 == 0 {
-        i + 32 * j
-    } else {
-        j + 32 * i
+    match plan.stages() {
+        [(0, _, bits), (1, _, _)] => i + (j << *bits),
+        [(1, _, _), (0, _, bits)] => j + (i << *bits),
+        _ => panic!("expected an AB or BA plan"),
     }
 }
 
@@ -183,6 +183,26 @@ pub fn parent(plan: &Mixed, map: &[u8]) -> Option<Value> {
 /// A separate replay mode keeps archived parent decisions reproducible.
 /// The outer pass can visit every row, each with a bounded inner search.
 pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
+    cross_parent(plan, map, deadline).or_else(|| adaptive_v2(plan, map, deadline))
+}
+
+fn cross_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
+    assert_eq!(map.len(), plan.branches());
+    if !map.iter().any(|&s| !cut(s)) || !map.iter().any(|&s| cut(s)) {
+        return None;
+    }
+    let c = plan.cross_cut(
+        20,
+        |i, j| cut(map[cell(plan, i, j)]),
+        || deadline.is_some_and(|end| Instant::now() >= end || scheduler::stopping()),
+    )?;
+    // The audit reconstructs all cell premises and reruns the fixed point.
+    // These deductions never modify the grid or certify individual cells.
+    Some(json!({"engine":3,"rule":c.rule,"axis":c.axis,
+        "required":c.required,"available":c.available}))
+}
+
+fn adaptive_v2(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
     let mut data = nested(plan, map, true, deadline)
         .or_else(|| residual::parent(plan, map, deadline, true))?;
     data["engine"] = json!(2);
@@ -287,9 +307,12 @@ fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -
 
 pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value> {
     let adaptive = data["adaptive_capacity"] == true;
-    let nested = if data["capacity_parent"]["engine"] == 2 {
+    let nested = if data["capacity_parent"]["engine"] == 3 {
         assert!(adaptive);
-        adaptive_parent(&p.plan, map, None)
+        cross_parent(&p.plan, map, None)
+    } else if data["capacity_parent"]["engine"] == 2 {
+        assert!(adaptive);
+        adaptive_v2(&p.plan, map, None)
     } else if data["capacity_parent"]["engine"] == 1 {
         if adaptive {
             version(
@@ -441,5 +464,24 @@ mod tests {
         attempts[0].inputs.pop();
         attempts[0].inherited = 1;
         assert!(prefix(&t, 0, &attempts, true).is_none());
+    }
+}
+
+#[test]
+fn cross_grid_keeps_a_fast_in_both_orders() {
+    let mut t = TensorF2::zero([3, 4, 4]);
+    for term in [[1, 1, 1], [1, 2, 2], [2, 4, 4], [4, 8, 8]] {
+        t.toggle(term);
+    }
+    let ab = Mixed::fixed(&t, &[(0, 1), (1, 1)]).unwrap();
+    let ba = Mixed::fixed(&t, &[(1, 1), (0, 1)]).unwrap();
+    for a in 0..4 {
+        for b in 0..8 {
+            assert_eq!(cell(&ab, a, b), a + 4 * b);
+            assert_eq!(cell(&ba, b, a), a + 4 * b);
+        }
+    }
+    for state in [0, 5, 7, 8, 9, 10] {
+        assert!(cross_parent(&ab, &[state; 32], None).is_none());
     }
 }
