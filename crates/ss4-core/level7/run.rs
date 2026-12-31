@@ -585,7 +585,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
                 rt.gpu = worker.refresh(&wave.parents);
             }
         }
-        show(&mut view, &rt, start, &done, &[], "SAT", "running");
+        if last.elapsed() >= Duration::from_secs(10) {
+            show(&mut view, &rt, start, &done, &[], "SAT", "running");
+            last = Instant::now();
+        }
     }
     if let Some(gpu) = gpu {
         rt.gpu = Some(gpu.finish());
