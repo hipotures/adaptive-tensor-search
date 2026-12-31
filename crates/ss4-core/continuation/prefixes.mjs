@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 
 export function* prefixes(base) {
- const file=base+'prefixes.bin'
+ const original=base+'prefixes.bin'
+ const updates=base+'updates.bin'
+ assert(!fs.existsSync(updates)||fs.existsSync(original))
  const seen=new Set()
  function decode(raw,id){
    const {data,sha}=JSON.parse(raw)
@@ -29,7 +31,7 @@ export function* prefixes(base) {
    seen.add(id)
    return data
  }
- if(fs.existsSync(file)){
+ for(const file of [updates,original])if(fs.existsSync(file)){
    const fd=fs.openSync(file,'r')
    try {
      const get=(size)=>{
@@ -44,9 +46,10 @@ export function* prefixes(base) {
        const size=header.readUInt32LE(8+4*id)
        if(!size)continue
        const bytes=get(size)
+       offset+=size
+       if(file===original&&seen.has(id))continue
        const rec=decode((bytes[0]===123?bytes:inflateSync(bytes,{maxOutputLength:16<<20})).toString('utf8'),id)
        yield [file+'#'+id,rec]
-       offset+=size
      }
      assert.equal(fs.fstatSync(fd).size,offset)
    } finally { fs.closeSync(fd) }

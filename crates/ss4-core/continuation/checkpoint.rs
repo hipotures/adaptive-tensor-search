@@ -23,11 +23,23 @@ pub fn encode(value: &Value) -> Vec<u8> {
 #[derive(Default)]
 pub struct Index {
     pack: Option<fs::File>,
+    delta: Option<Box<Index>>,
     offsets: BTreeMap<usize, (u64, usize)>,
 }
 impl Index {
     pub fn load(dir: &Path) -> Self {
-        let path = dir.join("prefixes.bin");
+        let mut base = Self::open(&dir.join("prefixes.bin"));
+        let delta = Self::open(&dir.join("updates.bin"));
+        if delta.pack.is_some() {
+            assert!(base.pack.is_some());
+            for &id in delta.offsets.keys() {
+                base.offsets.entry(id).or_insert((0, 0));
+            }
+            base.delta = Some(Box::new(delta));
+        }
+        base
+    }
+    fn open(path: &Path) -> Self {
         let mut file = match fs::File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
@@ -52,6 +64,7 @@ impl Index {
         );
         Self {
             pack: Some(file),
+            delta: None,
             offsets,
         }
     }
@@ -60,6 +73,11 @@ impl Index {
         self.offsets.keys().copied()
     }
     fn bytes(&self, id: usize) -> Vec<u8> {
+        if let Some(delta) = &self.delta {
+            if delta.offsets.contains_key(&id) {
+                return delta.bytes(id);
+            }
+        }
         let (offset, len) = self.offsets[&id];
         let mut bytes = vec![0; len];
         self.pack
@@ -70,6 +88,19 @@ impl Index {
         bytes
     }
     fn merge(&self, dir: &Path, updates: BTreeMap<usize, Vec<u8>>) {
+        // The large initial pack is immutable. Publish only modified
+        // slots in a second atomic pack, retaining all older overrides.
+        if self.pack.is_some() {
+            self.delta
+                .as_deref()
+                .unwrap_or(&Self::default())
+                .write(&dir.join("updates.bin"), updates);
+        } else {
+            self.write(&dir.join("prefixes.bin"), updates);
+        }
+    }
+    fn write(&self, path: &Path, updates: BTreeMap<usize, Vec<u8>>) {
+        assert!(self.delta.is_none());
         let mut lengths = vec![0u32; TOTAL];
         for (&id, &(_, len)) in &self.offsets {
             lengths[id] = len.try_into().unwrap();
@@ -77,7 +108,7 @@ impl Index {
         for (&id, bytes) in &updates {
             lengths[id] = bytes.len().try_into().unwrap();
         }
-        publish(&dir.join("prefixes.bin"), |out| {
+        publish(path, |out| {
             out.write_all(MAGIC).unwrap();
             for len in &lengths {
                 out.write_all(&len.to_le_bytes()).unwrap();
@@ -339,6 +370,12 @@ mod tests {
         let first = Index::load(&dir);
         first.merge(&dir, BTreeMap::from([(4, c.clone())]));
         let second = Index::load(&dir);
+        second.merge(&dir, BTreeMap::from([(6, b.clone())]));
+        let third = Index::load(&dir);
+        assert_eq!(third.bytes(4), c);
+        assert_eq!(third.bytes(6), b);
+        assert_eq!(third.ids().collect::<Vec<_>>(), [4, 6, TOTAL - 1]);
+        assert_eq!(Index::open(&dir.join("prefixes.bin")).bytes(4), a);
         assert_eq!(first.bytes(4), a);
         assert_eq!(second.bytes(4), c);
         assert_eq!(second.bytes(TOTAL - 1), b);
