@@ -36,3 +36,8 @@ esac
 printf '%s\n' "$seconds" >budget_s
 printf '%s\n' "$policy" >sat-policy
 printf '%s\n' "$mode" >level7-mode
+case ${SS4_FULL_AUDIT:-0} in
+    0) echo incremental >audit-mode ;;
+    1) echo full >audit-mode ;;
+    *) echo "SS4_FULL_AUDIT must be 0 or 1" >&2; exit 64 ;;
+esac

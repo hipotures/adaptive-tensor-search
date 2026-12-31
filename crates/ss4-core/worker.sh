@@ -74,7 +74,16 @@ if [[ -d results ]]; then
     if [[ $stage == level7 || $stage == continuation ]]; then
         echo "$rc" >results/exit-code
         if ((rc == 0)); then
-            ./checker --finalize || { rc=$?; echo "$rc" >results/exit-code; }
+            finalize=(--finalize)
+            if [[ -f audit-mode ]]; then
+                grep -Fxq "$(sha256sum ./audit-mode)" inputs.sha256 || exit 64
+                case $(cat audit-mode) in
+                    full) finalize+=(--full-audit) ;;
+                    incremental) ;;
+                    *) exit 64 ;;
+                esac
+            fi
+            ./checker "${finalize[@]}" || { rc=$?; echo "$rc" >results/exit-code; }
         fi
         if ((rc == 75)); then
             # A stop during finalization also needs a fresh pause receipt.

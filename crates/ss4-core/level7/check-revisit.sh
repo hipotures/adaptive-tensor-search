@@ -11,7 +11,7 @@ echo "$A2_SESSION" >session-id
 echo level7 >stage
 echo 123abcd001 >provenance.txt
 echo '{"waves":[["a","b"]]}' >level7.json
-unset SS4_LEVEL7_REVISIT SS4_LEVEL7_SAT SS4_LEVEL7_SECONDS SS4_VARIANT
+unset SS4_LEVEL7_REVISIT SS4_LEVEL7_SAT SS4_LEVEL7_SECONDS SS4_VARIANT SS4_FULL_AUDIT
 bash "$here/configure.sh"
 [[ $(cat level7-mode) == standard && $(cat budget_s) == 600 ]]
 export SS4_LEVEL7_REVISIT=1 SS4_LEVEL7_SECONDS=3600
@@ -40,7 +40,7 @@ cat >checker <<'SH'
 echo "${SS4_VARIANT:-} $*" >>calls
 SH
 chmod +x checker
-sha256sum ./level7-mode ./sat-policy ./resume/summary.json >inputs.sha256
+sha256sum ./level7-mode ./audit-mode ./sat-policy ./resume/summary.json >inputs.sha256
 # Runtime environment cannot override the prepared policy.
 SS4_LEVEL7_REVISIT=0 bash worker.sh
 diff -u <(printf '123abcd Revisit UNKNOWN %s\n' --revisit-unknowns --finalize) calls
@@ -48,17 +48,18 @@ cmp valid resume/summary.json
 [[ $(cat results/exit-code) == 0 ]]
 rm -r results calls
 SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SAT=off reject
-SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SECONDS=300 bash "$here/configure.sh"
+SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SECONDS=300 SS4_FULL_AUDIT=1 bash "$here/configure.sh"
 [[ $(cat level7-mode) == finish-parents && $(cat budget_s) == 300 ]]
-sha256sum ./level7-mode ./sat-policy ./resume/summary.json >inputs.sha256
+sha256sum ./level7-mode ./audit-mode ./sat-policy ./resume/summary.json >inputs.sha256
 bash worker.sh
-diff -u <(printf '123abcd Parent Finish %s\n' --finish-parents --finalize) calls
+diff -u <(printf '123abcd Parent Finish %s\n' --finish-parents '--finalize --full-audit') calls
 cmp valid resume/summary.json
 rm -r results calls
 echo standard >level7-mode
+echo incremental >audit-mode
 if bash worker.sh >tamper.log 2>&1; then exit 1; fi
 grep -q "level7-mode" tamper.log
 [[ ! -e calls ]]
-sha256sum ./level7-mode ./sat-policy ./resume/summary.json >inputs.sha256
+sha256sum ./level7-mode ./audit-mode ./sat-policy ./resume/summary.json >inputs.sha256
 bash worker.sh
 diff -u <(printf ' \n --finalize\n') calls
