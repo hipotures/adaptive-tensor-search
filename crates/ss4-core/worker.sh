@@ -39,7 +39,7 @@ case $stage in
                     rev=$(head -c 7 provenance.txt)
                     [[ $rev =~ ^[0-9a-f]{7}$ ]]
                     if [[ $(cat level7-mode) == finish-parents ]]; then
-                        export SS4_VARIANT="$rev Parent Finish"
+                        export SS4_VARIANT="$rev Parent Triples"
                         args=(--finish-parents)
                     else
                         export SS4_VARIANT="$rev Revisit UNKNOWN"

@@ -52,7 +52,7 @@ SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SECONDS=300 SS4_FULL_AUDIT=1 bash "$here/c
 [[ $(cat level7-mode) == finish-parents && $(cat budget_s) == 300 ]]
 sha256sum ./level7-mode ./audit-mode ./sat-policy ./resume/summary.json >inputs.sha256
 bash worker.sh
-diff -u <(printf '123abcd Parent Finish %s\n' --finish-parents '--finalize --full-audit') calls
+diff -u <(printf '123abcd Parent Triples %s\n' --finish-parents '--finalize --full-audit') calls
 cmp valid resume/summary.json
 rm -r results calls
 echo standard >level7-mode

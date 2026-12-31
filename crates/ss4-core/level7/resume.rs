@@ -244,7 +244,7 @@ pub(super) fn revisit(
                         map.iter().filter(|&&s| matches!(s, 1..=4 | 6)).count()
                     );
                     let time = Instant::now();
-                    if let Some(proof) = capacity::cross_parent(&p.plan, &map, Some(deadline)) {
+                    if let Some(proof) = capacity::revisit_parent(&p, &map, deadline) {
                         out.push((i, start, j, proof, time.elapsed().as_millis() as u64));
                     } else if Instant::now() >= deadline || scheduler::stopping() {
                         break;

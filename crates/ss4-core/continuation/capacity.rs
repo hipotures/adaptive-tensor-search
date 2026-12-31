@@ -220,6 +220,47 @@ pub(super) fn cross_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) 
         "required":c.required,"available":c.available}))
 }
 
+// Keep engine 5 separate from engines 3 and 4 so archived decisions
+// retain their original deterministic replay path. The grid is immutable.
+fn triples(
+    plan: &Mixed,
+    map: &[u8],
+    cap: usize,
+    deadline: Option<Instant>,
+) -> reduce::capacity::TripleReport {
+    assert_eq!(map.len(), plan.branches());
+    plan.triple_cut(
+        cap,
+        |i, j| cut(map[cell(plan, i, j)]),
+        || deadline.is_some_and(|end| Instant::now() >= end || scheduler::stopping()),
+    )
+}
+
+fn certificate(report: &reduce::capacity::TripleReport) -> Option<Value> {
+    let rule = report.proof.as_ref()?;
+    Some(
+        json!({"engine":5,"rule":rule,"triples":report.triples,"spans":report.spans,
+                "rejected":report.rejected,"joint":report.joint,
+                "joint_rejected":report.joint_rejected,"removed":report.removed}),
+    )
+}
+
+#[cfg(feature = "gpu")]
+pub(super) fn revisit_parent(p: &Parent, map: &[u8], deadline: Instant) -> Option<Value> {
+    cross_parent(&p.plan, map, Some(deadline)).or_else(|| {
+        let start = Instant::now();
+        let r = triples(&p.plan, map, 20, Some(deadline));
+        println!(
+            "{}",
+            json!({"phase":"Triple neighborhoods","parent":p.name,"classes":r.classes,
+            "triples":r.triples,"spans":r.spans,"rejected":r.rejected,"joint":r.joint,
+            "joint_rejected":r.joint_rejected,"removed":r.removed,"limited":r.limited,
+            "rule":r.proof,"ms":start.elapsed().as_millis()})
+        );
+        certificate(&r)
+    })
+}
+
 fn adaptive_v2(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
     let mut data = nested(plan, map, true, deadline)
         .or_else(|| residual::parent(plan, map, deadline, true))?;
@@ -325,7 +366,10 @@ fn nested(plan: &Mixed, map: &[u8], adaptive: bool, deadline: Option<Instant>) -
 
 pub(super) fn check_parent(p: &Parent, map: &[u8], data: &Value) -> Option<Value> {
     let adaptive = data["adaptive_capacity"] == true;
-    let nested = if matches!(data["capacity_parent"]["engine"].as_u64(), Some(3 | 4)) {
+    let nested = if data["capacity_parent"]["engine"] == 5 {
+        assert!(adaptive);
+        certificate(&triples(&p.plan, map, 20, None))
+    } else if matches!(data["capacity_parent"]["engine"].as_u64(), Some(3 | 4)) {
         assert!(adaptive);
         cross_parent(&p.plan, map, None)
     } else if data["capacity_parent"]["engine"] == 2 {
@@ -426,6 +470,34 @@ pub fn replay(parents: &[Parent]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triple_replay_requires_the_original_a_fast_grid() {
+        let mut t = TensorF2::zero([4, 4, 4]);
+        for v in [1, 2, 4, 8, 15] {
+            t.toggle([v, v, v]);
+        }
+        for axis in 0..=1 {
+            let plan = Mixed::fixed(&t, &[(axis, 15), (1 - axis, 15)]).unwrap();
+            let mut map = vec![9; 64];
+            for i in 0..8 {
+                for j in 0..8 {
+                    if (i + 8 - j) % 8 >= 4 {
+                        let q = plan.child(i + 8 * j).unwrap();
+                        assert!(q.dims.iter().any(|&d| d > 1));
+                        map[cell(&plan, i, j)] = 6;
+                    }
+                }
+            }
+            let cert = certificate(&triples(&plan, &map, 3, None)).unwrap();
+            assert_eq!(cert["engine"], 5);
+            assert_eq!(cert, certificate(&triples(&plan, &map, 3, None)).unwrap());
+            assert!(certificate(&triples(&plan, &map, 3, Some(Instant::now()))).is_none());
+            map.fill(9);
+            // A different proof can exist, but the original transcript must change.
+            assert_ne!(Some(cert), certificate(&triples(&plan, &map, 3, None)));
+        }
+    }
 
     #[test]
     fn five_sparse_rows_under_a_rank_one_outer_contraction() {

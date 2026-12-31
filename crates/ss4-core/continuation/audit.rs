@@ -387,7 +387,7 @@ fn proof_only(old: &Value, row: &Value) -> bool {
         || row["sat_pending"] != 0
         || row["adaptive_capacity"] != true
         || row["nested_capacity"] != true
-        || !matches!(row["capacity_parent"]["engine"].as_u64(), Some(3 | 4))
+        || !matches!(row["capacity_parent"]["engine"].as_u64(), Some(3..=5))
     {
         return false;
     }
@@ -835,6 +835,8 @@ mod tests {
         row["nested_capacity"] = json!(true);
         row["adaptive_capacity"] = json!(true);
         row["capacity_parent"] = json!({"engine":3});
+        assert!(proof_only(&old, &row));
+        row["capacity_parent"] = json!({"engine":5});
         assert!(proof_only(&old, &row));
         for (key, value) in [
             ("sat_pending", json!(1)),
