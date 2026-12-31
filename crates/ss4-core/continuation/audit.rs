@@ -763,6 +763,25 @@ pub(super) fn run(fixture: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gpu")]
+    #[test]
+    #[ignore = "requires a panel summary and its level-seven parent directories"]
+    fn replay_selected_parent_archives() {
+        let summary = read("results/summary.json");
+        let rows = summary["parents"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        let mut roots = BTreeMap::new();
+        let parents = rows
+            .iter()
+            .map(|r| Err(level7::parent(r["name"].as_str().unwrap(), &mut roots, false)))
+            .collect::<Vec<Result<Value, Parent>>>();
+        let reports = parallel(rows.len(), |i| {
+            let p = parents[i].as_ref().err().unwrap().clone().with_index();
+            parent(&p, &rows[i], false, None, 1)
+        });
+        replay_blocked(&parents, &reports);
+    }
+
     #[test]
     fn heavy_first_preserves_report_identity_and_ties() {
         for workers in [1, 2, 16] {
