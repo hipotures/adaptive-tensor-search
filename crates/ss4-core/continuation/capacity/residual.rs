@@ -12,16 +12,23 @@ fn grid(plan: &Mixed, map: &[u8], i: usize, cap: usize) -> Option<(Mixed, Capaci
     }
     Some((next, table))
 }
-fn span(table: &Capacity, cover: bool) -> Option<Value> {
-    let s = table.span_cut(&reducer(), cover)?;
+fn span(table: &Capacity, cover: bool, expired: impl Fn() -> bool) -> Option<Value> {
+    let s = table.span_cut_until(&reducer(), cover, expired)?;
     Some(
         json!({"rule":"span","mask":s.mask,"rank":s.rank,"live":s.live,"forms":s.forms,"cover":s.cover}),
     )
 }
-fn row(plan: &Mixed, map: &[u8], i: usize, cap: usize, nodes: usize) -> Option<Value> {
+fn row(
+    plan: &Mixed,
+    map: &[u8],
+    i: usize,
+    cap: usize,
+    nodes: usize,
+    expired: impl Fn() -> bool + Copy,
+) -> Option<Value> {
     let (next, mut table) = grid(plan, map, i, cap)?;
     if nodes == 4096 {
-        if let Some(proof) = span(&table, false) {
+        if let Some(proof) = span(&table, false, expired) {
             return Some(proof);
         }
     }
@@ -31,46 +38,66 @@ fn row(plan: &Mixed, map: &[u8], i: usize, cap: usize, nodes: usize) -> Option<V
             fail_fast: true,
         },
     };
+    let excluded = |p: &Mixed, j, g| {
+        !expired()
+            && p.child(j)
+                .is_some_and(|t| tree.inspect(&t, g).decision == Decision::Excluded)
+    };
     let c = if cap == 18 {
         // At cap 18 we need a complete test even at unit multiplicity.
-        table.refine_nested(CHECKS, |p, j, g| {
-            p.child(j)
-                .is_some_and(|t| tree.inspect(&t, g).decision == Decision::Excluded)
-        })?
+        table.refine_nested(CHECKS, excluded)?
     } else {
-        table.inspect(&tree, CHECKS)?
+        table.refine(CHECKS, excluded)?
     };
-    assert!(c.check(&next, cap, |p, e| {
+    let checked = c.check(&next, cap, |p, e| {
         (e.cap == 18 && cut(map[cell(plan, i, e.index)]))
-            || (e.cap <= 18
-                && tree.inspect(&p.child(e.index).unwrap(), e.cap).decision == Decision::Excluded)
-    }));
+            || (e.cap <= 18 && excluded(p, e.index, e.cap))
+    });
+    if expired() {
+        return None;
+    }
+    assert!(checked);
     let mut v = proof(c);
     v["premises"].as_array_mut().unwrap().retain(|e| e[3] != 18);
     v["nodes"] = json!(nodes);
     Some(v)
 }
-fn tight(table: &Capacity, rows: &[(usize, Capacity)]) -> Option<Value> {
-    let s = table.tight_cut(&reducer(), rows)?;
+fn tight(
+    table: &Capacity,
+    rows: &[(usize, Capacity)],
+    expired: impl Fn() -> bool,
+) -> Option<Value> {
+    let s = table.tight_cut_until(&reducer(), rows, expired)?;
     Some(
         json!({"rule":"tight","mask":s.mask,"live":s.live,"bases":s.bases,"residuals":s.residuals}),
     )
 }
 
-fn tight_parent(plan: &Mixed, map: &[u8], outer: &mut Capacity, open: &[usize]) -> Option<Value> {
-    if open.len() > 3 {
+fn tight_parent(
+    plan: &Mixed,
+    map: &[u8],
+    outer: &Capacity,
+    open: &[usize],
+    expired: impl Fn() -> bool + Copy,
+) -> Option<Value> {
+    if open.len() > 3 || expired() {
         return None;
     }
     let first = plan.first()?;
     let mut rows = vec![];
     let mut caps = BTreeMap::new();
+    // These tighter caps are justified only by this candidate proof.
+    let mut candidate = outer.clone();
     for &i in open {
-        let proof = row(plan, map, i, 18, 262144)?;
+        if expired() {
+            return None;
+        }
+        let proof = row(plan, map, i, 18, 262144, expired)?;
         caps.insert(i, proof);
-        assert!(outer.record(&first, i, 18));
+        assert!(candidate.record(&first, i, 18));
         rows.push((i, grid(plan, map, i, 19)?.1));
     }
-    let mut result = tight(outer, &rows)?;
+    let mut result = tight(&candidate, &rows, expired)?;
     result["cap18"] = json!(caps);
     Some(result)
 }
@@ -92,7 +119,7 @@ fn tight_row(
     }
     let (next, mut table) = grid(plan, map, i, 19)?;
     for &j in &live {
-        if tree().inspect(&next.child(j)?, 17).decision != Decision::Excluded {
+        if expired() || tree().inspect(&next.child(j)?, 17).decision != Decision::Excluded {
             return None;
         }
         assert!(table.record(&next, j, 17));
@@ -101,7 +128,7 @@ fn tight_row(
         let s = table.tight_cut_extended(&tree(), &[], expired)?;
         json!({"rule":"tight","mask":s.mask,"live":s.live,"bases":s.bases,"residuals":s.residuals})
     } else {
-        tight(&table, &[])?
+        tight(&table, &[], expired)?
     };
     result["cap17"] = json!(live);
     Some(result)
@@ -162,7 +189,7 @@ pub(super) fn parent(
         let next = plan.second(i)?;
         if (0..next.branches()).all(|j| cut(map[cell(plan, i, j)])) {
             assert!(outer.record(&first, i, 19));
-        } else if let Some(v) = row(plan, map, i, 19, 4096) {
+        } else if let Some(v) = row(plan, map, i, 19, 4096, expired) {
             proofs.insert(i, v);
             assert!(outer.record(&first, i, 19));
         } else {
@@ -174,7 +201,7 @@ pub(super) fn parent(
             if expired() {
                 return None;
             }
-            if let Some(v) = row(plan, map, i, 19, 262144) {
+            if let Some(v) = row(plan, map, i, 19, 262144, expired) {
                 proofs.insert(i, v);
                 assert!(outer.record(&first, i, 19));
             }
@@ -189,7 +216,9 @@ pub(super) fn parent(
     } else {
         // Try the cheaper span proof first. Preserve the same premises
         // for full parent compatibility before paying for tight rows.
-        if let Some(v) = span(&outer, true).or_else(|| tight_parent(plan, map, &mut outer, &open)) {
+        if let Some(v) =
+            span(&outer, true, expired).or_else(|| tight_parent(plan, map, &outer, &open, expired))
+        {
             v
         } else if !extended && open.len() > 16 {
             alternate_rows(plan, map, &open, &mut proofs, expired)?
@@ -209,11 +238,14 @@ pub(super) fn parent(
             if open.iter().all(|i| proofs.contains_key(i)) {
                 json!({"rule":"all_rows"})
             } else {
-                span(&outer, true)
+                span(&outer, true, expired)
                     .or_else(|| alternate_rows(plan, map, &open, &mut proofs, expired))?
             }
         }
     };
+    if expired() {
+        return None;
+    }
     Some(json!({"outer":conclusion,"rows":proofs,"uses_grid":true}))
 }
 
@@ -290,7 +322,10 @@ mod tests {
                 assert!(table.record(&first, i, 19));
             }
         }
-        let v = tight_parent(&p, &map, &mut table, &open).unwrap();
+        assert!(tight_parent(&p, &map, &table, &open, || true).is_none());
+        assert!(tight_row(&p, &map, 352, false, || true).is_none());
+        let v = tight_parent(&p, &map, &table, &open, || false).unwrap();
+        assert!(table.tight_cut(&reducer(), &[]).is_none());
         assert_eq!(v["bases"], 168);
         assert_eq!(v["residuals"], 6);
         let v = tight_row(&p, &map, 352, false, || false).unwrap();
