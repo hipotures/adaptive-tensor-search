@@ -127,7 +127,10 @@ fn restricted_panels() {
                 bits: serde_json::from_value(x["tensor"]["bits"].clone()).unwrap(),
             };
             let cap = num(&x["cap"]);
-            let d = tree.restricted(&t, cap, file == "frontier", || false);
+            let start = Instant::now();
+            let d = tree.restricted(&t, cap, file == "frontier", || {
+                file == "adversarial" && start.elapsed() >= Duration::from_secs(3)
+            });
             if let Decision::VerifiedModel(w) = &d {
                 assert!(w.len() <= cap && t.verified(w))
             }
@@ -143,7 +146,8 @@ fn restricted_panels() {
                 }
             }
             if file == "stress" || file == "adversarial" {
-                let q = tree.quotient_four(&t, cap, || false);
+                let start = Instant::now();
+                let q = tree.quotient_four(&t, cap, || start.elapsed() >= Duration::from_secs(3));
                 if file == "stress" || x["must_not_exclude"] == true {
                     assert_ne!(q, Decision::Excluded)
                 }

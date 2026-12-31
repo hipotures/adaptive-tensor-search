@@ -633,7 +633,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         "Paused"
     } else if fixture {
         "Fixture"
-    } else if algebra_only && Instant::now() < deadline {
+    } else if algebra_only && Instant::now() < deadline - Duration::from_secs(3) {
         "Algebra complete"
     } else if done.len() == names.len() && done.iter().all(|r| r["pending"] == 0) {
         "Queue exhausted"
