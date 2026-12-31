@@ -208,6 +208,7 @@ fn replacing_a_record_matches_reimport() {
                 .map(|id| Row {
                     id,
                     owner: id,
+                    same_id_alias: false,
                     reason: "nodes".into(),
                     h: None,
                     h_exact: false,

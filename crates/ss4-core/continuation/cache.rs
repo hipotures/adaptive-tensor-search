@@ -69,6 +69,7 @@ impl Leaves {
     }
 }
 pub fn reuse(row: &mut Row, id: usize) {
+    row.same_id_alias = row.owner == id;
     row.id = id;
     row.extra_ns = 0;
     row.h_ns = 0;
@@ -80,6 +81,20 @@ pub fn reuse(row: &mut Row, id: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aliases_across_covers_keep_their_owner_without_counting_twice() {
+        let c = Leaves::new();
+        let mut t = TensorF2::zero([2; 3]);
+        t.toggle([1, 1, 1]);
+        let mut stats = Stats::default();
+        for id in [0, 0, 1] {
+            let row = c.get(id, &t, 1);
+            let restored: Row = serde_json::from_value(json!(row)).unwrap();
+            assert_eq!(restored.owner, 0);
+            stats.add(&restored);
+        }
+        assert_eq!((stats.images, stats.unique, stats.aliases), (3, 1, 2));
+    }
     #[test]
     fn exact_only() {
         let c = Leaves::new();

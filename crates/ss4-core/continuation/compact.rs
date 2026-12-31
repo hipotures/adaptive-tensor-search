@@ -150,6 +150,7 @@ pub fn decode_record(p: &Parent, id: usize, raw: &[u8], audit_inputs: bool) -> R
             Row {
                 id,
                 owner: id,
+                same_id_alias: false,
                 reason,
                 nodes,
                 h: None,
@@ -209,6 +210,7 @@ mod tests {
                 .map(|id| Row {
                     id,
                     owner: id,
+                    same_id_alias: false,
                     reason: REASONS[id % REASONS.len()].to_owned(),
                     nodes: id,
                     h: None,

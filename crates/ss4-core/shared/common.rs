@@ -48,6 +48,9 @@ impl Key {
 struct Row {
     id: usize,
     owner: usize,
+    // A cached leaf can have the same local ID in two different covers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    same_id_alias: bool,
     reason: String,
     h: Option<usize>,
     h_exact: bool,
@@ -86,6 +89,7 @@ impl Row {
         Self {
             id,
             owner: id,
+            same_id_alias: false,
             reason: s.reason.into(),
             h,
             h_exact,
@@ -113,6 +117,7 @@ struct Stats {
     ns: u64,
     extra_ns: u64,
     reasons: BTreeMap<String, usize>,
+    // The span filter skips dimensions above 18.
     h_exact: [usize; 19],
     h_lower: [usize; 19],
     dfs: [usize; 4],
@@ -129,7 +134,7 @@ impl Stats {
             _ => self.models += 1,
         }
         *self.reasons.entry(row.reason.clone()).or_default() += 1;
-        if row.owner != row.id {
+        if row.same_id_alias || row.owner != row.id {
             self.aliases += 1;
             return;
         }
