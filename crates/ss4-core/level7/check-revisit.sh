@@ -47,6 +47,14 @@ diff -u <(printf '123abcd Revisit UNKNOWN %s\n' --revisit-unknowns --finalize) c
 cmp valid resume/summary.json
 [[ $(cat results/exit-code) == 0 ]]
 rm -r results calls
+SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SAT=off reject
+SS4_LEVEL7_REVISIT=parents SS4_LEVEL7_SECONDS=300 bash "$here/configure.sh"
+[[ $(cat level7-mode) == finish-parents && $(cat budget_s) == 300 ]]
+sha256sum ./level7-mode ./sat-policy ./resume/summary.json >inputs.sha256
+bash worker.sh
+diff -u <(printf '123abcd Parent Finish %s\n' --finish-parents --finalize) calls
+cmp valid resume/summary.json
+rm -r results calls
 echo standard >level7-mode
 if bash worker.sh >tamper.log 2>&1; then exit 1; fi
 grep -q "level7-mode" tamper.log

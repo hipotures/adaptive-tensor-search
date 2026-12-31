@@ -59,7 +59,7 @@ case "$stage" in
         cp "$pkg/continuation/snapshot.sh" .
         if [[ $(cat "$prev/stage") == level7 ]]; then
             [[ ! -e "$prev/results/witness.json" ]]
-            jq -e '(.phase=="Paused" or .phase=="Time budget reached" or .phase=="Algebra complete" or .phase=="Queue exhausted") and .fixture==false' "$prev/results/summary.json"
+            jq -e '(.phase=="Paused" or .phase=="Time budget reached" or .phase=="Algebra complete" or .phase=="Parent checks complete" or .phase=="Queue exhausted") and .fixture==false' "$prev/results/summary.json"
             cp "$prev/level7.json" .
             if [[ -e "$prev/results/audit-index.json" ]]; then
                 [[ $(cat "$prev/results/exit-code") == 0 ]]

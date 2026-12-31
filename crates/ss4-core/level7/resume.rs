@@ -201,7 +201,7 @@ pub(super) fn revisit(
     seed: &str,
     clock: &checkpoint::Clock,
     deadline: Instant,
-) {
+) -> usize {
     let mut start = 0;
     let mut jobs = vec![];
     for (i, names) in waves.iter().enumerate() {
@@ -217,6 +217,7 @@ pub(super) fn revisit(
         start += names.len();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let checked = std::sync::atomic::AtomicUsize::new(0);
     let read_only = &*rows;
     let changes = std::thread::scope(|scope| {
         let work = || {
@@ -245,7 +246,10 @@ pub(super) fn revisit(
                     let time = Instant::now();
                     if let Some(proof) = capacity::cross_parent(&p.plan, &map, Some(deadline)) {
                         out.push((i, start, j, proof, time.elapsed().as_millis() as u64));
+                    } else if Instant::now() >= deadline || scheduler::stopping() {
+                        break;
                     }
+                    checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             out
@@ -279,4 +283,5 @@ pub(super) fn revisit(
             archived.retain(|pair| *pair != (i, start));
         }
     }
+    checked.load(std::sync::atomic::Ordering::Relaxed)
 }

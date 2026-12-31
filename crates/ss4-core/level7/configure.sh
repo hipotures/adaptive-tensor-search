@@ -7,8 +7,9 @@ seconds=${SS4_LEVEL7_SECONDS:-600}
 [[ $seconds =~ ^[1-9][0-9]{0,8}$ ]] && ((seconds >= 14 && seconds <= 315360000)) || exit 64
 case ${SS4_LEVEL7_REVISIT:-0} in
     0) mode=standard ;;
-    1)
+    1|parents)
         mode=revisit-unknowns
+        if [[ $SS4_LEVEL7_REVISIT == parents ]]; then mode=finish-parents; fi
         [[ $policy == deferred && -s resume/summary.json ]] || {
             echo "Algebra revisit requires a level-seven checkpoint and deferred SAT policy" >&2
             exit 64
@@ -30,7 +31,7 @@ case ${SS4_LEVEL7_REVISIT:-0} in
             exit 64
         }
         ;;
-    *) echo "SS4_LEVEL7_REVISIT must be 0 or 1" >&2; exit 64 ;;
+    *) echo "SS4_LEVEL7_REVISIT must be 0, 1 or parents" >&2; exit 64 ;;
 esac
 printf '%s\n' "$seconds" >budget_s
 printf '%s\n' "$policy" >sat-policy

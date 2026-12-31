@@ -34,12 +34,17 @@ case $stage in
             grep -Fxq "$(sha256sum ./level7-mode)" inputs.sha256
             case $(cat level7-mode) in
                 standard) ;;
-                revisit-unknowns)
+                revisit-unknowns|finish-parents)
                     [[ -s resume/summary.json && $(cat sat-policy) == deferred ]]
                     rev=$(head -c 7 provenance.txt)
                     [[ $rev =~ ^[0-9a-f]{7}$ ]]
-                    export SS4_VARIANT="$rev Revisit UNKNOWN"
-                    args=(--revisit-unknowns)
+                    if [[ $(cat level7-mode) == finish-parents ]]; then
+                        export SS4_VARIANT="$rev Parent Finish"
+                        args=(--finish-parents)
+                    else
+                        export SS4_VARIANT="$rev Revisit UNKNOWN"
+                        args=(--revisit-unknowns)
+                    fi
                     ;;
                 *) echo "Invalid level-seven mode" >&2; exit 64 ;;
             esac

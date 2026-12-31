@@ -444,7 +444,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let mut gpu = None;
     let screen_pool = screen::pool();
     let prior = resume::load(&seed, &waves);
-    let algebra_only = env::args().any(|a| a == "--revisit-unknowns");
+    let parents_only = env::args().any(|a| a == "--finish-parents");
+    let revisit = env::args().any(|a| a == "--revisit-unknowns");
+    assert!(!(parents_only && revisit));
+    let algebra_only = parents_only || revisit;
     if algebra_only {
         assert!(
             !fixture
@@ -576,11 +579,42 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         }
     }
     assert!(done.len() >= prior.len());
+    let mut parents_complete = false;
     if !fixture && done.len() == names.len() && Instant::now() < deadline {
-        resume::revisit(&mut done, &waves, &mut archived, &seed, &rt.clock, deadline);
+        let scheduled = done.iter().filter(|r| r["phase"] != "Closed").count();
+        let queued = |rows: &[Value]| -> usize {
+            rows.iter()
+                .map(|r| r["sat_pending"].as_u64().unwrap_or(0) as usize)
+                .sum()
+        };
+        let before = queued(&done);
+        if parents_only {
+            show(
+                &mut view,
+                &rt,
+                start,
+                &done,
+                &[],
+                "Parent checks",
+                "running",
+            );
+        }
+        let checked = resume::revisit(&mut done, &waves, &mut archived, &seed, &rt.clock, deadline);
+        let avoided = before.checked_sub(queued(&done)).unwrap();
+        rt.sat_avoided += avoided;
+        if parents_only {
+            let remaining = done.iter().filter(|r| r["phase"] != "Closed").count();
+            parents_complete = checked == scheduled;
+            println!(
+                "{}",
+                json!({"phase":"Parent checks","scheduled":scheduled,"checked":checked,
+                "closed":scheduled-remaining,"remaining":remaining,"sat_avoided":avoided,
+                "elapsed":start.elapsed().as_secs_f64()})
+            );
+        }
     }
     let mut algebra_complete = false;
-    if algebra_only {
+    if revisit {
         algebra_complete = algebra::run(
             &mut done, &waves, &seed, &mut rt, &mut view, start, deadline,
         );
@@ -634,6 +668,8 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         "Paused"
     } else if fixture {
         "Fixture"
+    } else if parents_complete {
+        "Parent checks complete"
     } else if algebra_complete {
         "Algebra complete"
     } else if algebra_only {
