@@ -4,12 +4,14 @@ use super::*;
 use std::sync::{Arc, Mutex, OnceLock};
 type Shard = Mutex<HashMap<Key, Arc<OnceLock<Row>>>>;
 pub struct Leaves {
+    pub(super) pilots: [OnceLock<a16::Pilot>; 32],
     shards: Vec<Shard>,
     columns: Vec<OnceLock<([usize; 3], usize, u32)>>,
 }
 impl Leaves {
     pub fn new() -> Self {
         Self {
+            pilots: Default::default(),
             shards: (0..64).map(|_| Shard::default()).collect(),
             columns: (0..32).map(|_| OnceLock::new()).collect(),
         }

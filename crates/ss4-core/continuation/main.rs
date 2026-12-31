@@ -1,5 +1,6 @@
 //! Stratified mixed projection diagnostic. Parent decisions stay local.
 #![allow(dead_code)]
+mod a16;
 mod audit;
 mod cache;
 mod capacity;
@@ -14,16 +15,15 @@ mod display;
 mod level7;
 mod scheduler;
 use nodus::tensor_f2::{
-    centroid,
+    TensorF2, Triple, centroid,
     reduce::{
         self,
         adaptive::{Decision, ReductionConfig, ReductionTree, Span},
         mixed::Mixed,
     },
-    TensorF2, Triple,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss4_core::{prior, reduction, tree};
 use std::{
@@ -184,13 +184,20 @@ impl Parent {
         }
     }
     fn image(&self, id: usize) -> (TensorF2, usize) {
+        let (t, [_, b]) = self.image_axes(id);
+        (t, b)
+    }
+    fn image_axes(&self, id: usize) -> (TensorF2, [usize; 2]) {
         let j = if self.plan.stages()[0].0 == 0 {
             id
         } else {
             id % 32 * (self.plan.branches() / 32) + id / 32
         };
         let (t, perm) = self.plan.image(j).unwrap();
-        (t, perm.iter().position(|&x| x == 1).unwrap())
+        (
+            t,
+            [0, 1].map(|mode| perm.iter().position(|&x| x == mode).unwrap()),
+        )
     }
     fn primary(&self, t: &TensorF2, axis: usize) -> Mixed {
         let plan = tree()
@@ -248,18 +255,17 @@ impl Parent {
         leaves: &cache::Leaves,
     ) -> (Record, bool) {
         let clock = Instant::now();
-        let (t, axis) = self.image(id);
+        let (t, axes) = self.image_axes(id);
+        let axis = axes[1];
         let hash = fingerprint(&t);
         let inherited = self.map[id] == 8;
         let existing = self.has_prefix(id);
         let mut rec: Record = if existing {
             let r = self.prefix(id);
-            assert_eq!(
-                (&r.name, r.id, r.axis, &r.hash),
-                (&self.name, id, axis, &hash)
-            );
+            assert_eq!((&r.name, r.id, &r.hash), (&self.name, id, &hash));
+            a16::check_axis(self, &t, axes, &r);
             if r.capacity.is_some() {
-                assert_eq!(r.capacity, capacity::replay_prefix(&t, axis, &r).0);
+                assert_eq!(r.capacity, capacity::replay_prefix(&t, r.axis, &r).0);
             }
             if let Some(w) = &r.prefix_model {
                 w.check(&t);
@@ -267,6 +273,22 @@ impl Parent {
             }
             r
         } else {
+            if let Some((a, capacity)) = leaves.short_cover(self, id, &t, axes[0], deadline) {
+                return (
+                    Record {
+                        engine: 1,
+                        name: self.name.clone(),
+                        id,
+                        axis: axes[0],
+                        hash,
+                        attempts: vec![a],
+                        capacity,
+                        prefix_model: None,
+                        ms: clock.elapsed().as_millis() as u64,
+                    },
+                    true,
+                );
+            }
             let primary = leaves.primary(self, id, &t, axis);
             let warm = if inherited {
                 let (prior, ids) = self.old.as_ref().unwrap();

@@ -101,7 +101,7 @@ pub fn stronger(t: &TensorF2, attempts: &[Attempt]) -> (Option<Value>, Option<Wi
             return (
                 Some(json!({"axis":axis,"profile_nodes":stats.visited,"profiles":stats.profiles})),
                 None,
-            )
+            );
         }
         Decision::VerifiedModel(w) => return found(w, json!({"profile_axis":axis})),
         Decision::Unresolved => (),
@@ -346,7 +346,9 @@ pub fn replay(parents: &[Parent]) {
                 continue;
             }
             let r = p.prefix(id);
-            let (t, axis) = p.image(id);
+            let (t, axes) = p.image_axes(id);
+            a16::check_axis(p, &t, axes, &r);
+            let axis = r.axis;
             assert_eq!(
                 (&r.name, r.id, r.axis, &r.hash),
                 (&p.name, id, axis, &fingerprint(&t))

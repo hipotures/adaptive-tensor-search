@@ -321,8 +321,9 @@ fn screen(p: &Value, base: &str, files: &[String], fixture: bool) -> (Vec<u8>, V
 }
 
 fn replay(p: &Parent, r: &Record) {
-    let (t, axis) = p.image(r.id);
-    assert_eq!(axis, r.axis);
+    let (t, axes) = p.image_axes(r.id);
+    a16::check_axis(p, &t, axes, r);
+    let axis = r.axis;
     assert_eq!(fingerprint(&t), r.hash);
     let (result, _) = capacity::replay_prefix(&t, axis, r);
     if let Some(w) = &r.prefix_model {
@@ -780,11 +781,10 @@ mod tests {
             expected.clone(),
             [first.clone(), "map.json".into()].into_iter(),
         );
-        assert!(std::panic::catch_unwind(|| verify_inventory(
-            expected,
-            [first, other].into_iter()
-        ))
-        .is_err());
+        assert!(
+            std::panic::catch_unwind(|| verify_inventory(expected, [first, other].into_iter()))
+                .is_err()
+        );
     }
     #[test]
     fn only_sat_can_precede_a_later_seal() {

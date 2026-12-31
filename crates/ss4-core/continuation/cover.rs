@@ -144,7 +144,7 @@ pub fn evaluate(items: &[(usize, TensorF2)], goal: usize) -> Vec<Row> {
     })
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Attempt {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<usize, (u32, usize)>,

@@ -103,9 +103,10 @@ pub fn decode_record(p: &Parent, id: usize, raw: &[u8], audit_inputs: bool) -> R
     if !data.starts_with(br#"{"all_cut_v1":"#) {
         let r: Record = serde_json::from_slice(data).unwrap();
         if audit_inputs {
-            let (t, axis) = p.image(id);
+            let (t, axes) = p.image_axes(id);
             assert_eq!(r.hash, fingerprint(&t));
-            assert_eq!(r.axis, axis);
+            a16::check_axis(p, &t, axes, &r);
+            let axis = r.axis;
             for a in &r.attempts {
                 let plan = Mixed::fixed(&t, &[(axis, a.stage.1)]).unwrap();
                 assert_eq!(plan.stages(), &[a.stage]);
@@ -131,9 +132,12 @@ pub fn decode_record(p: &Parent, id: usize, raw: &[u8], audit_inputs: bool) -> R
     let c = serde_json::from_slice::<Wire>(data).unwrap().all_cut_v1;
     assert_eq!((&c.name, c.id), (&p.name, id));
     assert_ne!(p.map[id], 8);
-    let (t, axis) = p.image(id);
+    let (t, axes) = p.image_axes(id);
     assert_eq!(c.hash, fingerprint(&t));
-    assert_eq!(c.stage.0, axis);
+    let axis = c.stage.0;
+    if axis != axes[1] {
+        assert!(a16::allowed(p) && axis == axes[0] && t.dims[axis] == 5 && c.stage == (axis, 1, 4));
+    }
     let plan = Mixed::fixed(&t, &[(axis, c.stage.1)]).unwrap();
     assert_eq!(plan.stages()[0], c.stage);
     assert_eq!(plan.target(18), Some(17));
