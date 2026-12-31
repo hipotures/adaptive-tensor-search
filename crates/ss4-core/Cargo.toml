@@ -44,3 +44,6 @@ path = "sample/main.rs"
 [[bin]]
 name = "ss4-continuation"
 path = "continuation/main.rs"
+
+[build-dependencies]
+sha2 = "0.10"

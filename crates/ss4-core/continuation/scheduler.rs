@@ -10,7 +10,7 @@ pub struct Runtime {
     pub workers: usize,
     pub tasks: Vec<usize>,
     pub saved: usize,
-    /// Newly proved prefixes only. Replayed proofs do not save another SAT attempt.
+    /// SAT work avoided by new prefix and parent proofs in this segment.
     pub sat_avoided: usize,
     pub replayed: usize,
     pub gpu: Option<Value>,

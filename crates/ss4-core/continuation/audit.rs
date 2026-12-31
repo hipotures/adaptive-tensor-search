@@ -373,6 +373,42 @@ fn replay_blocked(parents: &[Result<Value, Parent>], reports: &[Value]) {
     }
 }
 
+// A new parent proof can discharge all SAT slots on an unchanged, fully
+// screened grid. No other change to the row may bypass prefix replay.
+fn proof_only(old: &Value, row: &Value) -> bool {
+    if !matches!(old["phase"].as_str(), Some("Open" | "SAT"))
+        || !old["capacity_parent"].is_null()
+        || old["pending"].as_u64().is_none()
+        || old["pending"] != old["sat_pending"]
+        || old["unscreened"] != 0
+        || old["bypassed"].as_u64().unwrap_or(0) != 0
+        || row["phase"] != "Closed"
+        || row["pending"] != 0
+        || row["sat_pending"] != 0
+        || row["adaptive_capacity"] != true
+        || row["nested_capacity"] != true
+        || !matches!(row["capacity_parent"]["engine"].as_u64(), Some(3 | 4))
+    {
+        return false;
+    }
+    let mut expected = old.clone();
+    for key in [
+        "phase",
+        "pending",
+        "sat_pending",
+        "capacity_parent",
+        "adaptive_capacity",
+        "nested_capacity",
+        "parent_checks",
+        "parent_check_ms",
+    ] {
+        if let Some(value) = row.get(key) {
+            expected[key] = value.clone();
+        }
+    }
+    expected == *row
+}
+
 fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers: usize) -> Value {
     let base = format!("results/{}", p.name);
     let mut files = fs::read_dir(&base)
@@ -653,7 +689,7 @@ pub(super) fn run(fixture: bool) {
     if finalize {
         eprintln!("Hashing results with up to {} threads", threads());
     }
-    let mut index = finalize.then(|| files::Index::new(&summary));
+    let index = finalize.then(|| files::Index::new(&summary));
     if finalize {
         eprintln!(
             "Hashed results in {:.2}s, checking {} parents",
@@ -662,6 +698,8 @@ pub(super) fn run(fixture: bool) {
         );
     }
     let mut reused = 0;
+    let mut proof_checks = 0;
+    let mut previous = None;
     let mut parents = vec![];
     let mut roots = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
@@ -669,10 +707,36 @@ pub(super) fn run(fixture: bool) {
         let name = row["name"].as_str().unwrap();
         assert!(name.bytes().all(|c| c.is_ascii_digit() || c == b'-'));
         if reusable[i] {
-            if let Some(report) = index.as_mut().and_then(|idx| idx.reuse(row)) {
+            if let Some(report) = index.as_ref().and_then(|idx| idx.reuse(row)) {
                 reused += 1;
                 parents.push(Ok(report));
                 continue;
+            }
+            if let Some(idx) = index.as_ref().filter(|idx| idx.has_entry(name)) {
+                if row["phase"] == "Closed" && !fixture {
+                    let summary = previous.get_or_insert_with(|| {
+                        fs::read("resume/summary.json")
+                            .ok()
+                            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                            .unwrap_or(Value::Null)
+                    });
+                    let old = &summary["parents"][i];
+                    // Reconstruct the old key using CURRENT bytes, including
+                    // map.json, the original pack and every subsequent update.
+                    if let Some(mut report) = idx.reuse(old).filter(|_| proof_only(old, row)) {
+                        let p = grid::parent(name, &mut roots, false);
+                        let map: Vec<u8> =
+                            serde_json::from_value(read(&format!("results/{name}/map.json")))
+                                .unwrap();
+                        assert_eq!(json!(p.plan.stages()), row["stages"]);
+                        capacity::check_parent(&p, &map, row).expect("missing parent proof");
+                        report["phase"] = json!("Closed");
+                        report["pending"] = json!(0);
+                        parents.push(Ok(report));
+                        proof_checks += 1;
+                        continue;
+                    }
+                }
             }
         }
         let p = if let Some(src) = &source {
@@ -684,21 +748,15 @@ pub(super) fn run(fixture: bool) {
             });
             Parent::new(spec, root, &warm.as_ref().unwrap().refs, fixture)
         } else {
-            #[cfg(feature = "gpu")]
-            {
-                level7::parent(name, &mut roots, fixture)
-            }
-            #[cfg(not(feature = "gpu"))]
-            {
-                panic!("level seven requires the GPU-enabled checker")
-            }
+            grid::parent(name, &mut roots, fixture)
         };
         parents.push(Err(p));
     }
-    let fresh = rows.len() - reused;
+    let fresh = rows.len() - reused - proof_checks;
     let per_parent = (threads() / fresh.max(1)).max(1);
     if finalize {
         eprintln!("Replaying {fresh} parents, reusing {reused} unchanged parent audits");
+        eprintln!("Checked {proof_checks} new parent proofs on previously audited grids");
     }
     let finished = AtomicUsize::new(0);
     let mut work: Vec<_> = parents
@@ -766,6 +824,32 @@ pub(super) fn run(fixture: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_new_proof_can_discharge_the_same_grid() {
+        let old = json!({"name":"a","phase":"SAT","pending":4,"sat_pending":4,
+            "cuts":32,"unscreened":0,"bypassed":0,"capacity_ids":[1,2],"stats":{"sat":9}});
+        let mut row = old.clone();
+        row["phase"] = json!("Closed");
+        row["pending"] = json!(0);
+        row["sat_pending"] = json!(0);
+        row["nested_capacity"] = json!(true);
+        row["adaptive_capacity"] = json!(true);
+        row["capacity_parent"] = json!({"engine":3});
+        assert!(proof_only(&old, &row));
+        for (key, value) in [
+            ("sat_pending", json!(1)),
+            ("cuts", json!(33)),
+            ("capacity_ids", json!([2])),
+            ("stats", json!({"sat":10})),
+            ("capacity_parent", Value::Null),
+            ("name", json!("b")),
+            ("unscreened", json!(1)),
+        ] {
+            let mut changed = row.clone();
+            changed[key] = value;
+            assert!(!proof_only(&old, &changed));
+        }
+    }
     // The reduced fixture retains the inherited grids and original SAT packs.
     // Reconstruct every changed cell before using that grid for a parent proof.
     #[cfg(feature = "gpu")]

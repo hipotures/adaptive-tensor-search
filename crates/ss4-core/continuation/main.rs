@@ -11,6 +11,8 @@ mod deferred;
 mod device;
 mod display;
 mod leaves;
+#[path = "../level7/grid.rs"]
+mod grid;
 #[cfg(feature = "gpu")]
 #[path = "../level7/run.rs"]
 mod level7;

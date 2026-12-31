@@ -89,12 +89,38 @@ pub(super) fn pause() {
     publish(hashes());
 }
 
+fn scope(summary: &Value) -> Value {
+    json!({"version":2, "seed":summary["seed"], "fixture":summary["fixture"],
+        "rules":env!("SS4_AUDIT_RULES")})
+}
+
+fn compatible(old: &Value, current: &Value) -> bool {
+    if old == current {
+        return true;
+    }
+    // The last v1 release used the executable digest. Only migrate the
+    // reviewed pair of executable and replay sources, never a version range.
+    let [binary, rules]: [&str; 2] = include_str!("legacy-v1.txt")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    current["version"] == 2
+        && current["rules"] == rules
+        && old
+            == &json!({
+                "version":1,"seed":current["seed"],"fixture":current["fixture"],"checker":binary
+            })
+}
+
 fn prior(scope: &Value) -> Value {
     let Some(raw) = inherited() else {
         return Value::Null;
     };
-    let index: Value = serde_json::from_slice(&raw).unwrap();
-    if index["scope"] != *scope {
+    let Ok(index) = serde_json::from_slice::<Value>(&raw) else {
+        return Value::Null;
+    };
+    if !compatible(&index["scope"], scope) {
         return Value::Null;
     }
     index
@@ -106,11 +132,14 @@ pub(super) struct Index {
 }
 impl Index {
     pub(super) fn new(summary: &Value) -> Self {
-        let scope = json!({"version":1,"seed":summary["seed"],"fixture":summary["fixture"],
-             "checker":file_hash(&env::current_exe().unwrap())});
+        let scope = scope(summary);
         Self {
             sums: hashes(),
-            prior: prior(&scope),
+            prior: if env::args().any(|a| a == "--full-audit") {
+                Value::Null
+            } else {
+                prior(&scope)
+            },
             scope,
         }
     }
@@ -129,9 +158,13 @@ impl Index {
         }
         format!("{:x}", h.finalize())
     }
-    pub(super) fn reuse(&mut self, row: &Value) -> Option<Value> {
+    pub(super) fn has_entry(&self, name: &str) -> bool {
+        self.prior["parents"].get(name).is_some()
+    }
+    pub(super) fn reuse(&self, row: &Value) -> Option<Value> {
         let entry = &self.prior["parents"][row["name"].as_str()?];
-        (entry["key"] == self.key(row)).then(|| entry["report"].clone())
+        (entry["key"] == self.key(row) && entry["report"].is_object())
+            .then(|| entry["report"].clone())
     }
     pub(super) fn finish(mut self, rows: &[Value], reports: &[Value], reusable: &[bool]) {
         let mut parents = BTreeMap::new();
@@ -165,6 +198,32 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reuse_requires_matching_rules_queue_and_fixture() {
+        let now = scope(&json!({"seed":"queue","fixture":false}));
+        assert!(compatible(&now, &now));
+        for (field, value) in [
+            ("seed", json!("different")),
+            ("fixture", json!(true)),
+            ("rules", json!("other")),
+            ("version", json!(1)),
+        ] {
+            let mut other = now.clone();
+            other[field] = value;
+            assert!(!compatible(&other, &now));
+        }
+        let mut words = include_str!("legacy-v1.txt").split_whitespace();
+        let mut old =
+            json!({"version":1,"fixture":false,"seed":"queue","checker":words.next().unwrap()});
+        let mut migrated = now.clone();
+        migrated["rules"] = json!(words.next().unwrap());
+        assert!(compatible(&old, &migrated));
+        let mut changed = migrated.clone();
+        changed["rules"] = json!("new verification logic");
+        assert!(!compatible(&old, &changed));
+        old["checker"] = json!("unknown checker");
+        assert!(!compatible(&old, &migrated));
+    }
     #[test]
     fn index_receipt_binds_exact_bytes_and_path() {
         let sha = digest(b"index");
