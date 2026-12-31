@@ -148,3 +148,38 @@ fn archived_turn_restores_pending_ids_and_leaves_siblings_intact() {
     assert!(restored > 0);
     eprintln!("Restored {restored} deferred SAT prefixes");
 }
+
+#[test]
+#[ignore = "requires a writable copy of a single archived SAT wave closed by cross-mode propagation"]
+fn restored_wave_closes_before_sat_with_unchanged_siblings() {
+    let summary = read("results/summary.json");
+    let original = summary["parents"].as_array().unwrap();
+    let mut rows = original.clone();
+    let waves: Vec<Vec<String>> = vec![rows
+        .iter()
+        .map(|r| r["name"].as_str().unwrap().to_owned())
+        .collect()];
+    let seed = summary["seed"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut wave = parked(0, 0, &rows, &mut Roots::new(), deadline).unwrap();
+    wave.recheck_cross(Instant::now());
+    assert!(wave.passes.iter().all(|pass| pass.proof.is_none()));
+    wave.recheck_cross(deadline);
+    assert!(wave.passes.iter().all(|pass| pass.proof.is_some()));
+    let mut waiting = VecDeque::from([wave]);
+    let mut clock = checkpoint::Clock::default();
+    sat_turn(&mut waiting, &mut rows, &waves, seed, deadline, &clock);
+    clock.finish();
+    assert!(waiting.is_empty());
+    assert_eq!(unseal("results/wave-00000.json")["rows"], json!(rows));
+    for (before, after) in original.iter().zip(&rows) {
+        if before["phase"] != "SAT" {
+            assert_eq!(before, after);
+            continue;
+        }
+        assert_eq!(before["stats"], after["stats"]);
+        assert_eq!(after["phase"], "Closed");
+        assert_eq!(after["sat_pending"], 0);
+        assert_eq!(after["capacity_parent"]["engine"], 3);
+    }
+}

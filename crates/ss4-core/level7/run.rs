@@ -187,6 +187,25 @@ struct SatWave {
     memo: deferred::Memo,
 }
 
+impl SatWave {
+    // Older checkpoints may have parked the entire wave before cross-mode
+    // propagation existed. Revisit only the restored SAT members, once on
+    // admission. Keep every prefix intact for the native proof replay.
+    fn recheck_cross(&mut self, deadline: Instant) {
+        for (p, pass) in self.parents.iter().zip(&mut self.passes) {
+            if Instant::now() >= deadline || scheduler::stopping() {
+                break;
+            }
+            if pass.proof.is_none() {
+                let start = Instant::now();
+                pass.proof = capacity::cross_parent(&p.plan, &p.map, Some(deadline));
+                pass.ms += start.elapsed().as_millis();
+                pass.checks += 1;
+            }
+        }
+    }
+}
+
 fn sat_ready(done: &[Value], total: usize, waiting: usize) -> bool {
     waiting > 0
         && done.len() == total
@@ -553,10 +572,11 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     {
         if let Some((i, offset)) = archived.pop_front() {
             let rows = &done[offset..offset + waves[i].len()];
-            let Some(wave) = resume::parked(i, offset, rows, &mut roots, deadline) else {
+            let Some(mut wave) = resume::parked(i, offset, rows, &mut roots, deadline) else {
                 break;
             };
             gpu.get_or_insert_with(|| device::Worker::start(&wave.parents, start, deadline));
+            wave.recheck_cross(deadline);
             waiting.push_front(wave);
         }
         sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);

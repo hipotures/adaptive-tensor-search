@@ -186,7 +186,11 @@ pub fn adaptive_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> O
     cross_parent(plan, map, deadline).or_else(|| adaptive_v2(plan, map, deadline))
 }
 
-fn cross_parent(plan: &Mixed, map: &[u8], deadline: Option<Instant>) -> Option<Value> {
+pub(super) fn cross_parent(
+    plan: &Mixed,
+    map: &[u8],
+    deadline: Option<Instant>,
+) -> Option<Value> {
     assert_eq!(map.len(), plan.branches());
     if !map.iter().any(|&s| !cut(s)) || !map.iter().any(|&s| cut(s)) {
         return None;
