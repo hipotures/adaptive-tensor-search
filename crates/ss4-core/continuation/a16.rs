@@ -130,3 +130,72 @@ impl cache::Leaves {
         prove(t, axis, deadline)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_cover_rejects_a_planted_model_and_expired_budget() {
+        let mut t = TensorF2::zero([5; 3]);
+        for i in 0..5 {
+            t.toggle([1 << i; 3]);
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(prove(&t, 0, end).is_none());
+        assert!(prove(&t, 0, Instant::now()).is_none());
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn replay_short_cover_requires_the_original_axis_and_all_children() {
+        let orbit = "0123456";
+        let root = reduction::discover_root(&tree::Problem::new(orbit), 4096).unwrap();
+        let (root_tensor, _) = prior::replay(orbit, &root, 128);
+        let mut p = level7::parent("0123456-128", &mut BTreeMap::new(), false);
+        p.plan = Mixed::fixed(&root_tensor, &[(0, 2), (1, 1023)]).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let (id, t, axes, (a, capacity)) = (0..64)
+            .find_map(|id| {
+                let (t, axes) = p.image_axes(id);
+                let proof = prove(&t, axes[0], end)?;
+                Some((id, t, axes, proof))
+            })
+            .expect("expected an A cover on the fixed AB grid");
+        let mut r = Record {
+            id,
+            name: p.name.clone(),
+            engine: 1,
+            axis: axes[0],
+            hash: fingerprint(&t),
+            attempts: vec![a],
+            capacity,
+            prefix_model: None,
+            ms: 0,
+        };
+        assert_eq!(status(&r), 6);
+        assert!(r.remaining_sat().is_none());
+        for full in [false, true] {
+            let raw = compact::expand(&compact::encode(&r, full));
+            let saved = compact::decode_record(&p, id, &raw, true);
+            check_axis(&p, &t, axes, &saved);
+            assert_eq!(saved.attempts[0].inputs, r.attempts[0].inputs);
+            assert_eq!(saved.capacity, r.capacity);
+            if saved.capacity.is_some() {
+                assert_eq!(
+                    capacity::replay_prefix(&t, saved.axis, &saved).0,
+                    saved.capacity
+                );
+            }
+        }
+        let rejected = |r: &Record| {
+            let raw = compact::expand(&compact::encode(r, true));
+            std::panic::catch_unwind(|| compact::decode_record(&p, id, &raw, true)).is_err()
+        };
+        r.axis = axes[1];
+        assert!(rejected(&r));
+        r.axis = axes[0];
+        r.attempts[0].checks.pop();
+        assert!(rejected(&r));
+    }
+}
