@@ -45,7 +45,6 @@ fn atomic(path: &str, bytes: &[u8]) {
     let mut file = fs::File::create(&tmp).unwrap();
     file.write_all(bytes).unwrap();
     file.sync_all().unwrap();
-    checkpoint();
     fs::rename(tmp, path).unwrap();
     fs::File::open(".").unwrap().sync_all().unwrap();
 }
@@ -133,6 +132,9 @@ impl Index {
             );
         }
         let index = json!({"scope":self.scope,"parents":parents});
+        // Cooperative stops are allowed until publication starts. Once
+        // started, finish both reports and the manifest as one critical section.
+        checkpoint();
         for (path, value) in [
             ("results/audit.json", json!(reports)),
             ("results/audit-index.json", index),

@@ -56,7 +56,10 @@ if [[ -d results ]]; then
         echo "$rc" >results/exit-code
         if ((rc == 0)); then
             ./checker --finalize || { rc=$?; echo "$rc" >results/exit-code; }
-        elif ((rc == 75)); then
+        fi
+        if ((rc == 75)); then
+            # A stop during finalization also needs a fresh pause receipt.
+            rm -f -- results/audit.json results/audit-index.json
             # Keep paused checkpoints resumable without claiming a completed audit.
             ./checker --manifest || exit "$?"
         fi
