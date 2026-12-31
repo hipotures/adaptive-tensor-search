@@ -241,3 +241,33 @@ mod tests {
         assert_eq!(data["satLeaders"][0]["queued"], 8);
     }
 }
+
+fn run_title(variant: &str, id: &str, seconds: u64) -> String {
+    let name = variant
+        .trim()
+        .strip_prefix("ss4-level7-")
+        .unwrap_or(variant.trim());
+    let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
+    let name = if name.is_empty() { "Resume" } else { &name };
+    let short: String = id.chars().take(8).collect();
+    format!("{name} · {short} · SS4 L7 · {seconds}s")
+}
+
+pub(super) fn level_view(seconds: u64) -> View {
+    View::with_title(Some(seconds), |id, session| {
+        let variant = env::var("SS4_VARIANT").unwrap_or_else(|_| session.into());
+        Some(run_title(&variant, id, seconds))
+    })
+}
+
+#[test]
+fn selector_distinguishes_repeats() {
+    assert_eq!(
+        run_title("After", "dc567890-ab", 60),
+        "After · dc567890 · SS4 L7 · 60s"
+    );
+    assert_ne!(
+        run_title("ss4-level7-a", "11111111", 60),
+        run_title("ss4-level7-a", "22222222", 60)
+    );
+}

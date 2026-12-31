@@ -439,7 +439,7 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let seed = digest(&fs::read("level7.json").unwrap());
     let mut done = Vec::<Value>::new();
     let mut rt = scheduler::Runtime::default();
-    let mut view = view::View::with_budget(Some(budget_s));
+    let mut view = view::level_view(budget_s);
     let mut gpu = None;
     let screen_pool = screen::pool();
     let prior = resume::load(&seed, &waves);

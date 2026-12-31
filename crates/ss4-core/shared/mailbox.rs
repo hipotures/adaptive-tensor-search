@@ -21,6 +21,9 @@ impl View {
         Self::with_budget(None)
     }
     pub fn with_budget(budget_s: Option<u64>) -> Self {
+        Self::with_title(budget_s, |_, _| None)
+    }
+    fn with_title(budget_s: Option<u64>, title: impl FnOnce(&str, &str) -> Option<String>) -> Self {
         let id = env::var("A2_RUN_ID").unwrap_or_else(|_| format!("ss4-{}", uid()));
         let dir = PathBuf::from(env::var("VISUALIS_SPOOL").unwrap()).join(&id);
         fs::create_dir(&dir).unwrap();
@@ -33,6 +36,9 @@ impl View {
         }
         def["experiment_id"] = json!(id);
         def["session"]["id"] = json!(env::var("A2_SESSION").unwrap_or_else(|_| id.clone()));
+        if let Some(name) = title(&id, def["session"]["id"].as_str().unwrap()) {
+            def["title"] = json!(name);
+        }
         put(&dir.join("definitions"), "00000001.json", &def);
         let slot = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
         let rx = slot.clone();
