@@ -130,3 +130,17 @@ All ordinary waves take priority over SAT. Only after the last wave has finished
 Rows retain their queue indices throughout the segment. Only completed waves receive seals, including completed waves after a SAT gap. Resume carries parked rows unchanged through screening and reconstructs outstanding IDs from the saved records when SAT begins. Audit requires exact agreement between the wave files and the summary. Only pending SAT work can precede a later wave. An exhausted SAT queue can still leave an open parent.
 
 A secondary cover can remove a stubborn column from the set of required directions. Each row uses its actual compact coordinates. Only established exclusions for the same kernel can be transferred. Every other required image needs its own unrestricted exclusion. A complete row proof leaves the original grid intact.
+
+### Revisit archived UNKNOWN attempts
+
+For a complete screened level-seven checkpoint with deferred SAT bookkeeping, prepare one algebra-only segment with
+
+```sh
+SS4_LEVEL7_REVISIT=1 SS4_LEVEL7_SECONDS=3600 ./prepare.sh level7 /path/to/previous-level7
+```
+
+Preparation checks the queue digest, parent order and pending counts. The sealed `level7-mode` selects `--revisit-unknowns` for the worker. The dashboard title starts with the short ATS revision and `Revisit UNKNOWN`. The stage requires the usual level-seven build. It runs neither SAT calls nor GPU walks. Omit the option for a standard continuation.
+
+The checker retains archived attempts, including inconclusive answers. It checks parent implications first, then queues map states 8 and 9 on surviving Open and SAT grids. Local models stay live. Only a new proof changes the exclusion map. The deep pass prioritizes smaller unresolved covers. A later revisit queues still-open records again and may repeat unsuccessful work. A completed pass can finish before the time limit. Its `Algebra complete` phase indicates completion of this pass only. Use the full worker output after native finalization or a manifested cooperative pause for the next segment. Reduced performance fixtures cannot be resumed.
+
+Run `bash level7/check-revisit.sh` to test policy selection, input rejection, command dispatch and finalization.

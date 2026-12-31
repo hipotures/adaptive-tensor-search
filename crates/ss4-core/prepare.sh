@@ -59,7 +59,7 @@ case "$stage" in
         cp "$pkg/continuation/snapshot.sh" .
         if [[ $(cat "$prev/stage") == level7 ]]; then
             [[ ! -e "$prev/results/witness.json" ]]
-            jq -e '(.phase=="Paused" or .phase=="Time budget reached") and .fixture==false' "$prev/results/summary.json"
+            jq -e '(.phase=="Paused" or .phase=="Time budget reached" or .phase=="Algebra complete" or .phase=="Queue exhausted") and .fixture==false' "$prev/results/summary.json"
             cp "$prev/level7.json" .
             if [[ -e "$prev/results/audit-index.json" ]]; then
                 [[ $(cat "$prev/results/exit-code") == 0 ]]
@@ -77,10 +77,7 @@ case "$stage" in
             fi
             node "$pkg/level7/queue.mjs" "$SS4_V103" "$SS4_V105" "$prev"
         fi
-        printf '%s\n' "${SS4_LEVEL7_SECONDS:-600}" >budget_s
-        policy=${SS4_LEVEL7_SAT:-deferred}
-        case $policy in inline|deferred|off) ;; *) echo "Invalid level seven SAT policy" >&2; exit 64 ;; esac
-        echo "$policy" >sat-policy
+        bash "$pkg/level7/configure.sh"
         cp level7.json budget_s sat-policy isolated/
         ;;
     hybrid)

@@ -30,6 +30,20 @@ case $stage in
     level7)
         taskset -cp 0-15 "$BASHPID" >affinity.log
         grep -Eq '^Cpus_allowed_list:[[:space:]]+0-15$' "/proc/$BASHPID/status"
+        if [[ ${1:-} != --fixture ]]; then
+            grep -Fxq "$(sha256sum ./level7-mode)" inputs.sha256
+            case $(cat level7-mode) in
+                standard) ;;
+                revisit-unknowns)
+                    [[ -s resume/summary.json && $(cat sat-policy) == deferred ]]
+                    rev=$(head -c 7 provenance.txt)
+                    [[ $rev =~ ^[0-9a-f]{7}$ ]]
+                    export SS4_VARIANT="$rev Revisit UNKNOWN"
+                    args=(--revisit-unknowns)
+                    ;;
+                *) echo "Invalid level-seven mode" >&2; exit 64 ;;
+            esac
+        fi
         if [[ -d resume ]]; then bash ./snapshot.sh resume results; fi
         ;;
     adaptive|sample|continuation)
