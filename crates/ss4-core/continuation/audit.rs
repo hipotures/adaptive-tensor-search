@@ -172,7 +172,7 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
     c.switched += usize::from(r.attempts.len() > 1);
     for (j, a) in r.attempts.iter().enumerate() {
         let (axis, h, width) = a.stage;
-        assert!(!closed && axis == r.axis && width <= 8 && a.size == 1 << width);
+        assert!(axis == r.axis && width <= 8 && a.size == 1 << width);
         assert!(h > 0 && (h as usize) < 2 * a.size && masks.insert(h));
         assert_eq!(a.inherited.checked_add(a.checks.len()), Some(a.size));
         assert_eq!(a.inputs.len(), a.checks.len());
@@ -214,12 +214,13 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
         }
         assert_eq!(a.outstanding, open);
         assert_eq!(a.models, models);
-        c.models += models.len();
+        c.models += models.len() + a.leaf_models();
         c.limits += open.len();
         if !a.sat.is_empty() {
             assert!(!sat && r.attempts.len() == 3 && best(&r.attempts) == Some(j));
             sat = true;
         }
+        let open = a.uncovered().collect::<Vec<_>>();
         let mut confirmed = 0;
         for (i, z) in a.sat.iter().enumerate() {
             c.sat += 1;
@@ -242,8 +243,9 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
                 }
             }
         }
-        closed = models.is_empty() && confirmed == open.len();
-        if closed {
+        if models.is_empty() && a.leaf_models() == 0 && confirmed == open.len() {
+            assert!(!closed);
+            closed = true;
             c.by_switch += usize::from(j > 0);
             c.by_sat += usize::from(confirmed > 0);
         }
@@ -409,6 +411,7 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
         let mut stats = Counts::default();
         checkpoint();
         let r = p.audit_prefix(id);
+        leaves::verify(p, &r);
         assert!(matches!(map[id], 7 | 8));
         if sweep {
             assert_eq!(hashes[id], r.hash);
@@ -773,7 +776,13 @@ mod tests {
         let mut roots = BTreeMap::new();
         let parents = rows
             .iter()
-            .map(|r| Err(level7::parent(r["name"].as_str().unwrap(), &mut roots, false)))
+            .map(|r| {
+                Err(level7::parent(
+                    r["name"].as_str().unwrap(),
+                    &mut roots,
+                    false,
+                ))
+            })
             .collect::<Vec<Result<Value, Parent>>>();
         let reports = parallel(rows.len(), |i| {
             let p = parents[i].as_ref().err().unwrap().clone().with_index();
@@ -800,10 +809,11 @@ mod tests {
             expected.clone(),
             [first.clone(), "map.json".into()].into_iter(),
         );
-        assert!(
-            std::panic::catch_unwind(|| verify_inventory(expected, [first, other].into_iter()))
-                .is_err()
-        );
+        assert!(std::panic::catch_unwind(|| verify_inventory(
+            expected,
+            [first, other].into_iter()
+        ))
+        .is_err());
     }
     #[test]
     fn only_sat_can_precede_a_later_seal() {

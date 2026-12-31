@@ -76,6 +76,7 @@ fn prove(t: &TensorF2, axis: usize, deadline: Instant) -> Option<Proof> {
         inputs,
         outstanding,
         models,
+        algebra: Default::default(),
         sat: vec![],
         witnesses,
     };

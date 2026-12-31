@@ -35,6 +35,7 @@ fn compact(r: &Record) -> Option<Cover> {
         || a.inherited != 0
         || !a.witnesses.is_empty()
         || !a.sources.is_empty()
+        || !a.algebra.is_empty()
         || !a.sat.is_empty()
         || a.stage.0 != r.axis
         || a.stage.2 > 8
@@ -180,6 +181,7 @@ pub fn decode_record(p: &Parent, id: usize, raw: &[u8], audit_inputs: bool) -> R
         sources: Default::default(),
         models: vec![],
         outstanding: vec![],
+        algebra: Default::default(),
         sat: vec![],
         witnesses: Default::default(),
     };
@@ -232,6 +234,7 @@ mod tests {
             sources: Default::default(),
             outstanding: vec![],
             models: vec![],
+            algebra: Default::default(),
             sat: vec![],
             witnesses: Default::default(),
         };

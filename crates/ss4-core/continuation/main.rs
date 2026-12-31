@@ -10,20 +10,22 @@ mod deferred;
 #[cfg(feature = "gpu")]
 mod device;
 mod display;
+mod leaves;
 #[cfg(feature = "gpu")]
 #[path = "../level7/run.rs"]
 mod level7;
 mod scheduler;
 use nodus::tensor_f2::{
-    TensorF2, Triple, centroid,
+    centroid,
     reduce::{
         self,
         adaptive::{Decision, ReductionConfig, ReductionTree, Span},
         mixed::Mixed,
     },
+    TensorF2, Triple,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use ss4_core::{prior, reduction, tree};
 use std::{
@@ -97,10 +99,9 @@ fn status(rec: &Record) -> u8 {
     if rec.capacity.is_some() || rec.attempts.iter().any(Attempt::closed) {
         6
     } else if rec.prefix_model.is_some()
-        || rec
-            .attempts
-            .iter()
-            .any(|a| !a.models.is_empty() || a.sat.iter().any(|s| s.model.is_some()))
+        || rec.attempts.iter().any(|a| {
+            !a.models.is_empty() || a.leaf_models() != 0 || a.sat.iter().any(|s| s.model.is_some())
+        })
     {
         9
     } else {
@@ -379,7 +380,9 @@ impl Parent {
         for (i, a) in rec.attempts.iter().enumerate() {
             c.attempts += 1;
             c.checked += a.checks.len();
-            c.models += a.models.len() + a.sat.iter().filter(|s| s.model.is_some()).count();
+            c.models += a.models.len()
+                + a.leaf_models()
+                + a.sat.iter().filter(|s| s.model.is_some()).count();
             c.limits += a.outstanding.len();
             c.by_switch += (i > 0 && a.closed()) as usize;
             c.by_sat += (!a.sat.is_empty() && a.closed()) as usize;

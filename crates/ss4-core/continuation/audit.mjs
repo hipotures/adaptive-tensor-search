@@ -139,7 +139,6 @@ for(const p of s.parents){
    const viable=attempts.map((a,i)=>[i,a]).filter(([,a])=>!a.models.length&&a.outstanding.length).sort((a,b)=>a[1].outstanding.length-b[1].outstanding.length)
    let closed=false,models=0,satUsed=false
    for(const [j,a] of attempts.entries()){
-      assert(!closed)
       const [mode,mask,width]=a.stage
       assert.equal(mode,axis);assert.equal(a.size,2**width);assert(a.size<=256&&mask>0&&mask<2*a.size)
       assert(!masks.has(mask));masks.add(mask)
@@ -181,6 +180,14 @@ for(const p of s.parents){
       assert.deepEqual(unresolved,a.outstanding)
       assert.deepEqual(witnesses,a.models)
       models+=witnesses.length;c.limits+=unresolved.length
+      const algebra=a.algebra??{}
+      const left=unresolved.filter(i=>!Object.hasOwn(algebra,i))
+      let local=0
+      for(const [i,z] of Object.entries(algebra)){
+        assert(unresolved.includes(Number(i)))
+        if(z.Model){model(a.witnesses[i],z.Model);models++;local++}
+        else assert(['RetryV1','CosetV1','CoverV1'].includes(z))
+      }
       let confirmed=0
       if(a.sat.length){
         assert(!satUsed);satUsed=true
@@ -189,7 +196,7 @@ for(const p of s.parents){
       }
       for(const z of a.sat){
          c.sat++
-         assert.equal(z.index,unresolved[confirmed])
+         assert.equal(z.index,left[confirmed])
          if(z.native==='unsat'&&z.chain==='unsat'){confirmed++;c.sat_cuts++}
          else{
            assert(z===a.sat.at(-1))
@@ -197,8 +204,9 @@ for(const p of s.parents){
            else{assert(z.native==='unknown'||z.native==='unsat'&&z.chain==='unknown');c.unknown++}
          }
       }
-      closed=!witnesses.length&&confirmed===unresolved.length
-      if(closed){
+      if(!witnesses.length&&!local&&confirmed===left.length){
+        assert(!closed)
+        closed=true
         if(j>0)c.by_switch++
         if(confirmed)c.by_sat++
       }
@@ -218,7 +226,7 @@ for(const p of s.parents){
    }
    if(!closed&&!rec.prefix_model&&viable.length){
      const a=viable[0][1]
-     if(a.sat.length<a.outstanding.length&&a.sat.every(z=>z.native==='unsat'&&z.chain==='unsat'))satLeft++
+     if(!Object.values(a.algebra??{}).some(x=>x.Model)&&a.sat.length<a.outstanding.length-Object.keys(a.algebra??{}).length&&a.sat.every(z=>z.native==='unsat'&&z.chain==='unsat'))satLeft++
    }
    expected[id]=closed?6:(models||rec.prefix_model)?9:8
  }

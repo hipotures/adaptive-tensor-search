@@ -5,6 +5,9 @@ use super::*;
 const DEEP: usize = 4 * NODES;
 
 pub(super) fn prove(t: &TensorF2, r: &Record) -> Option<Value> {
+    collect(t, r, &mut Vec::new())
+}
+pub(super) fn collect(t: &TensorF2, r: &Record, retried: &mut Vec<usize>) -> Option<Value> {
     let j = best(&r.attempts)?;
     let a = &r.attempts[j];
     if a.inherited != 0 || !a.sat.is_empty() {
@@ -23,7 +26,7 @@ pub(super) fn prove(t: &TensorF2, r: &Record) -> Option<Value> {
         },
     };
     let mut live = vec![];
-    let mut retried = vec![];
+
     for (i, row) in a.checks.iter().enumerate() {
         assert_eq!(row.id, i);
         let child = p.child(i)?;
@@ -128,6 +131,7 @@ fn planted_prefix_cannot_be_excluded_or_retried_twice() {
         inputs: vec![],
         outstanding: vec![],
         models: vec![],
+        algebra: Default::default(),
         sat: vec![],
         witnesses: Default::default(),
     };

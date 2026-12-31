@@ -155,6 +155,8 @@ pub struct Attempt {
     pub inputs: Vec<String>,
     pub outstanding: Vec<usize>,
     pub models: Vec<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub algebra: BTreeMap<usize, leaves::Leaf>,
     pub sat: Vec<SatCheck>,
     pub witnesses: BTreeMap<usize, Value>,
 }
@@ -162,12 +164,12 @@ impl Attempt {
     pub fn closed(&self) -> bool {
         self.models.is_empty()
             && self.inherited + self.checks.len() == self.size
-            && self.outstanding.len() == self.sat.len()
+            && self.leaf_models() == 0
+            && self.uncovered().count() == self.sat.len()
             && self
-                .outstanding
-                .iter()
+                .uncovered()
                 .zip(&self.sat)
-                .all(|(&i, s)| i == s.index && s.excluded())
+                .all(|(i, s)| i == s.index && s.excluded())
     }
     fn viable(&self) -> bool {
         self.models.is_empty() && !self.outstanding.is_empty()
@@ -264,6 +266,7 @@ pub fn attempt(
         inputs,
         outstanding,
         models,
+        algebra: Default::default(),
         sat: vec![],
         witnesses,
     }

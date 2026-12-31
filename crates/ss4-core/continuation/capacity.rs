@@ -134,7 +134,14 @@ pub fn before_sat(t: &TensorF2, r: &mut Record) -> bool {
     {
         return false;
     }
-    r.capacity = retry::prove(t, r);
+    let j = r.remaining_sat().unwrap();
+    let mut proved = vec![];
+    r.capacity = retry::collect(t, r, &mut proved);
+    if r.capacity.is_none() {
+        for i in proved {
+            r.attempts[j].algebra.insert(i, leaves::Leaf::RetryV1);
+        }
+    }
     r.engine = 2;
     true
 }

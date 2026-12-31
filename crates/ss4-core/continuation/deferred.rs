@@ -31,7 +31,10 @@ impl Record {
         let j = best(&self.attempts)?;
         let a = &self.attempts[j];
         // An unknown or model terminates this attempt, including on resume.
-        (a.sat.len() < a.outstanding.len() && a.sat.iter().all(SatCheck::excluded)).then_some(j)
+        (a.leaf_models() == 0
+            && a.sat.len() < a.uncovered().count()
+            && a.sat.iter().all(SatCheck::excluded))
+        .then_some(j)
     }
 }
 
@@ -69,7 +72,7 @@ impl Parent {
         }
         if a.closed() {
             self.stats.deferred -= 1;
-            self.stats.by_sat += 1;
+            self.stats.by_sat += usize::from(!a.sat.is_empty());
             self.stats.by_switch += usize::from(j > 0);
         }
         self.map[r.id] = status(r);
@@ -99,12 +102,28 @@ impl Parent {
         assert_eq!(plan.stages()[0], a.stage);
         let old = a.sat.len();
         let start = Instant::now();
-        for &i in &a.outstanding[old..] {
+        let initial = a.algebra.len();
+        let models = a.leaf_models();
+        let todo = a.uncovered().skip(old).collect::<Vec<_>>();
+        for i in todo {
             if scheduler::stopping() || Instant::now() >= deadline {
                 break;
             }
             let child = plan.child(i).unwrap();
             assert_eq!(tensor(&child), a.witnesses[&i]);
+            if let Some(proof) = leaves::resolve(&child, || {
+                scheduler::stopping() || Instant::now() >= deadline
+            }) {
+                let model = matches!(proof, leaves::Leaf::Model(_));
+                assert!(a.algebra.insert(i, proof).is_none());
+                if model {
+                    break;
+                }
+                continue;
+            }
+            if scheduler::stopping() || Instant::now() >= deadline {
+                break;
+            }
             let z = memo.check(&child, i, || confirm(&child, 17, i, SAT_MS, threads()));
             let excluded = z.excluded();
             a.sat.push(z);
@@ -112,9 +131,10 @@ impl Parent {
                 break;
             }
         }
-        if a.sat.len() == old {
+        if a.sat.len() == old && initial == a.algebra.len() {
             return false;
         }
+        self.stats.models += a.leaf_models() - models;
         let closed = a.closed();
         let dt = start.elapsed();
         r.ms += dt.as_millis() as u64;
@@ -169,6 +189,7 @@ mod tests {
                 inputs: vec![],
                 outstanding: vec![0, 1],
                 models: vec![],
+                algebra: Default::default(),
                 sat: vec![],
                 witnesses: Default::default(),
             }],
@@ -223,6 +244,7 @@ fn replacing_a_record_matches_reimport() {
             inputs: vec![],
             outstanding: vec![0, 1],
             models: vec![],
+            algebra: Default::default(),
             sat: vec![],
             witnesses: Default::default(),
         }],
