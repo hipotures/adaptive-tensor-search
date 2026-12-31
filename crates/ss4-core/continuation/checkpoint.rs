@@ -69,6 +69,10 @@ impl Index {
         }
     }
 
+    #[cfg(all(test, feature = "gpu"))]
+    pub fn updated_ids(&self) -> impl Iterator<Item = usize> + '_ {
+        self.delta.iter().flat_map(|d| d.ids())
+    }
     pub fn ids(&self) -> impl Iterator<Item = usize> + '_ {
         self.offsets.keys().copied()
     }

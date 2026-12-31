@@ -766,6 +766,98 @@ pub(super) fn run(fixture: bool) {
 
 #[cfg(test)]
 mod tests {
+    // The reduced fixture retains the inherited grids and original SAT packs.
+    // Reconstruct every changed cell before using that grid for a parent proof.
+    #[cfg(feature = "gpu")]
+    #[test]
+    #[ignore = "requires a paired deferred checkpoint fixture with frozen grids"]
+    fn replay_deferred_delta() {
+        let before = read("resume/summary.json");
+        let after = read("results/summary.json");
+        let prev = before["parents"].as_array().unwrap();
+        let rows = after["parents"].as_array().unwrap();
+        assert_eq!(prev.len(), rows.len());
+        let mut roots = BTreeMap::new();
+        let mut jobs = vec![];
+        for (old, row) in prev.iter().zip(rows) {
+            assert_eq!(old["name"], row["name"]);
+            if old["phase"] == "Closed" {
+                assert_eq!(old, row);
+                continue;
+            }
+            let name = row["name"].as_str().unwrap();
+            jobs.push((level7::parent(name, &mut roots, false), old, row));
+        }
+        let reports = parallel(jobs.len(), |i| {
+            let (source, old, row) = &jobs[i];
+            let p = source.clone().with_index();
+            let name = &p.name;
+            let mut map: Vec<u8> =
+                serde_json::from_value(read(&format!("frozen/{name}/map.json"))).unwrap();
+            let mut records = 0;
+            let mut proofs = 0;
+            let mut queued = num(&old["sat_pending"]);
+            for id in p.index.updated_ids() {
+                let r = p.audit_prefix(id);
+                let (t, axis) = p.image(id);
+                assert_eq!(fingerprint(&t), r.hash);
+                assert_eq!(axis, r.axis);
+                assert!(matches!(map[id], 8 | 9));
+                leaves::verify(&p, &r);
+                attempts(&r, None, &mut Counts::default());
+                map[id] = status(&r);
+                if r.remaining_sat().is_none() {
+                    queued = queued.checked_sub(1).unwrap();
+                }
+                records += 1;
+                proofs += r.attempts.iter().map(|a| a.algebra.len()).sum::<usize>();
+            }
+            assert_eq!(json!(map), read(&format!("results/{name}/map.json")));
+            let cuts = map.iter().filter(|&&s| matches!(s, 1..=4 | 6)).count();
+            assert_eq!(row["cuts"], cuts);
+            if !row["capacity_parent"].is_null() {
+                capacity::check_parent(&p, &map, row).expect("missing replay");
+                queued = 0;
+            }
+            assert_eq!(
+                row["phase"] == "Closed",
+                cuts == map.len() || !row["capacity_parent"].is_null()
+            );
+            assert_eq!(row["sat_pending"], queued);
+            (records, proofs, usize::from(row["phase"] == "Closed"))
+        });
+        let (records, leaves, closed) = reports
+            .into_iter()
+            .fold((0, 0, 0), |(r, l, c), (x, y, z)| (r + x, l + y, c + z));
+        eprintln!("Verified {} grids, {closed} closures, {records} updated records, {leaves} algebraic leaf results",jobs.len());
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    #[ignore = "requires a frozen dev and holdout panel of UNKNOWN tensors"]
+    fn frozen_unknowns() {
+        let panels = read("panels.json");
+        let mut seen = HashSet::new();
+        for part in ["dev_unknowns", "holdout_unknowns"] {
+            let rows = panels[part].as_array().unwrap();
+            for entry in rows {
+                let name = entry["parent"].as_str().unwrap();
+                assert!(seen.insert(name));
+                assert_eq!(entry["cap"], 17);
+                let t = TensorF2 {
+                    dims: serde_json::from_value(entry["tensor"]["dims"].clone()).unwrap(),
+                    bits: serde_json::from_value(entry["tensor"]["bits"].clone()).unwrap(),
+                };
+                let result = leaves::resolve(&t, || false);
+                if matches!(name, "0123456-1417" | "0123456-457") {
+                    assert!(matches!(result, None | Some(leaves::Leaf::Model(_))));
+                }
+                eprintln!("{part} {name} {:?} {result:?}", t.dims);
+            }
+        }
+        assert_eq!(seen.len(), 24);
+    }
+
     use super::*;
     #[cfg(feature = "gpu")]
     #[test]
