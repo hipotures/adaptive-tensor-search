@@ -631,7 +631,7 @@ pub(super) fn run(fixture: bool) {
             fs::read_to_string("results/exit-code").unwrap().trim(),
             "75"
         );
-        return files::publish(files::hashes());
+        return files::pause();
     }
     let finalize = env::args().any(|a| a == "--finalize");
     checkpoint();

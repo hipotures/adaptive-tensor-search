@@ -65,6 +65,10 @@ case "$stage" in
                 [[ $(cat "$prev/results/exit-code") == 0 ]]
                 grep -Fxq "$(cd "$prev"; sha256sum results/audit-index.json)" "$prev/results.sha256"
             fi
+            if [[ -e "$prev/results/audit-cache.json" ]]; then
+                [[ $(cat "$prev/results/exit-code") == 75 && ! -e "$prev/results/audit.json" ]]
+                grep -Fxq "$(cd "$prev"; sha256sum results/audit-cache.json)" "$prev/results.sha256"
+            fi
             bash ./snapshot.sh "$prev/results" resume
         else
             [[ $(cat "$prev/stage") == continuation ]]

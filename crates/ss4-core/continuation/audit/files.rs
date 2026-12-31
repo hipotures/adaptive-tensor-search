@@ -55,29 +55,44 @@ pub(super) fn publish(hashes: Hashes) {
     }
     atomic("results.sha256", text.as_bytes());
 }
+const INDEX: &str = "resume/audit-index.json";
+const CACHE: &str = "resume/audit-cache.json";
+
 // A manifest produced by find . uses ./resume, while a rebased
 // results manifest uses resume. Accept only the two exact spellings.
-fn binds_index(manifest: &str, raw: &[u8]) -> bool {
+fn binds_index(manifest: &str, path: &str, raw: &[u8]) -> bool {
     let sha = digest(raw);
-    let bare = format!("{sha}  resume/audit-index.json");
-    let relative = format!("{sha}  ./resume/audit-index.json");
+    let bare = format!("{sha}  {path}");
+    let relative = format!("{sha}  ./{path}");
     manifest
         .lines()
         .any(|line| line == bare || line == relative)
 }
 
-fn prior(scope: &Value) -> Value {
-    let path = "resume/audit-index.json";
-    if !Path::new(path).exists() {
-        return Value::Null;
+fn inherited() -> Option<Vec<u8>> {
+    let path = match (Path::new(INDEX).exists(), Path::new(CACHE).exists()) {
+        (true, false) => INDEX,
+        (false, true) => CACHE,
+        _ => return None,
+    };
+    let raw = fs::read(path).ok()?;
+    let manifest = fs::read_to_string("inputs.sha256").ok()?;
+    binds_index(&manifest, path, &raw).then_some(raw)
+}
+
+// Carry only previously completed work. Never publish partial reports from
+// the interrupted search or finalizer as a successful audit.
+pub(super) fn pause() {
+    if let Some(raw) = inherited() {
+        atomic("results/audit-cache.json", &raw);
     }
-    let raw = fs::read(path).unwrap();
-    let Ok(manifest) = fs::read_to_string("inputs.sha256") else {
+    publish(hashes());
+}
+
+fn prior(scope: &Value) -> Value {
+    let Some(raw) = inherited() else {
         return Value::Null;
     };
-    if !binds_index(&manifest, &raw) {
-        return Value::Null;
-    }
     let index: Value = serde_json::from_slice(&raw).unwrap();
     if index["scope"] != *scope {
         return Value::Null;
@@ -155,14 +170,22 @@ mod tests {
         let sha = digest(b"index");
         for prefix in ["", "./"] {
             let receipt = format!("{sha}  {prefix}resume/audit-index.json\n");
-            assert!(binds_index(&receipt, b"index"));
-            assert!(!binds_index(&receipt, b"other"));
+            assert!(binds_index(&receipt, INDEX, b"index"));
+            assert!(!binds_index(&receipt, INDEX, b"other"));
+            assert!(!binds_index(&receipt, CACHE, b"index"));
+            assert!(binds_index(
+                &receipt.replace("audit-index", "audit-cache"),
+                CACHE,
+                b"index"
+            ));
             assert!(!binds_index(
                 &receipt.replace("resume/", "other/"),
+                INDEX,
                 b"index"
             ));
             assert!(!binds_index(
                 &receipt.replace(".json", ".json.bak"),
+                INDEX,
                 b"index"
             ));
         }

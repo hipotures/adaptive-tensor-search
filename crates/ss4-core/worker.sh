@@ -60,7 +60,7 @@ case $stage in
 esac
 if [[ -d resume && ( $stage == level7 || $stage == continuation ) ]]; then
     # The input receipt stays under resume. Never expose a stale audit as current.
-    for file in audit.json audit-index.json exit-code; do
+    for file in audit.json audit-index.json audit-cache.json exit-code; do
         if [[ -f results/$file ]]; then unlink "results/$file"; fi
     done
 fi
