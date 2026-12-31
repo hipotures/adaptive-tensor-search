@@ -252,7 +252,7 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
         }
     }
     if r.capacity.is_some() {
-        assert!(!closed && !sat);
+        assert!(!closed && (!sat || r.engine == 3));
         closed = true;
     }
     if !closed {
@@ -260,7 +260,7 @@ fn attempts(r: &Record, warm: Option<&Warm>, c: &mut Counts) {
         c.deferred += 1;
     }
     if r.prefix_model.is_some() {
-        assert!(!closed && !sat);
+        assert!(!closed && (!sat || r.engine == 3));
     }
     if warm.is_some() {
         c.reopened += 1;

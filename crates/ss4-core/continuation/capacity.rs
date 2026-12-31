@@ -2,6 +2,7 @@
 //! never substitute for a proof about a specific kernel.
 mod residual;
 mod retry;
+pub(super) mod revisit;
 use super::*;
 use reduce::capacity::{Capacity, Cut};
 
@@ -152,6 +153,7 @@ pub fn replay_prefix(t: &TensorF2, axis: usize, r: &Record) -> (Option<Value>, O
         0 => reduce::with_legacy_search(run),
         1 => run(),
         2 => (retry::prove(t, r), None),
+        3 => (revisit::replay(t,r), None),
         _ => panic!("unsupported prefix engine"),
     }
 }

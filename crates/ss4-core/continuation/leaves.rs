@@ -47,7 +47,7 @@ pub fn verify(p: &Parent, r: &Record) {
         assert!(
             best(&r.attempts) == Some(j) || (a.closed() && a.sat.is_empty() && a.inherited == 0)
         );
-        assert!(r.capacity.is_none() && r.prefix_model.is_none());
+        assert!((r.capacity.is_none() || r.engine == 3) && r.prefix_model.is_none());
         let (t, axis) = p.image(r.id);
         assert_eq!(fingerprint(&t), r.hash);
         assert_eq!(axis, r.axis);

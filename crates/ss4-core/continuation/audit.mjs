@@ -214,7 +214,7 @@ for(const p of s.parents){
    }
    c.models+=models
    if(rec.capacity){
-     assert(!closed&&!satUsed)
+     assert(!closed&&(!satUsed||rec.engine===3))
      capacity.push(id)
      closed=true
    }
