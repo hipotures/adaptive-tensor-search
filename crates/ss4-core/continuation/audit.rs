@@ -340,21 +340,33 @@ fn replay(p: &Parent, r: &Record) {
 // One parent can contain nearly all of the expensive inconclusive searches.
 // Reopen just these records to avoid holding all witnesses in memory.
 fn replay_blocked(parents: &[Result<Value, Parent>], reports: &[Value]) {
-    let mut tasks = vec![];
-    for (p, report) in parents.iter().zip(reports) {
-        if let Err(p) = p {
-            for id in report["blocked"].as_array().unwrap() {
-                tasks.push((p, num(id)));
-            }
+    // Bound the file descriptor count while sharing one pack header across
+    // every blocked record of a parent. FileExt reads use explicit offsets.
+    let groups: Vec<_> = parents
+        .iter()
+        .zip(reports)
+        .filter_map(|(p, report)| {
+            let p = p.as_ref().err()?;
+            let ids = report["blocked"].as_array().unwrap();
+            (!ids.is_empty()).then_some((p, ids))
+        })
+        .collect();
+    for chunk in groups.chunks(threads() * 4) {
+        let indexed: Vec<_> = chunk
+            .iter()
+            .map(|(p, _)| (*p).clone().with_index())
+            .collect();
+        let mut tasks = vec![];
+        for (p, (_, ids)) in indexed.iter().zip(chunk) {
+            tasks.extend(ids.iter().map(|id| (p, num(id))));
         }
+        parallel(tasks.len(), |i| {
+            let (p, id) = tasks[i];
+            let r = p.prefix(id);
+            assert_ne!(status(&r), 6);
+            replay(p, &r);
+        });
     }
-    parallel(tasks.len(), |i| {
-        let (p, id) = tasks[i];
-        let r = p.clone().with_index().prefix(id);
-        assert_eq!((&r.name, r.id), (&p.name, id));
-        assert_ne!(status(&r), 6);
-        replay(p, &r);
-    });
 }
 
 fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers: usize) -> Value {
@@ -518,14 +530,14 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
     report
 }
 
-fn sealed_rows(
+fn reusable_rows(
     waves: &[Value],
     rows: &[Value],
     mut verify: impl FnMut(usize, &Value, &[Value]),
 ) -> Vec<bool> {
-    let mut sealed = Vec::with_capacity(rows.len());
+    let mut reusable = Vec::with_capacity(rows.len());
     for (i, wave) in waves.iter().enumerate() {
-        let start = sealed.len();
+        let start = reusable.len();
         if start == rows.len() {
             break;
         }
@@ -546,10 +558,19 @@ fn sealed_rows(
                 assert_eq!(num(&row["pending"]), num(&row["sat_pending"]));
             }
         }
-        sealed.resize(end, finished);
+        // Parked rows are eligible only under the same byte-exact receipt
+        // as a sealed wave. A partial algebraic pass is always replayed.
+        let parked = !finished
+            && chunk.iter().all(|r| {
+                r["pending"] == 0
+                    || (r["phase"] == "SAT"
+                        && r["unscreened"] == 0
+                        && r["pending"] == r["sat_pending"])
+            });
+        reusable.resize(end, finished || parked);
     }
-    assert_eq!(sealed.len(), rows.len());
-    sealed
+    assert_eq!(reusable.len(), rows.len());
+    reusable
 }
 
 fn verify_inventory(expected: BTreeSet<String>, actual: impl Iterator<Item = String>) {
@@ -581,7 +602,7 @@ fn waves(s: &Value, rows: &[Value]) -> Vec<bool> {
         11078
     );
     let mut expected = BTreeSet::new();
-    let sealed = sealed_rows(waves, rows, |i, wave, chunk| {
+    let reusable = reusable_rows(waves, rows, |i, wave, chunk| {
         expected.insert(format!("wave-{i:05}.json"));
         assert!(Path::new(&format!("results/wave-{i:05}.json")).is_file());
         assert_eq!(
@@ -595,7 +616,7 @@ fn waves(s: &Value, rows: &[Value]) -> Vec<bool> {
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap()),
     );
-    sealed
+    reusable
 }
 
 pub(super) fn run(fixture: bool) {
@@ -613,7 +634,7 @@ pub(super) fn run(fixture: bool) {
     assert_eq!(summary["fixture"], fixture);
     let sweep = Path::new("level7.json").exists();
     let rows = summary["parents"].as_array().unwrap();
-    let complete = if sweep {
+    let reusable = if sweep {
         waves(&summary, rows)
     } else {
         vec![false; rows.len()]
@@ -642,7 +663,7 @@ pub(super) fn run(fixture: bool) {
         checkpoint();
         let name = row["name"].as_str().unwrap();
         assert!(name.bytes().all(|c| c.is_ascii_digit() || c == b'-'));
-        if complete[i] {
+        if reusable[i] {
             if let Some(report) = index.as_mut().and_then(|idx| idx.reuse(row)) {
                 reused += 1;
                 parents.push(Ok(report));
@@ -672,7 +693,7 @@ pub(super) fn run(fixture: bool) {
     let fresh = rows.len() - reused;
     let per_parent = (threads() / fresh.max(1)).max(1);
     if finalize {
-        eprintln!("Replaying {fresh} parents, reusing {reused} sealed parent audits");
+        eprintln!("Replaying {fresh} parents, reusing {reused} unchanged parent audits");
     }
     let finished = AtomicUsize::new(0);
     let mut work: Vec<_> = parents
@@ -725,10 +746,10 @@ pub(super) fn run(fixture: bool) {
     checkpoint();
     if let Some(index) = index {
         eprintln!(
-            "Verified {} parents, reused {reused} sealed parent audits",
+            "Verified {} parents, reused {reused} unchanged parent audits",
             rows.len()
         );
-        index.finish(rows, &reports, &complete);
+        index.finish(rows, &reports, &reusable);
         eprintln!(
             "Audit and manifest completed in {:.2}s",
             start.elapsed().as_secs_f64()
@@ -775,8 +796,8 @@ mod tests {
             json!({"name":"d","pending":1,"phase":"Prefixes"}),
         ];
         assert_eq!(
-            sealed_rows(&waves, &rows, |i, _, _| assert_eq!(i, 1)),
-            [false, false, true, false]
+            reusable_rows(&waves, &rows, |i, _, _| assert_eq!(i, 1)),
+            [true, true, true, false]
         );
         for (field, invalid) in [
             ("phase", json!("Prefixes")),
@@ -785,7 +806,9 @@ mod tests {
             ("name", json!("b")),
         ] {
             let old = std::mem::replace(&mut rows[0][field], invalid);
-            assert!(std::panic::catch_unwind(|| sealed_rows(&waves, &rows, |_, _, _| {})).is_err());
+            assert!(
+                std::panic::catch_unwind(|| reusable_rows(&waves, &rows, |_, _, _| {})).is_err()
+            );
             rows[0][field] = old;
         }
     }

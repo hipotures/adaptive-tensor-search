@@ -118,12 +118,12 @@ impl Index {
         let entry = &self.prior["parents"][row["name"].as_str()?];
         (entry["key"] == self.key(row)).then(|| entry["report"].clone())
     }
-    pub(super) fn finish(mut self, rows: &[Value], reports: &[Value], sealed: &[bool]) {
+    pub(super) fn finish(mut self, rows: &[Value], reports: &[Value], reusable: &[bool]) {
         let mut parents = BTreeMap::new();
         assert_eq!(rows.len(), reports.len());
-        assert_eq!(rows.len(), sealed.len());
-        for ((row, report), &complete) in rows.iter().zip(reports).zip(sealed) {
-            if !complete {
+        assert_eq!(rows.len(), reusable.len());
+        for ((row, report), &eligible) in rows.iter().zip(reports).zip(reusable) {
+            if !eligible {
                 continue;
             }
             parents.insert(
@@ -174,7 +174,7 @@ mod tests {
             scope: Value::Null,
             prior: json!({}),
         };
-        let row = json!({"name":"1-3","cuts":7});
+        let row = json!({"name":"1-3","cuts":7,"phase":"SAT","sat_pending":5});
         let path = "results/1-3/map.json".to_string();
         index.sums.insert(path.clone(), digest(b"original"));
         index.prior = json!({"parents":{"1-3":{"key":index.key(&row),"report":{"gain":5}}}});
@@ -182,7 +182,13 @@ mod tests {
             .sums
             .insert("results/1-30/map.json".into(), digest(b"another parent"));
         assert_eq!(index.reuse(&row).unwrap()["gain"], 5);
-        assert!(index.reuse(&json!({"name":"1-3","cuts":8})).is_none());
+        let mut changed = row.clone();
+        changed["sat_pending"] = json!(4);
+        assert!(index.reuse(&changed).is_none());
+        let pack = "results/1-3/prefixes.bin".to_string();
+        index.sums.insert(pack.clone(), digest(b"new SAT attempt"));
+        assert!(index.reuse(&row).is_none());
+        index.sums.remove(&pack);
         index.sums.insert(path.clone(), digest(b"changed"));
         assert!(index.reuse(&row).is_none());
         index.sums.remove(&path);
