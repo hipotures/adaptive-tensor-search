@@ -232,6 +232,43 @@ fn evaluate(
     }
 }
 
+fn prefix_deadline(start: Instant, deadline: Instant) -> Instant {
+    deadline - ((deadline - start) / 10).min(Duration::from_secs(30))
+}
+
+// Workers read the post-pass maps. Only the coordinator publishes proofs.
+fn check_parents(
+    dirty: &[usize],
+    source: &[(usize, Parent)],
+    maps: &[Vec<u8>],
+    deadline: Instant,
+) -> BTreeMap<usize, (Option<Value>, u64)> {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let work = || {
+            let mut out = vec![];
+            while Instant::now() < deadline && !scheduler::stopping() {
+                let Some(&j) = dirty.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    break;
+                };
+                let time = Instant::now();
+                let proof = capacity::cross_parent(&source[j].1.plan, &maps[j], Some(deadline));
+                if proof.is_none() && (Instant::now() >= deadline || scheduler::stopping()) {
+                    break;
+                }
+                out.push((j, (proof, time.elapsed().as_millis() as u64)));
+            }
+            out
+        };
+        (0..threads().min(dirty.len()))
+            .map(|_| scope.spawn(work))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect()
+    })
+}
+
 pub(super) fn run(
     rows: &mut [Value],
     waves: &[Vec<String>],
@@ -240,7 +277,7 @@ pub(super) fn run(
     view: &mut view::View,
     start: Instant,
     deadline: Instant,
-) {
+) -> bool {
     let mut roots = Roots::new();
     let mut source = vec![];
     let mut jobs = vec![];
@@ -280,10 +317,11 @@ pub(super) fn run(
     let mut changed = std::collections::BTreeSet::new();
     let mut stats = Metrics::default();
     let cache = &Cache::default();
+    let mut complete = false;
     for deep in [false, true] {
         let phase = if deep { "RQ" } else { "Capacity" };
         let end = if deep {
-            deadline - Duration::from_secs(3)
+            prefix_deadline(start, deadline)
         } else {
             start + (deadline - start) / 2
         };
@@ -291,6 +329,7 @@ pub(super) fn run(
         let mut later = vec![];
         let (tx, rx) = mpsc::sync_channel(threads() * 2);
         let mut dirty = std::collections::BTreeSet::new();
+        let before = stats.records;
         std::thread::scope(|scope| {
             for worker in 0..threads() {
                 let tx = tx.clone();
@@ -377,7 +416,14 @@ pub(super) fn run(
         if !deep {
             later.extend_from_slice(&jobs[next.load(Ordering::Relaxed).min(jobs.len())..]);
         }
-        for j in dirty {
+        let dirty = dirty.into_iter().collect::<Vec<_>>();
+        let mut checks = check_parents(&dirty, &source, &maps, deadline);
+        let checked = checks.len();
+        complete = deep
+            && Instant::now() < end
+            && stats.records - before == jobs.len()
+            && checked == dirty.len();
+        for &j in &dirty {
             let (offset, p) = &source[j];
             let row = &mut rows[*offset];
             let map = &maps[j];
@@ -385,11 +431,11 @@ pub(super) fn run(
                 &format!("results/{}/map.json", p.name),
                 serde_json::to_vec(map).unwrap(),
             );
-            let time = Instant::now();
-            let proof = capacity::cross_parent(&p.plan, map, Some(deadline));
-            row["parent_checks"] = json!(row["parent_checks"].as_u64().unwrap() + 1);
-            row["parent_check_ms"] =
-                json!(row["parent_check_ms"].as_u64().unwrap() + time.elapsed().as_millis() as u64);
+            let proof = checks.remove(&j).and_then(|(proof, ms)| {
+                row["parent_checks"] = json!(row["parent_checks"].as_u64().unwrap() + 1);
+                row["parent_check_ms"] = json!(row["parent_check_ms"].as_u64().unwrap() + ms);
+                proof
+            });
             if proof.is_some() || row["cuts"] == map.len() {
                 rt.sat_avoided += row["pending"].as_u64().unwrap() as usize;
                 row["phase"] = json!("Closed");
@@ -404,7 +450,8 @@ pub(super) fn run(
         }
         println!(
             "{}",
-            json!({"phase":phase,"elapsed":start.elapsed().as_secs_f64(),"totals":stats,"scheduled":jobs.len()})
+            json!({"phase":phase,"elapsed":start.elapsed().as_secs_f64(),"totals":stats,"scheduled":jobs.len(),
+                "parents_scheduled":dirty.len(),"parents_checked":checked})
         );
         if deep || scheduler::stopping() {
             break;
@@ -422,5 +469,18 @@ pub(super) fn run(
             seal_wave(i, seed, wave, group, &rt.clock)
         }
         offset += wave.len();
+    }
+    complete
+}
+
+#[test]
+fn parent_reserve_scales_with_the_segment() {
+    let start = Instant::now();
+    for (seconds, millis) in [(1, 100), (287, 28_700), (3587, 30_000)] {
+        let end = start + Duration::from_secs(seconds);
+        assert_eq!(
+            end - prefix_deadline(start, end),
+            Duration::from_millis(millis)
+        );
     }
 }

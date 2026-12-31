@@ -579,8 +579,9 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     if !fixture && done.len() == names.len() && Instant::now() < deadline {
         resume::revisit(&mut done, &waves, &mut archived, &seed, &rt.clock, deadline);
     }
+    let mut algebra_complete = false;
     if algebra_only {
-        algebra::run(
+        algebra_complete = algebra::run(
             &mut done, &waves, &seed, &mut rt, &mut view, start, deadline,
         );
         skipped = skipped.checked_sub(rt.saved).unwrap();
@@ -633,8 +634,10 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         "Paused"
     } else if fixture {
         "Fixture"
-    } else if algebra_only && Instant::now() < deadline - Duration::from_secs(3) {
+    } else if algebra_complete {
         "Algebra complete"
+    } else if algebra_only {
+        "Time budget reached"
     } else if done.len() == names.len() && done.iter().all(|r| r["pending"] == 0) {
         "Queue exhausted"
     } else {
