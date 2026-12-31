@@ -111,3 +111,40 @@ mod tests {
         assert!(!sat_ready(&done, prior.len(), 2));
     }
 }
+
+#[test]
+#[ignore = "requires a level-seven checkpoint with parked SAT waves"]
+fn archived_turn_restores_pending_ids_and_leaves_siblings_intact() {
+    let summary = read("results/summary.json");
+    let rows = summary["parents"].as_array().unwrap();
+    let waves: Vec<Vec<String>> =
+        serde_json::from_value(read("level7.json")["waves"].clone()).unwrap();
+    let mut roots = Roots::new();
+    let mut start = 0;
+    let mut restored = 0;
+    for (i, names) in waves.iter().enumerate() {
+        let Some(chunk) = rows.get(start..start + names.len()) else {
+            break;
+        };
+        if sat_only(chunk) {
+            assert!(parked(i, start, chunk, &mut roots, Instant::now()).is_none());
+            let wave = parked(
+                i,
+                start,
+                chunk,
+                &mut roots,
+                Instant::now() + Duration::from_secs(30),
+            )
+            .unwrap();
+            for (p, pass) in wave.parents.iter().zip(&wave.passes) {
+                assert!(p.index.ids().next().is_none());
+                let original = chunk.iter().find(|row| row["name"] == p.name).unwrap();
+                assert_eq!(&describe(p, Some(pass)), original);
+                restored += p.sat_queue.len();
+            }
+        }
+        start += names.len();
+    }
+    assert!(restored > 0);
+    eprintln!("Restored {restored} deferred SAT prefixes");
+}
