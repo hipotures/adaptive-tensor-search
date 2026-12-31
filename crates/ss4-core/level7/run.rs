@@ -1,6 +1,7 @@
 //! Sweep the archived open pivots in balanced waves. Neither a missing
 //! projection nor a local witness supplies a negative premise.
 use super::*;
+mod resume;
 mod screen;
 mod view;
 const BLOCK: usize = 1024;
@@ -260,19 +261,23 @@ fn sat_turn(
             }
         }
     }
-    let rows = save_rows(&wave.parents, Some(&wave.passes), clock);
-    let range = wave.start..wave.start + rows.len();
-    assert!(done[range.clone()]
-        .iter()
-        .zip(&rows)
-        .all(|(a, b)| a["name"] == b["name"]));
-    if sat_only(&rows) {
+    let names = &waves[wave.index];
+    let rows = &mut done[wave.start..wave.start + names.len()];
+    for (p, pass) in wave.parents.iter().zip(&wave.passes) {
+        let slot = names.iter().position(|name| name == &p.name).unwrap();
+        assert_eq!(rows[slot]["name"], p.name);
+        if rows[slot]["phase"] == "SAT" {
+            clock.file(
+                &format!("results/{}/map.json", p.name),
+                serde_json::to_vec(&p.map).unwrap(),
+            );
+            rows[slot] = describe(p, Some(pass));
+        }
+    }
+    if sat_only(rows) {
         waiting.push_back(wave);
     } else {
-        seal_wave(wave.index, seed, &waves[wave.index], &rows, clock);
-    }
-    for (slot, row) in done[range].iter_mut().zip(rows) {
-        *slot = row;
+        seal_wave(wave.index, seed, names, rows, clock);
     }
 }
 
@@ -418,6 +423,8 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     let mut view = view::View::with_budget(Some(budget_s));
     let mut gpu = None;
     let screen_pool = screen::pool();
+    let prior = resume::load(&seed, &waves);
+    let mut archived = VecDeque::new();
     let mut skipped = 0;
     let mut waiting = VecDeque::new();
     let mut last = Instant::now();
@@ -429,17 +436,38 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             assert_eq!(data["names"], json!(wave));
             let rows = data["rows"].as_array().unwrap();
             assert_eq!(rows.len(), wave.len());
-            assert_eq!(rows.len(), wave.len());
             for (row, name) in rows.iter().zip(wave) {
                 assert_eq!(row["name"], *name);
                 assert_eq!(row["pending"], 0);
-                skipped += row["stats"]["resumed"].as_u64().unwrap() as usize;
-                done.push(row.clone());
             }
+            resume::carry(&mut done, rows, &mut skipped);
             continue;
         }
         if scheduler::stopping() || Instant::now() >= deadline {
+            let from = done.len();
+            if from < prior.len() {
+                resume::carry(&mut done, &prior[from..], &mut skipped);
+            }
             break;
+        }
+        if let Some(rows) = prior.get(done.len()..done.len() + wave.len()) {
+            if sat_only(rows) {
+                if deferred::Policy::level7() == deferred::Policy::Deferred {
+                    archived.push_back((i, done.len()));
+                    resume::carry(&mut done, rows, &mut skipped);
+                } else {
+                    // Switching policy abandons pending SAT, never a proof.
+                    let mut rows = rows.to_vec();
+                    for row in rows.iter_mut().filter(|r| r["phase"] == "SAT") {
+                        row["phase"] = json!("Open");
+                        row["pending"] = json!(0);
+                        row.as_object_mut().unwrap().remove("sat_pending");
+                    }
+                    seal_wave(i, &seed, wave, &rows, &rt.clock);
+                    resume::carry(&mut done, &rows, &mut skipped);
+                }
+                continue;
+            }
         }
         let mut active = wave
             .iter()
@@ -516,10 +544,21 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
             break;
         }
     }
-    while sat_ready(&done, names.len(), waiting.len())
+    assert!(done.len() >= prior.len());
+    // Admit one inherited wave per turn so a short segment can still
+    // service SAT without first unpacking the entire backlog.
+    while sat_ready(&done, names.len(), waiting.len() + archived.len())
         && Instant::now() < deadline
         && !scheduler::stopping()
     {
+        if let Some((i, offset)) = archived.pop_front() {
+            let rows = &done[offset..offset + waves[i].len()];
+            let Some(wave) = resume::parked(i, offset, rows, &mut roots, deadline) else {
+                break;
+            };
+            gpu.get_or_insert_with(|| device::Worker::start(&wave.parents, start, deadline));
+            waiting.push_front(wave);
+        }
         sat_turn(&mut waiting, &mut done, &waves, &seed, deadline, &rt.clock);
         if let Some(worker) = gpu.as_mut() {
             if let Some(wave) = waiting.front() {
@@ -575,10 +614,18 @@ mod tests {
         p.map.fill(6);
         p.map[0] = 9;
         p.sat_queue.insert(0);
-        let names = vec![vec![p.name.clone()], vec!["later".to_string()]];
+        let names = vec![
+            vec!["sibling".into(), p.name.clone()],
+            vec!["later".to_string()],
+        ];
+        let sibling = json!({"name":"sibling","phase":"Closed","pending":0,"bypassed":480,"capacity_parent":{"engine":2}});
         let passes = vec![Refinement::default()];
         let later = json!({"name":"later","phase":"Closed","pending":0});
-        let mut done = vec![describe(&p, Some(&passes[0])), later.clone()];
+        let mut done = vec![
+            sibling.clone(),
+            describe(&p, Some(&passes[0])),
+            later.clone(),
+        ];
         let mut waiting = VecDeque::from([SatWave {
             index: 0,
             start: 0,
@@ -596,8 +643,9 @@ mod tests {
             &clock,
         );
         assert_eq!(waiting.len(), 1);
-        assert_eq!(done[0]["pending"], 1);
-        assert_eq!(done[1], later);
+        assert_eq!(done[1]["pending"], 1);
+        assert_eq!(done[0], sibling);
+        assert_eq!(done[2], later);
         // An inconclusive answer ends the SAT attempt, leaving the parent open.
         waiting[0].parents[0].sat_queue.clear();
         sat_turn(
@@ -609,9 +657,10 @@ mod tests {
             &clock,
         );
         assert!(waiting.is_empty());
-        assert_eq!(done[0]["phase"], "Open");
-        assert_eq!(done[0]["pending"], 0);
-        assert_eq!(done[1], later);
+        assert_eq!(done[1]["phase"], "Open");
+        assert_eq!(done[1]["pending"], 0);
+        assert_eq!(done[0], sibling);
+        assert_eq!(done[2], later);
     }
 
     #[test]

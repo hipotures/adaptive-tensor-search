@@ -552,6 +552,13 @@ fn sealed_rows(
     sealed
 }
 
+fn verify_inventory(expected: BTreeSet<String>, actual: impl Iterator<Item = String>) {
+    let found = actual
+        .filter(|f| f.starts_with("wave-") && f.ends_with(".json"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(found, expected, "wave files disagree with summary");
+}
+
 fn waves(s: &Value, rows: &[Value]) -> Vec<bool> {
     let raw = fs::read("level7.json").unwrap();
     assert_eq!(s["seed"], digest(&raw));
@@ -573,13 +580,22 @@ fn waves(s: &Value, rows: &[Value]) -> Vec<bool> {
             .len(),
         11078
     );
-    sealed_rows(waves, rows, |i, wave, chunk| {
+    let mut expected = BTreeSet::new();
+    let sealed = sealed_rows(waves, rows, |i, wave, chunk| {
+        expected.insert(format!("wave-{i:05}.json"));
         assert!(Path::new(&format!("results/wave-{i:05}.json")).is_file());
         assert_eq!(
             unseal(&format!("results/wave-{i:05}.json")),
             json!({"seed":s["seed"],"names":wave,"rows":chunk})
         );
-    })
+    });
+    verify_inventory(
+        expected,
+        fs::read_dir("results")
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap()),
+    );
+    sealed
 }
 
 pub(super) fn run(fixture: bool) {
@@ -733,6 +749,21 @@ mod tests {
             assert_eq!(work.map(|p| p.0), [2, 1, 3, 0]);
             assert_eq!(out, ["p0", "p1", "p2", "p3"]);
         }
+    }
+    #[test]
+    fn reject_an_orphan_even_when_the_earlier_waves_match() {
+        let first = "wave-00000.json".to_string();
+        let other = "wave-00002.json".to_string();
+        let expected = BTreeSet::from([first.clone()]);
+        verify_inventory(
+            expected.clone(),
+            [first.clone(), "map.json".into()].into_iter(),
+        );
+        assert!(std::panic::catch_unwind(|| verify_inventory(
+            expected,
+            [first, other].into_iter()
+        ))
+        .is_err());
     }
     #[test]
     fn only_sat_can_precede_a_later_seal() {
