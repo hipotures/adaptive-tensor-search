@@ -563,6 +563,9 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
         }
     }
     assert!(done.len() >= prior.len());
+    if !fixture && done.len() == names.len() && Instant::now() < deadline {
+        resume::revisit(&mut done, &waves, &mut archived, &seed, &rt.clock, deadline);
+    }
     // Admit one inherited wave per turn so a short segment can still
     // service SAT without first unpacking the entire backlog.
     let mut memo = deferred::Memo::default();
@@ -572,11 +575,11 @@ pub fn run(start: Instant, fixture: bool, replay: bool) {
     {
         if let Some((i, offset)) = archived.pop_front() {
             let rows = &done[offset..offset + waves[i].len()];
-            let Some(mut wave) = resume::parked(i, offset, rows, &mut roots, deadline) else {
+            let Some(wave) = resume::parked(i, offset, rows, &mut roots, deadline) else {
                 break;
             };
             gpu.get_or_insert_with(|| device::Worker::start(&wave.parents, start, deadline));
-            wave.recheck_cross(deadline);
+            // Archived grids were checked before loading prefix records.
             waiting.push_front(wave);
         }
         sat_turn(

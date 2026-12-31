@@ -190,3 +190,93 @@ fn restored_wave_closes_before_sat_with_unchanged_siblings() {
         assert_eq!(after["capacity_parent"]["engine"], 3);
     }
 }
+
+// Re-evaluate the recorded grid before unpacking any SAT history. Only a
+// complete parent implication may discharge its pending work. An Open row
+// has no SAT queue but its sealed wave may predate the current proof rules.
+pub(super) fn revisit(
+    rows: &mut [Value],
+    waves: &[Vec<String>],
+    archived: &mut VecDeque<(usize, usize)>,
+    seed: &str,
+    clock: &checkpoint::Clock,
+    deadline: Instant,
+) {
+    let mut start = 0;
+    let mut jobs = vec![];
+    for (i, names) in waves.iter().enumerate() {
+        let group = &rows[start..start + names.len()];
+        if group
+            .iter()
+            .any(|r| matches!(r["phase"].as_str(), Some("Open" | "SAT")))
+            && (archived.contains(&(i, start))
+                || Path::new(&format!("results/wave-{i:05}.json")).exists())
+        {
+            jobs.push((i, start));
+        }
+        start += names.len();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read_only = &*rows;
+    let changes = std::thread::scope(|scope| {
+        let work = || {
+            let mut roots = Roots::new();
+            let mut out = vec![];
+            while Instant::now() < deadline && !scheduler::stopping() {
+                let Some(&(i, start)) =
+                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                else {
+                    break;
+                };
+                for (j, name) in waves[i].iter().enumerate() {
+                    let row = &read_only[start + j];
+                    if !matches!(row["phase"].as_str(), Some("Open" | "SAT")) {
+                        continue;
+                    }
+                    assert_eq!(row["name"], *name);
+                    let p = parent(name, &mut roots, false);
+                    assert_eq!(row["stages"], json!(p.plan.stages()));
+                    let map: Vec<u8> =
+                        serde_json::from_value(read(&format!("results/{name}/map.json"))).unwrap();
+                    assert_eq!(
+                        row["cuts"],
+                        map.iter().filter(|&&s| matches!(s, 1..=4 | 6)).count()
+                    );
+                    let time = Instant::now();
+                    if let Some(proof) = capacity::cross_parent(&p.plan, &map, Some(deadline)) {
+                        out.push((i, start, j, proof, time.elapsed().as_millis() as u64));
+                    }
+                }
+            }
+            out
+        };
+        let pool: Vec<_> = (0..threads().min(jobs.len()))
+            .map(|_| scope.spawn(work))
+            .collect();
+        pool.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let mut changed = std::collections::BTreeSet::new();
+    for (i, start, j, proof, ms) in changes {
+        let row = &mut rows[start + j];
+        row["phase"] = json!("Closed");
+        row["capacity_parent"] = proof;
+        row["adaptive_capacity"] = json!(true);
+        row["nested_capacity"] = json!(true);
+        row["pending"] = json!(0);
+        if row.get("sat_pending").is_some() {
+            row["sat_pending"] = json!(0);
+        }
+        row["parent_checks"] = json!(row["parent_checks"].as_u64().unwrap_or(0) + 1);
+        row["parent_check_ms"] = json!(row["parent_check_ms"].as_u64().unwrap_or(0) + ms);
+        changed.insert((i, start));
+    }
+    for (i, start) in changed {
+        let group = &rows[start..start + waves[i].len()];
+        if group.iter().all(|r| r["pending"] == 0) {
+            seal_wave(i, seed, &waves[i], group, clock);
+            archived.retain(|pair| *pair != (i, start));
+        }
+    }
+}
