@@ -9,7 +9,7 @@ shopt -s nullglob dotglob
 waves=("$src"/wave-*.json)
 declare -A sealed=()
 if ((${#waves[@]})) && [[ $(stat -c %d "$src") == "$(stat -c %d "$dst")" ]]; then
-    names=$(jq -r '.data.names[]' "${waves[@]}")
+    names=$(printf '%s\0' "${waves[@]}" | xargs -0 -n 256 jq -r '.data.names[]')
     while IFS= read -r name; do
         [[ $name =~ ^[0-9]{7}-[0-9]+$ && -d $src/$name && ! -L $src/$name ]]
         sealed[$name]=1

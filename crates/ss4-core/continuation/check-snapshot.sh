@@ -20,3 +20,13 @@ done
 echo next >>results/cuda.jsonl
 echo changed >results/0123457-2/prefixes.bin
 diff -qr original resume
+# The final sealed parent must also survive a boundary between jq batches.
+mkdir -p batch/0123456-3
+for i in {0..255}; do
+    printf -v path 'batch/wave-%05d.json' "$i"
+    echo '{"data":{"names":[]}}' >"$path"
+done
+echo '{"data":{"names":["0123456-3"]}}' >batch/wave-00256.json
+echo packed >batch/0123456-3/prefixes.bin
+bash "$script" batch copied
+[[ batch/0123456-3/prefixes.bin -ef copied/0123456-3/prefixes.bin ]]
