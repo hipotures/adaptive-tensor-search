@@ -103,12 +103,18 @@ impl Parent {
             || Path::new(&format!("results/{}/prefix-{id:05}.json", self.name)).exists()
     }
     pub fn prefix(&self, id: usize) -> Record {
+        self.read_prefix(id, false)
+    }
+    pub fn audit_prefix(&self, id: usize) -> Record {
+        self.read_prefix(id, true)
+    }
+    fn read_prefix(&self, id: usize, audit: bool) -> Record {
         let bytes = if self.index.offsets.contains_key(&id) {
             compact::expand(&self.index.bytes(id))
         } else {
             fs::read(format!("results/{}/prefix-{id:05}.json", self.name)).unwrap()
         };
-        let r = compact::decode(self, id, &bytes);
+        let r = compact::decode_record(self, id, &bytes, audit);
         assert_eq!((&r.name, r.id), (&self.name, id));
         r
     }

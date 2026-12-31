@@ -112,11 +112,11 @@ function kernel(mask,id){
  return parity?x:x|pivot
 }
 const report=[]
-// Replay saved inferences on regenerated tensors, including every tighter
-// cap. The existing row audit below still applies to all source attempts.
-if(s.parents.some(p=>p.capacity_ids?.length||p.capacity_parent)){
+// Delegate tensor regeneration for both wire formats to the native verifier.
+// The independent JavaScript bookkeeping and witness checks follow below.
+if(sweep || s.parents.some(p=>p.capacity_ids?.length||p.capacity_parent)){
  const checker=process.env.SS4_CHECKER||(s.fixture?'../checker':'./checker')
- execFileSync(checker,['--replay-capacity',...(s.fixture?['--fixture']:[])],{stdio:['ignore','ignore','inherit']})
+ execFileSync(checker,[sweep?'--audit':'--replay-capacity',...(s.fixture?['--fixture']:[])],{stdio:['ignore','ignore','inherit']})
 }
 for(const p of s.parents){
  const base='results/'+p.name+'/'

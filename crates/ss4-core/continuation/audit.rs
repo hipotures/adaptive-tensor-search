@@ -407,7 +407,7 @@ fn parent(p: &Parent, data: &Value, fixture: bool, warm: Option<&Warm>, workers:
         let id = prefixes[idx];
         let mut stats = Counts::default();
         checkpoint();
-        let r = p.prefix(id);
+        let r = p.audit_prefix(id);
         assert!(matches!(map[id], 7 | 8));
         if sweep {
             assert_eq!(hashes[id], r.hash);

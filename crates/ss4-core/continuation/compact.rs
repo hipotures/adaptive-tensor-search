@@ -95,9 +95,33 @@ fn seal(r: &Record, inherited: bool) -> Vec<u8> {
 }
 
 pub fn decode(p: &Parent, id: usize, raw: &[u8]) -> Record {
+    decode_record(p, id, raw, false)
+}
+
+pub fn decode_record(p: &Parent, id: usize, raw: &[u8], audit_inputs: bool) -> Record {
     let data = audit::verified_data(raw);
     if !data.starts_with(br#"{"all_cut_v1":"#) {
-        return serde_json::from_slice(data).unwrap();
+        let r: Record = serde_json::from_slice(data).unwrap();
+        if audit_inputs {
+            let (t, axis) = p.image(id);
+            assert_eq!(r.hash, fingerprint(&t));
+            assert_eq!(r.axis, axis);
+            for a in &r.attempts {
+                let plan = Mixed::fixed(&t, &[(axis, a.stage.1)]).unwrap();
+                assert_eq!(plan.stages(), &[a.stage]);
+                assert_eq!(a.size, plan.branches());
+                assert_eq!(a.inputs.len(), a.checks.len());
+                // Inherited attempts can contain a sparse subset of leaf IDs.
+                for (row, hash) in a.checks.iter().zip(&a.inputs) {
+                    assert_eq!(
+                        &fingerprint(&plan.child(row.id).unwrap()),
+                        hash,
+                        "wrong child input"
+                    );
+                }
+            }
+        }
+        return r;
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -219,7 +243,10 @@ mod tests {
         let raw = expand(&encode(&r, false));
         assert!(raw.len() < expand(&encode(&r, true)).len() / 3);
         assert_eq!(json!(decode(&p, id, &raw)), json!(r));
+        let full = |record: &Record| decode_record(&p, id, &expand(&encode(record, true)), true);
+        assert_eq!(json!(full(&r)), json!(r));
         r.attempts[0].inputs[0] = "f".repeat(64);
+        assert!(std::panic::catch_unwind(|| full(&r)).is_err());
         assert!(std::panic::catch_unwind(|| decode(&p, id, &expand(&encode(&r, false)))).is_err());
         r.attempts[0].checks[0].reason = "nodes".into();
         assert!(compact(&r).is_none());
